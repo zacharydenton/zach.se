@@ -1,7 +1,7 @@
 // Minimal Lobby UI
 
-import { buildRoomUrl, normalizeRoomCode } from './room-code.js?v=21';
-import { renderQrSvg } from './qr.js?v=21';
+import { buildRoomUrl, normalizeRoomCode } from './room-code.js?v=22';
+import { renderQrSvg } from './qr.js?v=22';
 
 export class LobbyUI {
   constructor({

@@ -1,8 +1,8 @@
 // Main Application Controller for Mobile-First Async + Real-Time Scrabble
 // Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
-import { MIN_BAG_FOR_SWAP } from './constants.js?v=21';
-import { defaultDictionary } from './dictionary.js?v=21';
+import { MIN_BAG_FOR_SWAP } from './constants.js?v=22';
+import { defaultDictionary } from './dictionary.js?v=22';
 import {
   createGame,
   applyPlay,
@@ -11,13 +11,13 @@ import {
   applyChallenge,
   acceptPendingEndGame,
   serializeForPlayer,
-} from './game.js?v=21';
-import { AI_DIFFICULTIES, chooseAiAction } from './ai.js?v=21';
-import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=21';
-import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=21';
-import { BoardUI } from './board-ui.js?v=21';
-import { LobbyUI } from './lobby-ui.js?v=21';
-import { MediaCallManager } from './call.js?v=21';
+} from './game.js?v=22';
+import { AI_DIFFICULTIES, chooseAiAction } from './ai.js?v=22';
+import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=22';
+import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=22';
+import { BoardUI } from './board-ui.js?v=22';
+import { LobbyUI } from './lobby-ui.js?v=22';
+import { MediaCallManager } from './call.js?v=22';
 import {
   CloudRoomSession,
   enableRoomWebPush,
@@ -30,7 +30,7 @@ import {
   fetchGlobalHiscores,
   isPushSupported,
   isIosNonStandalone,
-} from './cloud-room.js?v=21';
+} from './cloud-room.js?v=22';
 
 const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 const MUTE_KEY = 'zach_scrabble_muted';
@@ -154,8 +154,15 @@ class ScrabbleApp {
 
     this._bindDom();
     this._initComponents();
+    this._registerServiceWorker();
     this._loadDictionary();
     this._bootstrapFromUrlOrStorage();
+  }
+
+  _registerServiceWorker() {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
   }
 
   // Alias for backwards compatibility with inspection tools
