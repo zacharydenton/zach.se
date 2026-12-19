@@ -323,6 +323,42 @@ try {
     const total = await app(RH.p, () => window.__scrabbleApp.canonicalState.history.length);
     ok('L1 replay from game over + shared link on another device', shareVisible && total >= 9 && caption.startsWith(`${total}/${total} · `) && /(wins|draw)$/.test(caption), caption);
   }
+
+  // ---------- M. Word study: a rejected word becomes a card; a session runs offline ----------
+  {
+    const S = await ctx();
+    await waitDict(S.p);
+    await S.p.click('.btn-ai[data-ai="easy"]');
+    await S.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.turn === 0, null, { timeout: 15000 });
+    // Try a phony across the centre: the dictionary rejects it and it is logged for study
+    const phony = await S.p.evaluate(() => {
+      const a = window.__scrabbleApp;
+      const rack = a.canonicalState.players[0].rack.filter((t) => !t.isBlank);
+      const res = a._applyLocalAction('ACTION_PLAY', { placements: rack.slice(0, 5).map((t, i) => ({ row: 7, col: 5 + i, tileId: t.id })) });
+      return res.ok ? null : (res.invalidWords || [])[0];
+    });
+    await S.p.click('#menu-btn');
+    await S.p.click('#leave-game-btn');
+    await S.c.setOffline(true);
+    await S.p.waitForSelector('#study-btn:not(.hidden)', { timeout: 10000 });
+    await S.p.click('#study-btn');
+    await S.p.waitForSelector('#study-modal:not(.hidden) .study-tiles');
+    const first = await S.p.$$eval('#study-body .study-tile', (els) => els.map((e) => e.textContent).join(''));
+    let correct = 0;
+    for (let i = 0; i < 10; i++) {
+      const word = await S.p.$$eval('#study-body .study-tile', (els) => els.map((e) => e.textContent).join(''));
+      const valid = await S.p.evaluate(async (w) => {
+        const { dictionaryFor } = await import('./js/dictionary.js');
+        return dictionaryFor('nwl').isValidWord(w);
+      }, word);
+      await S.p.click(`#study-body button:has-text("${valid ? 'Word' : 'Not a word'}")`);
+      if (await S.p.isVisible('#study-body .study-right')) correct++;
+      await S.p.click('#study-body button:has-text("Next")');
+    }
+    const result = await S.p.textContent('#study-body .study-result');
+    if (process.env.SHOTS) await S.p.screenshot({ path: `${process.env.SHOTS}/study.png` });
+    ok('M1 study: rejected word first, 10-card session offline, all answered right', (!phony || first === phony) && correct === 10 && /10\/10/.test(result), `phony=${phony} first=${first} ${result}`);
+  }
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
 } finally {

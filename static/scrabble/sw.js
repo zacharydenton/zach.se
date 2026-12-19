@@ -1,6 +1,6 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v30';
+const CACHE_NAME = 'zach-scrabble-v31';
 
 // The app cannot run offline without every one of these: install fails (keeping the previous
 // worker and its cache) unless all of them were fetched fresh.
@@ -19,6 +19,7 @@ const CORE_URLS = [
   './js/app/push-ui.js',
   './js/app/replay-mode.js',
   './js/app/sound.js',
+  './js/app/study-mode.js',
   './js/app/util.js',
   './js/ai.js',
   './js/analysis.js',
@@ -39,6 +40,7 @@ const CORE_URLS = [
   './js/lobby-ui.js',
   './js/puzzle.js',
   './js/qr.js',
+  './js/study.js',
   './js/replay.js',
   './js/room-code.js',
   './js/rules.js',

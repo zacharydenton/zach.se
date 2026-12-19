@@ -1,0 +1,139 @@
+// Word study drills (mixed into ScrabbleApp). Offline: uses the dictionary and the local game archive.
+
+import {
+  loadStudy,
+  buildCards,
+  pickSession,
+  dueCount,
+  recordAnswer,
+  checkAnagram,
+} from '../study.js';
+import { getDictionary } from '../dictionary.js';
+import { getPreferredLexicon, lexiconLabel } from '../lexicons.js';
+import { listArchivedGames } from '../archive.js';
+import { fetchDefinition } from '../definitions.js';
+import { h } from './util.js';
+
+function tiles(letters, extraClass = '') {
+  return h('div', `study-tiles ${extraClass}`, ...[...letters].map((ch) => h('span', 'study-tile', ch === '_' ? '?' : ch)));
+}
+
+export class StudyMode {
+  async _studyCards() {
+    const lexicon = getPreferredLexicon();
+    const dictionary = await getDictionary(lexicon);
+    const archive = await listArchivedGames(100).catch(() => []);
+    const study = loadStudy();
+    return { lexicon, dictionary, study, cards: buildCards({ dictionary, archive, rejected: study.rejected }) };
+  }
+
+  async _renderStudyCard() {
+    if (!this.studyBtn) return;
+    try {
+      const { cards, study } = await this._studyCards();
+      const due = dueCount(cards, study);
+      const mine = cards.filter((c) => c.source === 'mine' && !study.cards[c.id]).length;
+      this.studySub.textContent = due ? `${due} due`
+        : mine ? `${mine} from your games`
+          : 'Two- and three-letter words';
+      this.studyBtn.classList.remove('hidden');
+    } catch {
+      this.studyBtn.classList.add('hidden');
+    }
+  }
+
+  async _openStudy() {
+    let data;
+    try {
+      data = await this._studyCards();
+    } catch {
+      this.showToast('Dictionary unavailable');
+      return;
+    }
+    const session = pickSession(data.cards, data.study);
+    if (!session.length) {
+      this.showToast('Nothing to study right now');
+      return;
+    }
+    this.studySession = { ...data, session, index: 0, correct: 0, answered: false };
+    this.studyModal.classList.remove('hidden');
+    this._renderStudyCardView();
+  }
+
+  _closeStudy() {
+    this.studyModal.classList.add('hidden');
+    this.studySession = null;
+    this._renderStudyCard();
+  }
+
+  _renderStudyCardView() {
+    const s = this.studySession;
+    if (!s) return;
+    if (s.index >= s.session.length) {
+      this.studyBody.replaceChildren(
+        h('div', 'study-progress', `${lexiconLabel(s.lexicon)} · done`),
+        h('div', 'study-result', h('strong', '', `${s.correct}/${s.session.length}`), ' correct'),
+        h('div', 'modal-icon-row',
+          this._studyButton('Another round', 'btn-secondary', () => this._openStudy()),
+          this._studyButton('Done', 'btn-primary', () => this._closeStudy())));
+      return;
+    }
+    const card = s.session[s.index];
+    const progress = h('div', 'study-progress', `${lexiconLabel(s.lexicon)} · ${s.index + 1}/${s.session.length}`);
+    const feedback = h('div', 'study-feedback');
+    if (card.kind === 'valid') {
+      const yes = this._studyButton('Word', 'btn-secondary', () => this._answerStudy(card.answer === true, feedback, [yes, no]));
+      const no = this._studyButton('Not a word', 'btn-secondary', () => this._answerStudy(card.answer === false, feedback, [yes, no]));
+      this.studyBody.replaceChildren(progress, h('div', 'study-prompt', 'Is this a word?'), tiles(card.word),
+        h('div', 'modal-icon-row', yes, no), feedback);
+    } else {
+      const input = h('input', 'text-input study-input');
+      Object.assign(input, { type: 'text', maxLength: 7, autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, placeholder: 'Your word' });
+      const check = this._studyButton('Check', 'btn-primary', () => {
+        const right = checkAnagram(card.rack, input.value, s.dictionary);
+        this._answerStudy(right, feedback, [check, giveUp], right ? input.value.toUpperCase() : card.answer);
+      });
+      const giveUp = this._studyButton('Show', 'btn-secondary', () => this._answerStudy(false, feedback, [check, giveUp], card.answer));
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') check.click(); });
+      this.studyBody.replaceChildren(progress, h('div', 'study-prompt', 'You missed a bingo here. Find it:'),
+        tiles(card.rack), input, h('div', 'modal-icon-row', giveUp, check), feedback);
+      setTimeout(() => input.focus(), 50);
+    }
+  }
+
+  _answerStudy(correct, feedback, buttons, shownWord = null) {
+    const s = this.studySession;
+    if (!s || s.answered) return;
+    s.answered = true;
+    const card = s.session[s.index];
+    recordAnswer(card.id, correct);
+    if (correct) s.correct++;
+    for (const b of buttons) b.disabled = true;
+    const word = shownWord || card.word;
+    const verdict = card.kind === 'valid'
+      ? `${card.word} is ${card.answer ? '' : 'not '}a word`
+      : `${word}`;
+    const def = h('div', 'study-def');
+    feedback.replaceChildren(
+      h('div', correct ? 'study-right' : 'study-wrong', correct ? '✓ ' : '✗ ', verdict),
+      def,
+      this._studyButton('Next', 'btn-primary', () => {
+        s.index++;
+        s.answered = false;
+        this._renderStudyCardView();
+      }));
+    if ((card.kind === 'anagram' || card.answer) && navigator.onLine) {
+      fetchDefinition(word).then((res) => {
+        const first = res?.meanings?.[0];
+        if (first && this.studySession === s) def.textContent = `${first.pos ? `${first.pos}: ` : ''}${first.defs[0]}`;
+      }).catch(() => {});
+    }
+  }
+
+  _studyButton(label, cls, onClick) {
+    const b = h('button', `btn ${cls}`, label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+}

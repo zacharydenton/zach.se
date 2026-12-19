@@ -165,8 +165,16 @@ function gameWithRack(letters, opts) {
   const p = s.players[s.turn];
   s.bag.push(...p.rack);
   p.rack = [];
+  const other = s.players[1 - s.turn];
   for (const ch of letters) {
-    const i = s.bag.findIndex((t) => t.letter === ch);
+    let i = s.bag.findIndex((t) => t.letter === ch);
+    if (i < 0) {
+      // The only tiles left with this letter are on the opponent's rack: trade one from the bag for it
+      const j = other.rack.findIndex((t) => t.letter === ch);
+      s.bag.push(other.rack.splice(j, 1, s.bag.find((t) => !letters.includes(t.letter)))[0]);
+      s.bag.splice(s.bag.indexOf(other.rack[j]), 1);
+      i = s.bag.length - 1;
+    }
     p.rack.push(s.bag.splice(i, 1)[0]);
   }
   while (p.rack.length < 7) p.rack.push(s.bag.pop());
@@ -394,4 +402,69 @@ test('replays: room archive keeps the last 20 games; links parse strictly', () =
   assert.equal(getReplayFromLocation(loc('#replay=ABCD/<img>')), null);
   assert.equal(getReplayFromLocation(loc('#room=ABCD-EFGH')), null);
   assert.equal(buildReplayUrl('ABCD-EFGH', 'g1', loc('')), 'https://zach.se/scrabble/#replay=ABCD-EFGH/g1');
+});
+
+// ---------- Word study ----------
+import {
+  buildCards,
+  pickSession,
+  recordAnswer,
+  loadStudy,
+  logRejectedWords,
+  dueCount,
+  checkAnagram,
+  nearMiss,
+} from '../../static/scrabble/js/study.js';
+
+test('study: cards come from your games and the word list; answers are correct for the lexicon', () => {
+  const archive = [{
+    myIndex: 0,
+    state: { history: [
+      { type: 'play', playerIndex: 0, words: ['ZA'] },
+      { type: 'challenge_success', playerIndex: 1, targetIndex: 0, invalidWords: ['QAT'.replace('T', 'Z')] },
+    ] },
+    review: [
+      { playerIndex: 0, rack: 'AEINRST', best: { word: 'RETAINS', isBingo: true }, played: { isBingo: false } },
+      { playerIndex: 0, rack: 'AEINRS_', best: { word: 'ARSENIC', isBingo: true }, played: null }, // blank: skipped
+      { playerIndex: 1, rack: 'AEILNST', best: { word: 'ENTAILS', isBingo: true }, played: null }, // opponent: skipped
+    ],
+  }];
+  const cards = buildCards({ dictionary: nwl, archive, rejected: ['XYZZY', 'QI'] });
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  assert.deepEqual(byId.get('anagram:AEINRST'), { id: 'anagram:AEINRST', kind: 'anagram', rack: 'AEINRST', answer: 'RETAINS', source: 'mine' });
+  assert.equal(cards.filter((c) => c.kind === 'anagram').length, 1);
+  assert.equal(byId.get('valid:XYZZY').answer, false);
+  assert.equal(byId.get('valid:XYZZY').source, 'mine');
+  assert.equal(byId.get('valid:QAZ').answer, false); // challenged off
+  assert.equal(byId.get('valid:QI').source, 'list'); // a "rejected" word that is valid isn't a mistake card
+  assert.equal(byId.has('valid:ZA'), false); // already played
+  for (const c of cards.filter((x) => x.kind === 'valid')) assert.equal(nwl.isValidWord(c.word), c.answer, c.word);
+  assert.ok(cards.some((c) => c.word === 'OK' && c.answer)); // NWL two-letter word
+  assert.equal(nearMiss('ZA', nwl).length, 2);
+  assert.equal(nwl.isValidWord(nearMiss('ZA', nwl)), false);
+  assert.equal(checkAnagram('AEINRST', 'retinas', nwl), true);
+  assert.equal(checkAnagram('AEINRST', 'RETAIN', nwl), false);
+  assert.equal(checkAnagram('AEINRST', 'RSTAEIN', nwl), false);
+});
+
+test('study: sessions put your own cards first; Leitner boxes schedule reviews', () => {
+  const mem = new Map();
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  logRejectedWords(['XYZZY', 'XYZZY', 'bad!'], storage);
+  assert.deepEqual(loadStudy(storage).rejected, ['XYZZY']);
+  const cards = buildCards({ dictionary: nwl, archive: [], rejected: loadStudy(storage).rejected });
+  let session = pickSession(cards, loadStudy(storage), 100, 10, () => 0.3);
+  assert.equal(session.length, 10);
+  assert.equal(session[0].id, 'valid:XYZZY');
+  // Right answers move up a box (due later); wrong ones stay due today
+  recordAnswer('valid:XYZZY', true, 100, storage);
+  recordAnswer('valid:ZA', false, 100, storage);
+  const study = loadStudy(storage);
+  assert.deepEqual([study.cards['valid:XYZZY'].box, study.cards['valid:XYZZY'].due], [2, 101]);
+  recordAnswer('valid:XYZZY', true, 100, storage);
+  assert.deepEqual([loadStudy(storage).cards['valid:XYZZY'].box, loadStudy(storage).cards['valid:XYZZY'].due], [3, 103]);
+  assert.equal(dueCount(cards, loadStudy(storage), 100), 1); // ZA
+  session = pickSession(cards, loadStudy(storage), 100, 10, () => 0.3);
+  assert.equal(session[0].id, 'valid:ZA'); // due cards come first
+  assert.equal(dueCount(cards, loadStudy(storage), 103), 2);
 });

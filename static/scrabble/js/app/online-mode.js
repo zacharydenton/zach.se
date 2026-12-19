@@ -131,6 +131,7 @@ export class OnlineMode {
     this.lobbyUI.setResumeInfo(this._loadSavedMatch());
     this.lobbyUI.showHome();
     this._renderDailyCard();
+    this._renderStudyCard();
   }
 
   _destroyRoom() {

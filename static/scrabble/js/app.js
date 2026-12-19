@@ -21,6 +21,8 @@ import { OnlineMode } from './app/online-mode.js';
 import { Insights } from './app/insights.js';
 import { PuzzleMode } from './app/puzzle-mode.js';
 import { ReplayMode } from './app/replay-mode.js';
+import { StudyMode } from './app/study-mode.js';
+import { logRejectedWords } from './study.js';
 
 class ScrabbleApp {
   constructor() {
@@ -73,6 +75,7 @@ class ScrabbleApp {
     this._loadDictionary();
     this._bootstrapFromUrlOrStorage();
     this._renderDailyCard();
+    this._renderStudyCard();
   }
 
   _registerServiceWorker() {
@@ -161,6 +164,10 @@ class ScrabbleApp {
     this.infoBagCount = document.getElementById('info-bag-count');
     this.infoLexicon = document.getElementById('info-lexicon');
     this.dailyBtn = document.getElementById('daily-btn');
+    this.studyBtn = document.getElementById('study-btn');
+    this.studySub = document.getElementById('study-sub');
+    this.studyModal = document.getElementById('study-modal');
+    this.studyBody = document.getElementById('study-body');
     this.replayModal = document.getElementById('replay-modal');
     this.replayBoardWrap = document.getElementById('replay-board');
     this.replayScores = document.getElementById('replay-scores');
@@ -255,6 +262,8 @@ class ScrabbleApp {
   _bindGameButtons() {
     this.hintBtn.addEventListener('click', () => this._useHint());
     this.dailyBtn.addEventListener('click', () => this._openDaily());
+    this.studyBtn.addEventListener('click', () => this._openStudy());
+    this.studyModal.addEventListener('click', (e) => { if (e.target === this.studyModal) this._closeStudy(); });
     document.getElementById('replay-btn').addEventListener('click', () => this._openReplay({
       gameId: this.view?.gameId,
       roomId: this.isLocalGame ? null : this.roomId,
@@ -709,6 +718,7 @@ class ScrabbleApp {
 
     const prev = this.canonicalState;
     const res = applyAction(prev, action, { dictionary: this._dictionary() });
+    if (!res.ok && res.invalidWords?.length) logRejectedWords(res.invalidWords);
     if (!res.ok) {
       if (!silent) this.showToast(res.error);
       return res;
@@ -958,7 +968,7 @@ class ScrabbleApp {
   }
 }
 
-mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode, ReplayMode);
+mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode, ReplayMode, StudyMode);
 
 window.addEventListener('DOMContentLoaded', () => {
   window.__scrabbleApp = new ScrabbleApp();

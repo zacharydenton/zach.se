@@ -1883,3 +1883,31 @@ button.bag-chip::after { content: ' ›'; }
 .replay-caption { text-align: center; font-size: 14px; min-height: 20px; }
 .replay-controls { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .replay-controls .btn { padding: 8px 0; font-size: 15px; }
+
+/* ==================== WORD STUDY ==================== */
+.card-row { display: flex; flex-direction: column; gap: 6px; }
+.study-sheet { align-items: stretch; text-align: center; }
+.study-progress { font-size: 12px; font-weight: 600; color: var(--muted); }
+.study-prompt { font-size: 14px; color: var(--muted); }
+.study-tiles { display: flex; justify-content: center; gap: 5px; flex-wrap: wrap; }
+.study-tile {
+  width: 40px;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--tile-bg);
+  border: 1px solid var(--tile-border);
+  box-shadow: inset 0 -2px 0 var(--tile-edge);
+  color: var(--tile-ink);
+  font-weight: 700;
+  font-size: 22px;
+}
+.study-input { text-align: center; text-transform: uppercase; letter-spacing: 0.12em; }
+.study-feedback { display: flex; flex-direction: column; gap: 8px; min-height: 8px; }
+.study-right { color: var(--accent); font-weight: 700; }
+.study-wrong { color: #b64640; font-weight: 700; }
+.study-def { font-size: 13px; color: var(--muted); }
+.study-result { font-size: 16px; }
+.study-result strong { font-size: 30px; }

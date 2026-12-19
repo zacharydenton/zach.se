@@ -9,7 +9,7 @@
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=30">
+  <link rel="stylesheet" href="css/style.css?v=31">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -61,10 +61,16 @@
 
           <button id="create-room-btn" class="btn btn-primary" type="button">New Game</button>
 
-          <button id="daily-btn" class="daily-card hidden" type="button">
-            <span id="daily-title" class="daily-title">Daily</span>
-            <span id="daily-sub" class="daily-sub"></span>
-          </button>
+          <div class="card-row">
+            <button id="daily-btn" class="daily-card hidden" type="button">
+              <span id="daily-title" class="daily-title">Daily</span>
+              <span id="daily-sub" class="daily-sub"></span>
+            </button>
+            <button id="study-btn" class="daily-card hidden" type="button">
+              <span class="daily-title">Study</span>
+              <span id="study-sub" class="daily-sub"></span>
+            </button>
+          </div>
 
           <div class="ai-row" role="group" aria-label="Play vs AI">
             <button type="button" class="btn btn-secondary btn-ai" data-ai="easy">vs Easy</button>
@@ -467,6 +473,11 @@
       <div id="puzzle-body" class="modal-sheet puzzle-sheet"></div>
     </div>
 
+    <!-- ==================== WORD STUDY ==================== -->
+    <div id="study-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Word study">
+      <div id="study-body" class="modal-sheet study-sheet"></div>
+    </div>
+
     <!-- ==================== REPLAY ==================== -->
     <div id="replay-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Replay">
       <div class="modal-sheet review-sheet">
@@ -539,6 +550,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=30"></script>
+  <script type="module" src="js/app.js?v=31"></script>
 </body>
 </html>
