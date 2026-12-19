@@ -397,9 +397,12 @@ export class BoardUI {
         }
 
         if (!tile) {
+          cell.classList.remove('has-tile');
           if (existingTileEl) existingTileEl.remove();
           continue;
         }
+
+        cell.classList.add('has-tile');
 
         const displayLetter = tile.isBlank ? (tile.assignedLetter || '?') : tile.letter;
         const ptsText = tile.isBlank ? '' : String(tile.points);

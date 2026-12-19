@@ -15,7 +15,7 @@ import {
 import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=11';
 import { generateRoomCode, getRoomFromLocation } from './signaling.js?v=11';
 import { ScrabbleRtcSession } from './rtc.js?v=11';
-import { BoardUI } from './board-ui.js?v=13';
+import { BoardUI } from './board-ui.js?v=16';
 import { LobbyUI } from './lobby-ui.js?v=11';
 import { MediaCallManager } from './call.js?v=11';
 

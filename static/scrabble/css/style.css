@@ -15,20 +15,20 @@
   --amber: #b8822c;
   --danger: #b3423e;
 
-  /* Refined Mineral Tabletop Board */
-  --board-frame: #d8d2c5;
-  --cell-empty: #f5f2eb;
+  /* Clean High-Contrast Tabletop Palette */
+  --board-frame: #d2ccc0;
+  --cell-empty: #e8e4db;
   --cell-tw: #b64640;
-  --cell-dw: #e7c0ba;
+  --cell-dw: #e5bdb6;
   --cell-tl: #355e7e;
-  --cell-dl: #c4d8e4;
-  --cell-center: #e7c0ba;
+  --cell-dl: #bfd4e1;
+  --cell-center: #e5bdb6;
 
-  /* Flat Matte Ivory Tiles */
-  --tile-bg: #faf7ef;
-  --tile-border: rgba(140, 128, 108, 0.34);
-  --tile-edge: #dcd3c1;
-  --tile-ink: #191612;
+  /* Crisp Flat Warm-Ivory Tiles (high contrast against stone board) */
+  --tile-bg: #fdf6e3;
+  --tile-border: #c2b18f;
+  --tile-edge: #d8c8a5;
+  --tile-ink: #14120f;
   --tile-blank: #23533d;
   --tile-pending: #ffffff;
 
@@ -485,6 +485,16 @@ input, button { font-family: inherit; }
 .cell.prem-DL { background: var(--cell-dl); color: #264761; }
 .cell.prem-CENTER { background: var(--cell-center); color: #6e2b27; }
 
+/* Completely hide premium square color & label once a tile occupies the cell */
+.cell.has-tile {
+  background: var(--board-frame) !important;
+  overflow: visible;
+}
+
+.cell.has-tile .cell-label {
+  visibility: hidden;
+}
+
 .cell-label {
   font-size: clamp(6.5px, 1.65vw, 9.5px);
   line-height: 1;
@@ -536,17 +546,17 @@ input, button { font-family: inherit; }
 
 .board-tile {
   position: absolute;
-  inset: 0.5px;
-  border-radius: 3px;
+  inset: 0;
+  border-radius: 2.5px;
   background: var(--tile-bg);
   border: 1px solid var(--tile-border);
-  box-shadow: 0 1px 0 var(--tile-edge), 0 1px 2px rgba(28, 22, 14, 0.09);
+  box-shadow: inset 0 -2px 0 var(--tile-edge);
   color: var(--tile-ink);
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  font-size: clamp(11px, 3.2vw, 21px);
+  font-size: clamp(11px, 3.25vw, 21px);
   letter-spacing: -0.02em;
   line-height: 1;
   z-index: 4;
@@ -556,20 +566,21 @@ input, button { font-family: inherit; }
 
 .board-tile.is-pending {
   background: var(--tile-pending);
-  border-color: var(--accent);
-  box-shadow: 0 1px 4px rgba(35, 83, 61, 0.14);
+  border: 1.5px solid var(--accent);
+  box-shadow: inset 0 -2px 0 rgba(35, 83, 61, 0.18);
   cursor: grab;
   touch-action: none;
 }
 
 .board-tile.is-last-move {
   border-color: var(--amber);
-  box-shadow: 0 1px 2px rgba(28, 22, 14, 0.1);
+  box-shadow: inset 0 -2px 0 rgba(184, 130, 44, 0.35);
 }
 
 .board-tile.is-inspected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  background: #ffffff;
+  border: 1.5px solid var(--accent);
+  box-shadow: inset 0 -2px 0 rgba(35, 83, 61, 0.2);
 }
 
 .board-tile.just-committed {
@@ -642,13 +653,13 @@ input, button { font-family: inherit; }
 
 .tile-pts {
   position: absolute;
-  bottom: 1.5px;
+  bottom: 2px;
   right: 2.5px;
   font-family: var(--font-sans);
-  font-size: clamp(5.5px, 1.3vw, 7.5px);
-  font-weight: 600;
+  font-size: clamp(5.5px, 1.3vw, 8px);
+  font-weight: 700;
   line-height: 1;
-  color: rgba(25, 22, 18, 0.5);
+  color: rgba(20, 18, 15, 0.62);
 }
 
 /* ==================== VIDEO & VOICE CALL OVERLAY ==================== */
@@ -963,9 +974,8 @@ input, button { font-family: inherit; }
   min-height: 54px;
   padding: 5px 6px;
   border-radius: 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: inset 0 1px 3px rgba(28, 22, 14, 0.05);
+  background: #e3ded3;
+  border: 1px solid rgba(28, 24, 18, 0.1);
   touch-action: none;
 }
 
@@ -978,7 +988,7 @@ input, button { font-family: inherit; }
   border-radius: 7px;
   background: var(--tile-bg);
   border: 1px solid var(--tile-border);
-  box-shadow: 0 1px 0 var(--tile-edge), 0 2px 5px rgba(28, 22, 14, 0.08);
+  box-shadow: inset 0 -2.5px 0 var(--tile-edge), 0 1px 2px rgba(20, 18, 15, 0.1);
   color: var(--tile-ink);
   display: flex;
   align-items: center;
@@ -1018,13 +1028,13 @@ input, button { font-family: inherit; }
 
 .rack-tile .rack-pts {
   position: absolute;
-  bottom: 3px;
+  bottom: 4px;
   right: 4.5px;
   font-family: var(--font-sans);
-  font-size: 8.5px;
-  font-weight: 600;
+  font-size: 9px;
+  font-weight: 700;
   line-height: 1;
-  color: rgba(25, 22, 18, 0.5);
+  color: rgba(20, 18, 15, 0.62);
 }
 
 .rack-tile.is-blank-tile { color: var(--tile-blank); }
