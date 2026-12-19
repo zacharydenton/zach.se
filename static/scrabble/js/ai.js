@@ -126,7 +126,7 @@ function computeCrossChecks(board, dr, dc, dictionary) {
  * Find all legal moves for `rack` on `board` using SOWPODS `dictionary`.
  * Returns an array of `{ word, score, placements, usedCount, keptBlank, keptS }`.
  */
-export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = 2500, timeBudgetMs = 260 } = {}) {
+export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = Infinity, timeBudgetMs = 260 } = {}) {
   const dictIdx = getDictionaryIndex(dictionary);
   if (!dictIdx || !Array.isArray(rack) || rack.length === 0) return [];
   const deadline = performance.now() + timeBudgetMs;
@@ -211,9 +211,11 @@ export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = 2500
   if (empty) {
     const maxLen = Math.min(rack.length, 7);
     const needed = new Uint8Array(26);
-    for (let len = 2; len <= maxLen; len++) {
+    // Longest words first so a time-budget cutoff only ever drops short, low-value plays
+    for (let len = maxLen; len >= 2; len--) {
       const { words, masks } = dictIdx.byLen[len];
       for (let wi = 0; wi < words.length; wi++) {
+        if ((wi & 1023) === 0 && performance.now() > deadline) return moves;
         if (!popcountLe(masks[wi] & ~rackMask, blankCount)) continue;
         const word = words[wi];
         needed.fill(0);
@@ -294,11 +296,10 @@ export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = 2500
         if (start > 0 && lineChars[start - 1] !== -1) continue; // adjacent tile before start
         let empties = 0;
         let touches = false;
-        let spanDead = false;
 
         for (let end = start; end < BOARD_SIZE; end++) {
           if (lineChars[end] === -1) {
-            if (lineChecks[end] === 0) { spanDead = true; break; } // dead cross-check square
+            if (lineChecks[end] === 0) break; // dead cross-check square
             empties++;
             if (empties > rack.length) break;
             if (isAnchor[end]) touches = true;
@@ -315,11 +316,10 @@ export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = 2500
           }
           spansByLen[len].push({ start, spanMask: rackMask | spanFixedMask });
         }
-        if (spanDead) continue;
       }
 
-      // Check words only for lengths that have valid spans on this line
-      for (let len = 2; len <= BOARD_SIZE; len++) {
+      // Check words only for lengths that have valid spans on this line (longest first)
+      for (let len = BOARD_SIZE; len >= 2; len--) {
         const spans = spansByLen[len];
         if (spans.length === 0) continue;
         const { words, masks } = dictIdx.byLen[len];

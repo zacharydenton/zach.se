@@ -1,8 +1,10 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v22';
+const CACHE_NAME = 'zach-scrabble-v24';
 
-const PRECACHE_URLS = [
+// The app cannot run offline without every one of these: install fails (keeping the previous
+// worker and its cache) unless all of them were fetched fresh.
+const CORE_URLS = [
   './',
   './index.html',
   './manifest.json',
@@ -16,22 +18,35 @@ const PRECACHE_URLS = [
   './js/definitions.js',
   './js/dictionary.js',
   './js/game.js',
+  './js/lan-lobby.js',
+  './js/lan-rtc.js',
   './js/lobby-ui.js',
   './js/qr.js',
+  './js/replay.js',
   './js/room-code.js',
   './js/rules.js',
+  './js/state-schema.js',
   './data/words.gz',
+];
+
+// Nice to have offline (QR camera fallback decoder, icons): a failure here never blocks install.
+const OPTIONAL_URLS = [
+  './js/vendor/jsqr.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
-      .catch(() => {})
-      .then(() => self.skipWaiting())
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      // cache: 'reload' bypasses the HTTP cache so a new worker never precaches stale files
+      await cache.addAll(CORE_URLS.map((u) => new Request(u, { cache: 'reload' })));
+      await Promise.allSettled(
+        OPTIONAL_URLS.map((u) => cache.add(new Request(u, { cache: 'reload' })))
+      );
+      await self.skipWaiting();
+    })()
   );
 });
 

@@ -1,14 +1,20 @@
-// Compact, spec-compliant QR Code SVG generator (Byte mode, ECC Level L, Versions 1-6)
-// Handles URLs up to 134 UTF-8 bytes cleanly with zero external dependencies.
+// Spec-compliant QR Code SVG generator (Byte mode, ECC Level L, Versions 1-12)
+// Handles payloads up to 367 UTF-8 bytes cleanly with zero external dependencies.
 
 const VERSION_SPECS = [
   null,
-  { size: 21, totalBytes: 26, ecBytes: 7, dataBytes: 19, align: [] },
-  { size: 25, totalBytes: 44, ecBytes: 10, dataBytes: 34, align: [6, 18] },
-  { size: 29, totalBytes: 70, ecBytes: 15, dataBytes: 55, align: [6, 22] },
-  { size: 33, totalBytes: 100, ecBytes: 20, dataBytes: 80, align: [6, 26] },
-  { size: 37, totalBytes: 134, ecBytes: 26, dataBytes: 108, align: [6, 30] },
-  { size: 41, totalBytes: 172, ecBytes: 18, dataBytes: 136, blocks: 2, align: [6, 34] },
+  { size: 21, totalBytes: 26, ecBytes: 7, dataBytes: 19, groups: [[1, 19]], align: [] },
+  { size: 25, totalBytes: 44, ecBytes: 10, dataBytes: 34, groups: [[1, 34]], align: [6, 18] },
+  { size: 29, totalBytes: 70, ecBytes: 15, dataBytes: 55, groups: [[1, 55]], align: [6, 22] },
+  { size: 33, totalBytes: 100, ecBytes: 20, dataBytes: 80, groups: [[1, 80]], align: [6, 26] },
+  { size: 37, totalBytes: 134, ecBytes: 26, dataBytes: 108, groups: [[1, 108]], align: [6, 30] },
+  { size: 41, totalBytes: 172, ecBytes: 18, dataBytes: 136, groups: [[2, 68]], align: [6, 34] },
+  { size: 45, totalBytes: 196, ecBytes: 20, dataBytes: 156, groups: [[2, 78]], align: [6, 22, 38] },
+  { size: 49, totalBytes: 242, ecBytes: 24, dataBytes: 194, groups: [[2, 97]], align: [6, 24, 42] },
+  { size: 53, totalBytes: 292, ecBytes: 30, dataBytes: 232, groups: [[2, 116]], align: [6, 26, 46] },
+  { size: 57, totalBytes: 346, ecBytes: 18, dataBytes: 274, groups: [[2, 68], [2, 69]], align: [6, 28, 50] },
+  { size: 61, totalBytes: 404, ecBytes: 20, dataBytes: 324, groups: [[4, 81]], align: [6, 30, 54] },
+  { size: 65, totalBytes: 466, ecBytes: 24, dataBytes: 370, groups: [[2, 92], [2, 93]], align: [6, 32, 58] },
 ];
 
 // GF(256) tables with primitive polynomial 0x11d
@@ -58,22 +64,20 @@ function rsComputeEc(data, ecCount) {
   return rem;
 }
 
-function encodeDataCodewords(bytes, spec) {
+function encodeDataCodewords(bytes, version, spec) {
   const bits = [];
   const pushBits = (val, len) => {
     for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
   };
 
-  // Byte mode indicator (0100) + 8-bit character count
+  // Byte mode indicator (0100) + character count (8 bits for v1-9, 16 bits for v10+)
   pushBits(0b0100, 4);
-  pushBits(bytes.length, 8);
+  pushBits(bytes.length, version >= 10 ? 16 : 8);
   for (const b of bytes) pushBits(b, 8);
 
   const capacityBits = spec.dataBytes * 8;
-  // Terminator (up to 4 zeros)
   const term = Math.min(4, capacityBits - bits.length);
   pushBits(0, term);
-  // Pad to byte boundary
   while (bits.length % 8 !== 0) bits.push(0);
 
   const out = new Uint8Array(spec.dataBytes);
@@ -82,7 +86,6 @@ function encodeDataCodewords(bytes, spec) {
     for (let b = 0; b < 8; b++) byte = (byte << 1) | bits[i * 8 + b];
     out[i] = byte;
   }
-  // Pad codewords alternating 0xEC, 0x11
   let idx = bits.length / 8;
   let toggle = true;
   while (idx < spec.dataBytes) {
@@ -90,31 +93,32 @@ function encodeDataCodewords(bytes, spec) {
     toggle = !toggle;
   }
 
-  const blocks = spec.blocks || 1;
-  if (blocks === 1) {
-    const ec = rsComputeEc(out, spec.ecBytes);
-    const full = new Uint8Array(out.length + ec.length);
-    full.set(out, 0);
-    full.set(ec, out.length);
-    return full;
-  }
-
-  // Interleave multi-block (Version 6-L: 2 equal blocks of 68 data + 18 EC)
-  const blockDataLen = spec.dataBytes / blocks;
+  // Split into RS blocks according to spec.groups and interleave
   const dataBlocks = [];
   const ecBlocks = [];
-  for (let b = 0; b < blocks; b++) {
-    const slice = out.subarray(b * blockDataLen, (b + 1) * blockDataLen);
-    dataBlocks.push(slice);
-    ecBlocks.push(rsComputeEc(slice, spec.ecBytes));
+  let offset = 0;
+  let maxDataLen = 0;
+  for (const [count, blockLen] of spec.groups) {
+    maxDataLen = Math.max(maxDataLen, blockLen);
+    for (let b = 0; b < count; b++) {
+      const slice = out.subarray(offset, offset + blockLen);
+      offset += blockLen;
+      dataBlocks.push(slice);
+      ecBlocks.push(rsComputeEc(slice, spec.ecBytes));
+    }
   }
+
   const full = new Uint8Array(spec.totalBytes);
   let pos = 0;
-  for (let i = 0; i < blockDataLen; i++) {
-    for (let b = 0; b < blocks; b++) full[pos++] = dataBlocks[b][i];
+  for (let i = 0; i < maxDataLen; i++) {
+    for (const blk of dataBlocks) {
+      if (i < blk.length) full[pos++] = blk[i];
+    }
   }
   for (let i = 0; i < spec.ecBytes; i++) {
-    for (let b = 0; b < blocks; b++) full[pos++] = ecBlocks[b][i];
+    for (const ec of ecBlocks) {
+      full[pos++] = ec[i];
+    }
   }
   return full;
 }
@@ -128,6 +132,15 @@ function computeFormatBits(mask) {
     if ((rem >> i) & 1) rem ^= poly << (i - 10);
   }
   return ((data << 10) | rem) ^ 0b101010000010010;
+}
+
+function computeVersionBits(version) {
+  let rem = version << 12;
+  const poly = 0x1f25;
+  for (let i = 17; i >= 12; i--) {
+    if ((rem >> i) & 1) rem ^= poly << (i - 12);
+  }
+  return (version << 12) | rem;
 }
 
 const MASK_FNS = [
@@ -144,7 +157,6 @@ const MASK_FNS = [
 function penaltyScore(grid) {
   const n = grid.length;
   let score = 0;
-  // Rule 1: adjacent runs >= 5
   for (let r = 0; r < n; r++) {
     let runH = 1;
     let runV = 1;
@@ -163,7 +175,6 @@ function penaltyScore(grid) {
     if (runH >= 5) score += 3 + (runH - 5);
     if (runV >= 5) score += 3 + (runV - 5);
   }
-  // Rule 2: 2x2 blocks
   for (let r = 0; r < n - 1; r++) {
     for (let c = 0; c < n - 1; c++) {
       const v = grid[r][c];
@@ -178,7 +189,9 @@ function penaltyScore(grid) {
 export function generateQrMatrix(text) {
   const bytes = new TextEncoder().encode(text);
   let version = 1;
-  while (version < VERSION_SPECS.length && bytes.length > VERSION_SPECS[version].dataBytes - 2) {
+  while (version < VERSION_SPECS.length) {
+    const overhead = version >= 10 ? 3 : 2;
+    if (bytes.length <= VERSION_SPECS[version].dataBytes - overhead) break;
     version++;
   }
   if (version >= VERSION_SPECS.length) {
@@ -187,7 +200,7 @@ export function generateQrMatrix(text) {
 
   const spec = VERSION_SPECS[version];
   const n = spec.size;
-  const codewords = encodeDataCodewords(bytes, spec);
+  const codewords = encodeDataCodewords(bytes, version, spec);
 
   const isFunc = Array.from({ length: n }, () => Array(n).fill(false));
   const base = Array.from({ length: n }, () => Array(n).fill(0));
@@ -223,13 +236,20 @@ export function generateQrMatrix(text) {
     setFunc(i, 6, i % 2 === 0);
   }
 
-  // Alignment patterns
+  // Alignment patterns (all pairs except those overlapping the 3 finders)
   if (spec.align.length >= 2) {
-    const pos = spec.align[1];
-    for (let dr = -2; dr <= 2; dr++) {
-      for (let dc = -2; dc <= 2; dc++) {
-        const dist = Math.max(Math.abs(dr), Math.abs(dc));
-        setFunc(pos + dr, pos + dc, dist !== 1);
+    const last = spec.align.length - 1;
+    for (let i = 0; i < spec.align.length; i++) {
+      for (let j = 0; j < spec.align.length; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) continue;
+        const ar = spec.align[i];
+        const ac = spec.align[j];
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            const dist = Math.max(Math.abs(dr), Math.abs(dc));
+            setFunc(ar + dr, ac + dc, dist !== 1);
+          }
+        }
       }
     }
   }
@@ -243,6 +263,18 @@ export function generateQrMatrix(text) {
   for (let i = 0; i < 8; i++) {
     setFunc(8, n - 1 - i, false);
     setFunc(n - 1 - i, 8, false);
+  }
+
+  // Version information blocks for Version 7+
+  if (version >= 7) {
+    const vBits = computeVersionBits(version);
+    for (let i = 0; i < 18; i++) {
+      const bit = (vBits >> i) & 1;
+      const r = Math.floor(i / 3);
+      const c = n - 11 + (i % 3);
+      setFunc(r, c, bit);
+      setFunc(c, r, bit);
+    }
   }
 
   // Place data bits in upward/downward zig-zag columns
@@ -268,7 +300,6 @@ export function generateQrMatrix(text) {
 
   const applyFormat = (grid, mask) => {
     const fmt = computeFormatBits(mask);
-    // Around top-left
     const coords1 = [
       [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
       [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8],
@@ -278,7 +309,6 @@ export function generateQrMatrix(text) {
       const [r, c] = coords1[i];
       grid[r][c] = bit;
     }
-    // Split across top-right & bottom-left
     for (let i = 0; i < 7; i++) {
       grid[n - 1 - i][8] = (fmt >> (14 - i)) & 1;
     }

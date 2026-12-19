@@ -14,3 +14,9 @@ class_name = "ScrabbleRoom"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ScrabbleRoom"]
+
+# Bundle the SOWPODS dictionary so the server can verify moves
+[[rules]]
+type = "Data"
+globs = ["**/*.gz"]
+fallthrough = true

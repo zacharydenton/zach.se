@@ -1,0 +1,164 @@
+// Strict structural validation for game state received from the network, a LAN peer, or localStorage.
+// Shared by the browser client and the Cloudflare Worker (pure, no DOM or runtime imports).
+
+import { BOARD_SIZE, RACK_SIZE, TILE_DISTRIBUTION, createTileBag } from './constants.js';
+
+const TOTAL_TILES = createTileBag().length;
+const MAX_NAME_LEN = 32;
+const MAX_HISTORY = 400;
+const MOVE_TYPES = new Set(['play', 'swap', 'pass', 'challenge_success', 'challenge_fail']);
+
+const isInt = (n) => Number.isSafeInteger(n);
+const isWord = (w) => typeof w === 'string' && /^[A-Z]{2,15}$/.test(w);
+const isName = (s) => typeof s === 'string' && s.length <= MAX_NAME_LEN;
+const isIdx = (n) => n === 0 || n === 1;
+const isCell = (n) => isInt(n) && n >= 0 && n < BOARD_SIZE;
+
+export function isValidTile(t) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return false;
+  if (!isInt(t.id) || t.id < 0 || t.id >= TOTAL_TILES) return false;
+  if (typeof t.letter !== 'string' || !/^[A-Z_]$/.test(t.letter)) return false;
+  if (t.points !== TILE_DISTRIBUTION[t.letter].points) return false;
+  if (t.isBlank !== (t.letter === '_')) return false;
+  if (t.assignedLetter !== undefined && t.assignedLetter !== null) {
+    if (!t.isBlank || typeof t.assignedLetter !== 'string' || !/^[A-Z]$/.test(t.assignedLetter)) return false;
+  }
+  return true;
+}
+
+function isValidBoardTile(t) {
+  return isValidTile(t) && (!t.isBlank || /^[A-Z]$/.test(t.assignedLetter || ''));
+}
+
+function isValidLastMove(m) {
+  if (m === null || m === undefined) return true;
+  if (typeof m !== 'object' || Array.isArray(m)) return false;
+  if (!MOVE_TYPES.has(m.type) || !isIdx(m.playerIndex) || !isName(m.playerName ?? '')) return false;
+  if (m.words !== undefined && !(Array.isArray(m.words) && m.words.every(isWord))) return false;
+  if (m.invalidWords !== undefined && !(Array.isArray(m.invalidWords) && m.invalidWords.every(isWord))) return false;
+  for (const k of ['score', 'count', 'revertedScore', 'prevScorelessTurns']) {
+    if (m[k] !== undefined && !isInt(m[k])) return false;
+  }
+  if (m.placements !== undefined) {
+    if (!Array.isArray(m.placements) || m.placements.length > RACK_SIZE) return false;
+    for (const p of m.placements) {
+      if (!p || !isCell(p.row) || !isCell(p.col) || !isValidBoardTile(p.tile)) return false;
+    }
+  }
+  if (m.drawnTileIds !== undefined && !(Array.isArray(m.drawnTileIds) && m.drawnTileIds.every(isInt))) return false;
+  if (m.targetName !== undefined && !isName(m.targetName)) return false;
+  return true;
+}
+
+function isValidHistoryEntry(h) {
+  if (!h || typeof h !== 'object') return false;
+  if (!MOVE_TYPES.has(h.type) || !isIdx(h.playerIndex) || !isName(h.playerName ?? '')) return false;
+  if (h.seq !== undefined && !isInt(h.seq)) return false;
+  if (h.score !== undefined && !isInt(h.score)) return false;
+  if (h.count !== undefined && !isInt(h.count)) return false;
+  if (h.words !== undefined && !(Array.isArray(h.words) && h.words.every(isWord))) return false;
+  if (h.invalidWords !== undefined && !(Array.isArray(h.invalidWords) && h.invalidWords.every(isWord))) return false;
+  return true;
+}
+
+function isValidEndSummary(s) {
+  if (s === null || s === undefined) return true;
+  if (typeof s !== 'object') return false;
+  if (!Array.isArray(s.finalScores) || s.finalScores.length !== 2 || !s.finalScores.every(isInt)) return false;
+  if (!Array.isArray(s.adjustments) || s.adjustments.length !== 2 || !s.adjustments.every(isInt)) return false;
+  if (!(s.winnerIndex === null || isIdx(s.winnerIndex))) return false;
+  return true;
+}
+
+/**
+ * Validate a full canonical game state (both racks + bag). Every tile id must appear exactly once.
+ */
+export function validateGameState(state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
+  if (typeof state.gameId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(state.gameId)) return false;
+  if (typeof state.roomId !== 'string' || state.roomId.length > 40) return false;
+  if (state.mode !== 'auto' && state.mode !== 'challenge') return false;
+  if (!isInt(state.seq) || state.seq < 1) return false;
+  if (state.status !== 'playing' && state.status !== 'finished') return false;
+  if (!isIdx(state.turn)) return false;
+  if (!isInt(state.consecutiveScorelessTurns) || state.consecutiveScorelessTurns < 0) return false;
+  if (typeof state.pendingEndGame !== 'boolean') return false;
+  if (state.guestJoined !== undefined && typeof state.guestJoined !== 'boolean') return false;
+
+  const seen = new Set();
+  const take = (t) => {
+    if (seen.has(t.id)) return false;
+    seen.add(t.id);
+    return true;
+  };
+
+  if (!Array.isArray(state.board) || state.board.length !== BOARD_SIZE) return false;
+  for (const row of state.board) {
+    if (!Array.isArray(row) || row.length !== BOARD_SIZE) return false;
+    for (const cell of row) {
+      if (cell === null) continue;
+      if (!isValidBoardTile(cell) || !take(cell)) return false;
+    }
+  }
+
+  if (!Array.isArray(state.players) || state.players.length !== 2) return false;
+  for (let i = 0; i < 2; i++) {
+    const p = state.players[i];
+    if (!p || typeof p !== 'object' || p.index !== i || !isName(p.name) || !isInt(p.score)) return false;
+    if (!Array.isArray(p.rack) || p.rack.length > RACK_SIZE) return false;
+    for (const t of p.rack) {
+      if (!isValidTile(t) || !take(t)) return false;
+    }
+  }
+
+  if (!Array.isArray(state.bag)) return false;
+  for (const t of state.bag) {
+    if (!isValidTile(t) || t.assignedLetter || !take(t)) return false;
+  }
+  if (seen.size !== TOTAL_TILES) return false;
+
+  if (!isValidLastMove(state.lastMove)) return false;
+  if (!Array.isArray(state.history) || state.history.length > MAX_HISTORY) return false;
+  if (!state.history.every(isValidHistoryEntry)) return false;
+  if (!isValidEndSummary(state.endSummary)) return false;
+  return true;
+}
+
+/**
+ * True when `state` is a valid, untouched new game: empty board, two full racks, zero scores.
+ */
+export function isFreshGame(state) {
+  if (!validateGameState(state)) return false;
+  if (state.seq !== 1 || state.status !== 'playing' || state.history.length !== 0) return false;
+  if (state.lastMove !== null || state.consecutiveScorelessTurns !== 0 || state.pendingEndGame) return false;
+  if (state.board.some((row) => row.some((c) => c !== null))) return false;
+  return state.players.every((p) => p.score === 0 && p.rack.length === RACK_SIZE);
+}
+
+/**
+ * Validate a per-player view (serializeForPlayer output) received from a LAN host.
+ */
+export function validatePlayerView(view) {
+  if (!view || typeof view !== 'object') return false;
+  if (typeof view.gameId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(view.gameId)) return false;
+  if (view.mode !== 'auto' && view.mode !== 'challenge') return false;
+  if (!isInt(view.seq) || !isInt(view.bagCount) || view.bagCount < 0 || view.bagCount > TOTAL_TILES) return false;
+  if (view.status !== 'playing' && view.status !== 'finished') return false;
+  if (!isIdx(view.turn) || !isIdx(view.myIndex)) return false;
+  if (typeof view.pendingEndGame !== 'boolean') return false;
+  if (!Array.isArray(view.board) || view.board.length !== BOARD_SIZE) return false;
+  for (const row of view.board) {
+    if (!Array.isArray(row) || row.length !== BOARD_SIZE) return false;
+    if (!row.every((c) => c === null || isValidBoardTile(c))) return false;
+  }
+  if (!Array.isArray(view.myRack) || view.myRack.length > RACK_SIZE || !view.myRack.every(isValidTile)) return false;
+  if (!Array.isArray(view.players) || view.players.length !== 2) return false;
+  for (const p of view.players) {
+    if (!p || !isName(p.name) || !isInt(p.score) || !isInt(p.rackCount)) return false;
+    if (p.rack !== undefined && !(Array.isArray(p.rack) && p.rack.every(isValidTile))) return false;
+  }
+  if (!isValidLastMove(view.lastMove)) return false;
+  if (!Array.isArray(view.history) || !view.history.every(isValidHistoryEntry)) return false;
+  if (!isValidEndSummary(view.endSummary)) return false;
+  return true;
+}

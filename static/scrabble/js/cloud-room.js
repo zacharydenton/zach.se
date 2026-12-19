@@ -1,8 +1,44 @@
 // Cloudflare Durable Object room sync, live presence, WebRTC call relay, and Web Push client
 
-export const WORKER_ORIGIN = 'https://zach-scrabble-push.rapid-paper-2f00.workers.dev';
+const PROD_WORKER_ORIGIN = 'https://zach-scrabble-push.rapid-paper-2f00.workers.dev';
+
+// Local development only: on localhost, `localStorage.scrabble_worker_origin` may point at `wrangler dev`
+function resolveWorkerOrigin() {
+  try {
+    const host = globalThis.location?.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      const override = localStorage.getItem('scrabble_worker_origin');
+      if (override && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(override)) return override;
+    }
+  } catch { /* ignore */ }
+  return PROD_WORKER_ORIGIN;
+}
+
+export const WORKER_ORIGIN = resolveWorkerOrigin();
 export const VAPID_PUBLIC_KEY =
   'BKKIbWStj8Okt1BlX7n1thi_VTH5oYATelOHEnpvfZhfjad8DAWM9KwT0mMYXcJtAiugdoPqz8iQTyXOsd_JL1A';
+
+const OWNER_KEY_STORAGE = 'zach_scrabble_push_owner_keys';
+
+// Owner keys prove this device registered a name in the push directory (per lowercase name)
+function getOwnerKey(name) {
+  try {
+    const all = JSON.parse(localStorage.getItem(OWNER_KEY_STORAGE) || '{}');
+    const key = all[String(name || '').trim().toLowerCase()];
+    return typeof key === 'string' ? key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function storeOwnerKey(name, key) {
+  if (typeof key !== 'string' || !key) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(OWNER_KEY_STORAGE) || '{}');
+    all[String(name || '').trim().toLowerCase()] = key;
+    localStorage.setItem(OWNER_KEY_STORAGE, JSON.stringify(all));
+  } catch { /* ignore */ }
+}
 
 function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -72,11 +108,14 @@ export async function enableRoomWebPush(roomId, playerIndex, { prompt = true, pl
     body: JSON.stringify({
       playerIndex,
       playerName,
+      ownerKey: getOwnerKey(playerName),
       subscription: subRes.subscription.toJSON(),
     }),
   });
 
   if (!res.ok) return { ok: false, reason: 'server_error' };
+  const data = await res.json().catch(() => null);
+  storeOwnerKey(playerName, data?.ownerKey);
   return { ok: true, subscription: subRes.subscription };
 }
 
@@ -85,7 +124,7 @@ export async function disableRoomWebPush(roomId, playerIndex, playerName = '') {
     await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playerIndex, playerName, subscription: null }),
+      body: JSON.stringify({ playerIndex, playerName, ownerKey: getOwnerKey(playerName), subscription: null }),
     });
   } catch { /* ignore */ }
 }
@@ -103,20 +142,28 @@ export async function enableLobbyWebPush(playerName, { prompt = true } = {}) {
   const res = await fetch(`${WORKER_ORIGIN}/push/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, subscription: subRes.subscription.toJSON() }),
+    body: JSON.stringify({ name, ownerKey: getOwnerKey(name), subscription: subRes.subscription.toJSON() }),
   });
+  const data = await res.json().catch(() => null);
+  if (res.status === 409 && data?.reason === 'name_taken') return { ok: false, reason: 'name_taken' };
   if (!res.ok) return { ok: false, reason: 'server_error' };
+  storeOwnerKey(name, data?.ownerKey);
   return { ok: true, subscription: subRes.subscription };
 }
 
 export async function disableLobbyWebPush(playerName) {
   const name = String(playerName || '').trim();
   if (!name) return;
+  let endpoint;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration?.();
+    endpoint = (await reg?.pushManager?.getSubscription())?.endpoint;
+  } catch { /* ignore */ }
   try {
     await fetch(`${WORKER_ORIGIN}/push/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, subscription: null }),
+      body: JSON.stringify({ name, ownerKey: getOwnerKey(name), endpoint, subscription: null }),
     });
   } catch { /* ignore */ }
 }
@@ -128,24 +175,35 @@ export async function fetchPushPlayers() {
   return Array.isArray(data?.players) ? data.players.map((p) => p.name).filter(Boolean) : [];
 }
 
-export async function pingPlayerForGame({ toName, fromName, roomId, kind = 'invite' }) {
-  const res = await fetch(`${WORKER_ORIGIN}/push/ping`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ toName, fromName, roomId, kind }),
-  });
-  const data = await res.json().catch(() => ({}));
-  return { status: res.status, ...data };
+/**
+ * Invite a push-directory player to this open room. The server sends it as the room's host.
+ */
+export async function inviteToRoom(roomId, toName) {
+  try {
+    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toName }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, ...data };
+  } catch {
+    return { pushed: false, reason: 'offline' };
+  }
 }
 
-export async function pingRoomOpponent(roomId, { byPlayer, fromName, kind = 'nudge' }) {
-  const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/ping`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ byPlayer, fromName, kind }),
-  });
-  const data = await res.json().catch(() => ({}));
-  return { status: res.status, ...data };
+export async function pingRoomOpponent(roomId, { byPlayer, kind = 'nudge' }) {
+  try {
+    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/ping`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ byPlayer, kind }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, ...data };
+  } catch {
+    return { pushed: false, reason: 'offline' };
+  }
 }
 
 export async function fetchGlobalHiscores() {
@@ -215,6 +273,7 @@ export class CloudRoomSession {
   _connectWs() {
     if (this.destroyed) return;
     this._clearTimers();
+    this._detachSocket();
     this._setState(this.state === 'idle' ? 'connecting' : 'reconnecting');
 
     const initialPresent = Boolean(this.isPresentFn?.());
@@ -222,15 +281,18 @@ export class CloudRoomSession {
       `${WORKER_ORIGIN.replace(/^http/, 'ws')}/room/${encodeURIComponent(this.roomId)}/ws` +
       `?player=${this.playerIndex}&present=${initialPresent ? '1' : '0'}`;
 
+    let ws;
     try {
-      this.ws = new WebSocket(wsUrl);
+      ws = new WebSocket(wsUrl);
     } catch {
       this._scheduleReconnect();
       return;
     }
+    this.ws = ws;
 
-    this.ws.onopen = () => {
-      if (this.destroyed) return;
+    // Every handler is bound to this specific socket: events from a replaced socket are ignored
+    ws.onopen = () => {
+      if (this.destroyed || this.ws !== ws) return;
       this.backoffMs = 1000;
       this.lastSentPresent = initialPresent;
       this._setState('connected');
@@ -239,15 +301,16 @@ export class CloudRoomSession {
       if (currentPresent !== initialPresent) {
         this.sendPresence(currentPresent);
       }
+      if (this.pingTimer) clearInterval(this.pingTimer);
       this.pingTimer = setInterval(() => {
-        if (this.ws?.readyState === WebSocket.OPEN) {
-          this.ws.send('{"type":"PING"}');
+        if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send('{"type":"PING"}');
         }
       }, 25000);
     };
 
-    this.ws.onmessage = (evt) => {
-      if (this.destroyed) return;
+    ws.onmessage = (evt) => {
+      if (this.destroyed || this.ws !== ws) return;
       let msg;
       try {
         msg = JSON.parse(evt.data);
@@ -269,11 +332,12 @@ export class CloudRoomSession {
       }
     };
 
-    this.ws.onerror = () => {
+    ws.onerror = () => {
       // onclose handles reconnect
     };
 
-    this.ws.onclose = () => {
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
       this._clearTimers();
       this.ws = null;
       this.lastSentPresent = null;
@@ -282,6 +346,18 @@ export class CloudRoomSession {
         this._scheduleReconnect();
       }
     };
+  }
+
+  // Detach and close the current socket (if any) so its late events can't affect a newer one
+  _detachSocket() {
+    const old = this.ws;
+    if (!old) return;
+    this.ws = null;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onerror = null;
+    old.onclose = null;
+    try { old.close(); } catch { /* ignore */ }
   }
 
   _clearTimers() {
@@ -309,12 +385,15 @@ export class CloudRoomSession {
     if (this.destroyed) return;
     const present = Boolean(this.isPresentFn?.());
     if (present) {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      const rs = this.ws?.readyState;
+      if (rs === WebSocket.OPEN) {
+        this.sendPresence(true);
+      } else if (rs !== WebSocket.CONNECTING) {
+        // No socket, or one that is closing/closed: reconnect now instead of waiting for backoff
         this.backoffMs = 1000;
         this._connectWs();
-      } else {
-        this.sendPresence(true);
       }
+      // A socket still CONNECTING sends the current presence itself in onopen
     } else {
       this.sendPresence(false);
     }
@@ -345,28 +424,27 @@ export class CloudRoomSession {
   }
 
   /**
-   * Persist canonical game state in Durable Object and trigger Web Push if opponent is absent/offline.
+   * Send actions applied locally (on top of base gameId/seq) for the server to replay and store.
+   * Resolves { ok: true, gameState } or { ok: false, stale: true, gameState } (409: server state wins).
+   * Throws on network/server errors so the caller retries later.
    */
-  async syncState(gameState, notify = null, prevGameId = null) {
-    const res = await fetch(
-      `${WORKER_ORIGIN}/room/${encodeURIComponent(this.roomId)}/sync`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          gameState,
-          byPlayer: this.playerIndex,
-          notify,
-          prevGameId,
-        }),
-      }
-    );
+  async sendActions({ baseGameId, baseSeq, actions, finalGameId, finalSeq, notify = null }) {
+    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(this.roomId)}/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseGameId,
+        baseSeq,
+        actions,
+        finalGameId,
+        finalSeq,
+        byPlayer: this.playerIndex,
+        notify,
+      }),
+    });
     const data = await res.json().catch(() => null);
     if (res.status === 409) {
-      if (data?.gameState) {
-        this.onStateSync?.(data.gameState, { force: true });
-      }
-      return { ok: false, stale: true, gameState: data?.gameState || null };
+      return { ok: false, stale: true, reason: data?.reason, gameState: data?.gameState || null };
     }
     if (!res.ok) {
       throw new Error(data?.error || `Sync failed (${res.status})`);
@@ -374,7 +452,7 @@ export class CloudRoomSession {
     if (data?.series) {
       this.onSeries?.(data.series);
     }
-    return data || { ok: true };
+    return { ok: true, gameState: data?.gameState || null };
   }
 
   destroy() {
@@ -387,14 +465,7 @@ export class CloudRoomSession {
       window.removeEventListener('blur', this._onBlur);
       window.removeEventListener('pagehide', this._onPageHide);
     }
-    if (this.ws) {
-      this.ws.onopen = null;
-      this.ws.onmessage = null;
-      this.ws.onerror = null;
-      this.ws.onclose = null;
-      try { this.ws.close(); } catch { /* ignore */ }
-      this.ws = null;
-    }
+    this._detachSocket();
     this._setState('closed');
   }
 }

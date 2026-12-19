@@ -1,15 +1,18 @@
 // Cloudflare Worker + SQLite Durable Object for zach.se/scrabble
 // Provides:
 // - Live Phoenix.Presence-style room WebSocket presence (with hibernatable PING auto-response)
-// - Durable async game state sync (play turns days apart while opponent is offline)
+// - Durable async game state: clients send action logs, the server replays them through the shared
+//   game engine and stores only its own verified result
 // - WebRTC call signaling relay (CALL_*)
 // - Native RFC 8291/8292 Web Push notifications when opponent is absent/offline
 
 import { DurableObject } from 'cloudflare:workers';
 import { sendWebPush, isValidPushSubscription } from './webpush.js';
+import { getDictionary } from './dictionary.js';
+import { applyActions, MAX_ACTIONS_PER_SYNC } from '../../../static/scrabble/js/replay.js';
+import { validateGameState } from '../../../static/scrabble/js/state-schema.js';
 import {
   corsHeaders,
-  isValidGameState,
   evaluateSyncConflict,
   buildNotificationPayload,
   updateRoomSeries,
@@ -17,16 +20,18 @@ import {
   extractHiscoreEvent,
   recordGlobalHiscores,
   formatPublicHiscores,
-  upsertPushPlayer,
-  removePushPlayer,
+  registerPushPlayer,
+  unregisterPushPlayer,
   listPushPlayers,
   checkPingRateLimit,
   buildPingPayload,
+  ROOM_ID_PATTERN,
+  ROOM_ID_RE,
 } from './room-logic.js';
 
 const GLOBAL_HISCORES_DO_NAME = '__GLOBAL_HISCORES__';
 const GLOBAL_PUSH_DIR_DO_NAME = '__PUSH_DIRECTORY__';
-const ROOM_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
+const ROOM_ROUTE_RE = new RegExp(`^/room/(${ROOM_ID_PATTERN})/(ws|state|sync|move|push-sub|ping|invite)$`);
 const MAX_SYNC_BODY_BYTES = 64 * 1024;
 const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -60,6 +65,12 @@ async function readJsonBounded(request, maxBytes) {
   }
 }
 
+function withCors(doRes, cors) {
+  const merged = new Headers(doRes.headers);
+  for (const [k, v] of Object.entries(cors)) merged.set(k, v);
+  return new Response(doRes.body, { status: doRes.status, headers: merged });
+}
+
 export default {
   async fetch(request, env) {
     const cors = corsHeaders(request.headers.get('Origin') || '', env.ALLOWED_ORIGINS);
@@ -73,46 +84,33 @@ export default {
     }
 
     if (url.pathname === '/hiscores' && request.method === 'GET') {
-      const id = env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME);
-      const stub = env.SCRABBLE_ROOMS.get(id);
-      const doRes = await stub.fetch(new Request('https://internal/__hiscores', { method: 'GET' }));
-      const merged = new Headers(doRes.headers);
-      for (const [k, v] of Object.entries(cors)) merged.set(k, v);
-      return new Response(doRes.body, { status: doRes.status, headers: merged });
+      const stub = env.SCRABBLE_ROOMS.get(env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME));
+      return withCors(await stub.fetch(new Request('https://internal/__hiscores', { method: 'GET' })), cors);
     }
 
-    // Push directory & new-game ping routes: /push/{players,register,ping}
+    // Public push directory routes. Pings are NOT public: they go through a room (see /invite).
     if (
       (url.pathname === '/push/players' && request.method === 'GET') ||
-      (url.pathname === '/push/register' && request.method === 'POST') ||
-      (url.pathname === '/push/ping' && request.method === 'POST')
+      (url.pathname === '/push/register' && request.method === 'POST')
     ) {
-      const id = env.SCRABBLE_ROOMS.idFromName(GLOBAL_PUSH_DIR_DO_NAME);
-      const stub = env.SCRABBLE_ROOMS.get(id);
-      const doRes = await stub.fetch(request);
-      const merged = new Headers(doRes.headers);
-      for (const [k, v] of Object.entries(cors)) merged.set(k, v);
-      return new Response(doRes.body, { status: doRes.status, headers: merged });
+      const stub = env.SCRABBLE_ROOMS.get(env.SCRABBLE_ROOMS.idFromName(GLOBAL_PUSH_DIR_DO_NAME));
+      return withCors(await stub.fetch(request), cors);
     }
 
-    // Routes: /room/:roomId/{ws,state,sync,push-sub,ping}
-    const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,32})\/(ws|state|sync|push-sub|ping)$/);
+    // Routes: /room/:roomId/{ws,state,sync,move,push-sub,ping,invite}
+    const match = url.pathname.match(ROOM_ROUTE_RE);
     if (!match) {
       return jsonResponse({ error: 'Not found' }, 404, cors);
     }
 
     const [, roomId, action] = match;
-    const id = env.SCRABBLE_ROOMS.idFromName(roomId.toUpperCase());
-    const stub = env.SCRABBLE_ROOMS.get(id);
+    const stub = env.SCRABBLE_ROOMS.get(env.SCRABBLE_ROOMS.idFromName(roomId.toUpperCase()));
 
     const doRes = await stub.fetch(request);
     if (action === 'ws' && doRes.status === 101) {
       return doRes;
     }
-
-    const merged = new Headers(doRes.headers);
-    for (const [k, v] of Object.entries(cors)) merged.set(k, v);
-    return new Response(doRes.body, { status: doRes.status, headers: merged });
+    return withCors(doRes, cors);
   },
 };
 
@@ -121,6 +119,7 @@ export class ScrabbleRoom extends DurableObject {
     super(ctx, env);
     this.ctx = ctx;
     this.env = env;
+    this.singletonMarked = false;
 
     // Reply to client keepalive pings at the edge without waking this hibernated Durable Object
     if (typeof WebSocketRequestResponsePair !== 'undefined') {
@@ -134,7 +133,19 @@ export class ScrabbleRoom extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
   }
 
+  // Global singletons (high scores, push directory) must never be evicted: mark them, and cancel any
+  // alarm that could have been scheduled on them before room ids were restricted.
+  async _markSingleton() {
+    if (this.singletonMarked) return;
+    this.singletonMarked = true;
+    if (!(await this.ctx.storage.get('singleton'))) {
+      await this.ctx.storage.put('singleton', true);
+    }
+    await this.ctx.storage.deleteAlarm();
+  }
+
   async alarm() {
+    if (await this.ctx.storage.get('singleton')) return;
     // Only evict abandoned rooms with no active sockets
     if (this.ctx.getWebSockets().length > 0) {
       await this._touchTtl();
@@ -178,6 +189,16 @@ export class ScrabbleRoom extends DurableObject {
     this._broadcast({ type: 'ROOM_PRESENCE', presence: this._getPresenceMap() });
   }
 
+  _sendPush(subscription, payload) {
+    return sendWebPush({
+      subscription,
+      payload,
+      vapidPublicKey: this.env.VAPID_PUBLIC_KEY,
+      vapidPrivateJwk: this.env.VAPID_PRIVATE_JWK,
+      vapidSubject: this.env.VAPID_SUBJECT || 'mailto:z@chdenton.com',
+    });
+  }
+
   async _notifyOpponentIfAbsent(roomId, opponentIndex, notifyInfo) {
     const presence = this._getPresenceMap();
     if (presence[opponentIndex] === 'present') {
@@ -196,16 +217,8 @@ export class ScrabbleRoom extends DurableObject {
       return { pushed: false, reason: 'vapid_unconfigured' };
     }
 
-    const payload = buildNotificationPayload(roomId, notifyInfo);
-
     try {
-      const result = await sendWebPush({
-        subscription: sub,
-        payload,
-        vapidPublicKey: this.env.VAPID_PUBLIC_KEY,
-        vapidPrivateJwk: this.env.VAPID_PRIVATE_JWK,
-        vapidSubject: this.env.VAPID_SUBJECT || 'mailto:z@chdenton.com',
-      });
+      const result = await this._sendPush(sub, buildNotificationPayload(roomId, notifyInfo));
       if (result.expired) {
         await this.ctx.storage.delete(`sub:${opponentIndex}`);
       }
@@ -215,42 +228,72 @@ export class ScrabbleRoom extends DurableObject {
     }
   }
 
-  async fetch(request) {
-    const url = new URL(request.url);
+  // Store a verified state, update series/hiscores, broadcast it, and push the opponent if away.
+  async _commitState(roomId, nextState, byPlayer, notify, { recordHiscores }) {
+    await this.ctx.storage.put('gameState', nextState);
 
-    // Internal singleton routes for global ongoing scoreboard & high scores
-    if (url.pathname === '/__hiscores' && request.method === 'GET') {
-      const board = await this.ctx.storage.get('globalHiscores');
-      return jsonResponse(formatPublicHiscores(board), 200);
+    const existingSeries = await this.ctx.storage.get('roomSeries');
+    const { series, changed: seriesChanged } = updateRoomSeries(existingSeries, nextState);
+    if (seriesChanged) {
+      await this.ctx.storage.put('roomSeries', series);
     }
-    if (url.pathname === '/__hiscores/record' && request.method === 'POST') {
-      const parsed = await readJsonBounded(request, 8 * 1024);
-      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
-      const current = await this.ctx.storage.get('globalHiscores');
-      const { board, changed } = recordGlobalHiscores(current, parsed.data);
-      if (changed) {
-        await this.ctx.storage.put('globalHiscores', board);
-      }
-      return jsonResponse({ ok: true }, 200);
+    const publicSeries = formatPublicRoomSeries(series);
+
+    await this._touchTtl();
+    this._broadcast({ type: 'STATE_SYNC', gameState: nextState, series: publicSeries }, null, 1 - byPlayer);
+
+    const hiscoreEvent = recordHiscores ? extractHiscoreEvent(nextState) : null;
+    if (hiscoreEvent) {
+      const globalStub = this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME));
+      this.ctx.waitUntil(
+        globalStub
+          .fetch(
+            new Request('https://internal/__hiscores/record', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(hiscoreEvent),
+            })
+          )
+          .catch(() => {})
+      );
     }
 
-    // Global push directory routes (singleton DO __PUSH_DIRECTORY__)
+    let push = { pushed: false, reason: 'no_notify' };
+    if (notify) {
+      push = await this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, notify);
+    }
+    return { publicSeries, push };
+  }
+
+  _directoryStub() {
+    return this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_PUSH_DIR_DO_NAME));
+  }
+
+  async _handleDirectory(request, url) {
+    await this._markSingleton();
+
     if (url.pathname === '/push/players' && request.method === 'GET') {
       const dir = await this.ctx.storage.get('pushDirectory');
       return jsonResponse({ players: listPushPlayers(dir) }, 200);
     }
+
     if (url.pathname === '/push/register' && request.method === 'POST') {
       const parsed = await readJsonBounded(request, MAX_PUSH_SUB_BODY_BYTES);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
-      const body = parsed.data;
+      const body = parsed.data || {};
       const current = await this.ctx.storage.get('pushDirectory');
 
-      if (body?.subscription === null) {
-        const { dir, changed } = removePushPlayer(current, body?.name);
-        if (changed) await this.ctx.storage.put('pushDirectory', dir);
+      if (body.subscription === null) {
+        const res = await unregisterPushPlayer(current, {
+          name: body.name,
+          ownerKey: body.ownerKey,
+          endpoint: body.endpoint,
+        });
+        if (!res.ok) return jsonResponse({ ok: false, reason: res.reason }, 403);
+        if (res.changed) await this.ctx.storage.put('pushDirectory', res.dir);
         return jsonResponse({ ok: true, subscribed: false }, 200);
       }
-      if (!isValidPushSubscription(body?.subscription)) {
+      if (!isValidPushSubscription(body.subscription)) {
         return jsonResponse({ error: 'Invalid or disallowed PushSubscription' }, 400);
       }
       const cleanSub = {
@@ -260,12 +303,21 @@ export class ScrabbleRoom extends DurableObject {
           auth: body.subscription.keys.auth,
         },
       };
-      const { dir, ok } = upsertPushPlayer(current, body?.name, cleanSub);
-      if (!ok) return jsonResponse({ error: 'Invalid player name' }, 400);
-      await this.ctx.storage.put('pushDirectory', dir);
-      return jsonResponse({ ok: true, subscribed: true }, 200);
+      const res = await registerPushPlayer(current, {
+        name: body.name,
+        subscription: cleanSub,
+        ownerKey: body.ownerKey,
+      });
+      if (!res.ok) {
+        return jsonResponse({ ok: false, reason: res.reason }, res.reason === 'name_taken' ? 409 : 400);
+      }
+      await this.ctx.storage.put('pushDirectory', res.dir);
+      return jsonResponse({ ok: true, subscribed: true, ownerKey: res.ownerKey }, 200);
     }
-    if (url.pathname === '/push/ping' && request.method === 'POST') {
+
+    // Internal only (the top-level router never forwards /__ paths): called by a room DO, which
+    // supplies the sender name from its own stored game state.
+    if (url.pathname === '/__push/ping' && request.method === 'POST') {
       const parsed = await readJsonBounded(request, 2048);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
       const { toName, fromName, roomId, kind } = parsed.data || {};
@@ -293,15 +345,8 @@ export class ScrabbleRoom extends DurableObject {
         return jsonResponse({ ok: false, pushed: false, reason: 'vapid_unconfigured' }, 503);
       }
 
-      const payload = buildPingPayload({ fromName, roomId, kind: kind || 'invite' });
       try {
-        const result = await sendWebPush({
-          subscription: rec.subscription,
-          payload,
-          vapidPublicKey: this.env.VAPID_PUBLIC_KEY,
-          vapidPrivateJwk: this.env.VAPID_PRIVATE_JWK,
-          vapidSubject: this.env.VAPID_SUBJECT || 'mailto:z@chdenton.com',
-        });
+        const result = await this._sendPush(rec.subscription, buildPingPayload({ fromName, roomId, kind: kind || 'invite' }));
         if (result.expired) {
           delete dir.players[targetKey];
           await this.ctx.storage.put('pushDirectory', dir);
@@ -316,7 +361,35 @@ export class ScrabbleRoom extends DurableObject {
       }
     }
 
-    const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,32})\/(ws|state|sync|push-sub|ping)$/);
+    return jsonResponse({ error: 'Not found' }, 404);
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    // Internal singleton routes for global ongoing scoreboard & high scores
+    if (url.pathname === '/__hiscores' && request.method === 'GET') {
+      await this._markSingleton();
+      const board = await this.ctx.storage.get('globalHiscores');
+      return jsonResponse(formatPublicHiscores(board), 200);
+    }
+    if (url.pathname === '/__hiscores/record' && request.method === 'POST') {
+      await this._markSingleton();
+      const parsed = await readJsonBounded(request, 8 * 1024);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const current = await this.ctx.storage.get('globalHiscores');
+      const { board, changed } = recordGlobalHiscores(current, parsed.data);
+      if (changed) {
+        await this.ctx.storage.put('globalHiscores', board);
+      }
+      return jsonResponse({ ok: true }, 200);
+    }
+
+    if (url.pathname.startsWith('/push/') || url.pathname === '/__push/ping') {
+      return this._handleDirectory(request, url);
+    }
+
+    const match = url.pathname.match(ROOM_ROUTE_RE);
     if (!match) return jsonResponse({ error: 'Not found' }, 404);
     const [, roomId, action] = match;
 
@@ -373,27 +446,30 @@ export class ScrabbleRoom extends DurableObject {
       const body = parsed.data;
       const playerIndex = body?.playerIndex === 1 ? 1 : 0;
       const playerName = typeof body?.playerName === 'string' ? body.playerName.trim() : '';
+      const ownerKey = typeof body?.ownerKey === 'string' ? body.ownerKey : undefined;
 
-      const mirrorToDirectory = (subOrNull) => {
-        if (!playerName) return;
-        const dirId = this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_PUSH_DIR_DO_NAME);
-        const dirStub = this.env.SCRABBLE_ROOMS.get(dirId);
-        this.ctx.waitUntil(
-          dirStub
-            .fetch(
-              new Request('https://internal/push/register', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: playerName, subscription: subOrNull }),
-              })
-            )
-            .catch(() => {})
-        );
+      // Mirror into the global directory (ownership rules apply there); returns any issued owner key
+      const mirrorToDirectory = async (subOrNull, endpoint) => {
+        if (!playerName) return null;
+        try {
+          const res = await this._directoryStub().fetch(
+            new Request('https://internal/push/register', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: playerName, subscription: subOrNull, ownerKey, endpoint }),
+            })
+          );
+          const data = await res.json().catch(() => null);
+          return data?.ownerKey || null;
+        } catch {
+          return null;
+        }
       };
 
       if (body?.subscription === null) {
+        const prevSub = await this.ctx.storage.get(`sub:${playerIndex}`);
         await this.ctx.storage.delete(`sub:${playerIndex}`);
-        mirrorToDirectory(null);
+        await mirrorToDirectory(null, prevSub?.endpoint);
         return jsonResponse({ ok: true, subscribed: false }, 200);
       }
       if (!isValidPushSubscription(body?.subscription)) {
@@ -408,21 +484,28 @@ export class ScrabbleRoom extends DurableObject {
       };
       await this.ctx.storage.put(`sub:${playerIndex}`, cleanSub);
       await this._touchTtl();
-      mirrorToDirectory(cleanSub);
-      return jsonResponse({ ok: true, subscribed: true }, 200);
+      const issuedKey = await mirrorToDirectory(cleanSub);
+      return jsonResponse({ ok: true, subscribed: true, ownerKey: issuedKey }, 200);
     }
 
-    // 3b. POST ping opponent in this room (nudge / rematch ping with rate limit)
+    // 3b. POST ping opponent in this room (nudge / rematch). Sender name comes from stored state.
     if (action === 'ping' && request.method === 'POST') {
       const parsed = await readJsonBounded(request, 2048);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
       const byPlayer = parsed.data?.byPlayer === 1 ? 1 : 0;
       const opponentIndex = 1 - byPlayer;
-      const fromName = parsed.data?.fromName;
       const kind = parsed.data?.kind === 'rematch' ? 'rematch' : 'nudge';
+      const gameState = await this.ctx.storage.get('gameState');
+      if (!gameState) return jsonResponse({ ok: false, pushed: false, reason: 'no_game' }, 404);
+      const fromName = gameState.players?.[byPlayer]?.name;
+      const toName = gameState.players?.[opponentIndex]?.name;
 
       const sub = await this.ctx.storage.get(`sub:${opponentIndex}`);
       if (!sub || !isValidPushSubscription(sub)) {
+        // Fall back to the global directory if the opponent enabled pings from the lobby
+        if (toName && toName !== 'P1' && toName !== 'P2') {
+          return this._pingViaDirectory({ toName, fromName, roomId, kind });
+        }
         return jsonResponse({ ok: false, pushed: false, reason: 'no_subscription' }, 404);
       }
 
@@ -440,15 +523,8 @@ export class ScrabbleRoom extends DurableObject {
         return jsonResponse({ ok: false, pushed: false, reason: 'vapid_unconfigured' }, 503);
       }
 
-      const payload = buildPingPayload({ fromName, roomId, kind });
       try {
-        const result = await sendWebPush({
-          subscription: sub,
-          payload,
-          vapidPublicKey: this.env.VAPID_PUBLIC_KEY,
-          vapidPrivateJwk: this.env.VAPID_PRIVATE_JWK,
-          vapidSubject: this.env.VAPID_SUBJECT || 'mailto:z@chdenton.com',
-        });
+        const result = await this._sendPush(sub, buildPingPayload({ fromName, roomId, kind }));
         if (result.expired) {
           await this.ctx.storage.delete(`sub:${opponentIndex}`);
           return jsonResponse({ ok: false, pushed: false, reason: 'subscription_expired' }, 410);
@@ -460,7 +536,83 @@ export class ScrabbleRoom extends DurableObject {
       }
     }
 
-    // 4. POST durable game state sync (from either player in async mode) + conditional Web Push
+    // 3c. POST invite a directory player to this (open) room. Sender is this room's host.
+    if (action === 'invite' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, 2048);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const gameState = await this.ctx.storage.get('gameState');
+      if (!gameState) return jsonResponse({ ok: false, pushed: false, reason: 'no_game' }, 404);
+      if (gameState.guestJoined !== false) {
+        return jsonResponse({ ok: false, pushed: false, reason: 'room_full' }, 409);
+      }
+      return this._pingViaDirectory({
+        toName: parsed.data?.toName,
+        fromName: gameState.players?.[0]?.name,
+        roomId,
+        kind: 'invite',
+      });
+    }
+
+    // 4. POST action log: replay through the shared engine, store only the verified result
+    if (action === 'move' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, MAX_SYNC_BODY_BYTES);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const body = parsed.data || {};
+      const byPlayer = body.byPlayer === 1 ? 1 : 0;
+      const { baseGameId = null, baseSeq = 0, finalGameId, finalSeq, actions } = body;
+      if (
+        (baseGameId !== null && typeof baseGameId !== 'string') ||
+        !Number.isSafeInteger(baseSeq) ||
+        typeof finalGameId !== 'string' ||
+        !Number.isSafeInteger(finalSeq) ||
+        !Array.isArray(actions) ||
+        actions.length === 0 ||
+        actions.length > MAX_ACTIONS_PER_SYNC
+      ) {
+        return jsonResponse({ error: 'Invalid move request' }, 400);
+      }
+
+      const current = (await this.ctx.storage.get('gameState')) || null;
+      const conflict = (reason, extra = {}) =>
+        jsonResponse({ ok: false, stale: true, reason, gameState: current, presence: this._getPresenceMap(), ...extra }, 409);
+
+      // Idempotent retry: the response to an earlier attempt was lost
+      if (current && current.gameId === finalGameId && current.seq === finalSeq) {
+        return jsonResponse({ ok: true, duplicate: true, seq: current.seq, gameState: current }, 200);
+      }
+      const baseMatches =
+        baseGameId === null ? !current : Boolean(current && current.gameId === baseGameId && current.seq === baseSeq);
+      if (!baseMatches) return conflict('base_mismatch');
+
+      const needsDictionary = actions.some((a) => a?.type === 'PLAY' || a?.type === 'CHALLENGE');
+      let dictionary = null;
+      if (needsDictionary) {
+        try {
+          dictionary = await getDictionary();
+        } catch {
+          return jsonResponse({ error: 'Dictionary unavailable' }, 503);
+        }
+      }
+
+      const res = applyActions(current, actions, { dictionary, roomId });
+      if (!res.ok) return conflict('rejected', { error: res.error, index: res.index });
+      if (res.state.gameId !== finalGameId || res.state.seq !== finalSeq) return conflict('result_mismatch');
+
+      const { publicSeries, push } = await this._commitState(roomId, res.state, byPlayer, body.notify, {
+        recordHiscores: true,
+      });
+      return jsonResponse({
+        ok: true,
+        seq: res.state.seq,
+        gameState: res.state,
+        series: publicSeries,
+        presence: this._getPresenceMap(),
+        push,
+      }, 200);
+    }
+
+    // 4b. Legacy whole-state sync for tabs still running the previous client. Strictly validated and
+    // never counted towards high scores. Remove once old clients have rolled over.
     if (action === 'sync' && request.method === 'POST') {
       const parsed = await readJsonBounded(request, MAX_SYNC_BODY_BYTES);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
@@ -470,7 +622,7 @@ export class ScrabbleRoom extends DurableObject {
       const byPlayer = body?.byPlayer === 1 ? 1 : 0;
       const prevGameId = typeof body?.prevGameId === 'string' ? body.prevGameId : null;
 
-      if (!isValidGameState(nextState)) {
+      if (!validateGameState(nextState)) {
         return jsonResponse({ error: 'Invalid gameState' }, 400);
       }
 
@@ -486,56 +638,30 @@ export class ScrabbleRoom extends DurableObject {
         }, 409);
       }
 
-      await this.ctx.storage.put('gameState', nextState);
-
-      // Update per-room ongoing series scoreboard
-      const existingSeries = await this.ctx.storage.get('roomSeries');
-      const { series, changed: seriesChanged } = updateRoomSeries(existingSeries, nextState);
-      if (seriesChanged) {
-        await this.ctx.storage.put('roomSeries', series);
-      }
-      const publicSeries = formatPublicRoomSeries(series);
-
-      await this._touchTtl();
-      this._broadcast(
-        { type: 'STATE_SYNC', gameState: nextState, series: publicSeries },
-        null,
-        1 - byPlayer
-      );
-
-      // Forward qualifying plays & finished games to the global hiscores Durable Object
-      const hiscoreEvent = extractHiscoreEvent(nextState);
-      if (hiscoreEvent) {
-        const globalId = this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME);
-        const globalStub = this.env.SCRABBLE_ROOMS.get(globalId);
-        this.ctx.waitUntil(
-          globalStub
-            .fetch(
-              new Request('https://internal/__hiscores/record', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(hiscoreEvent),
-              })
-            )
-            .catch(() => {})
-        );
-      }
-
-      let pushResult = { pushed: false, reason: 'no_notify' };
-      if (body?.notify) {
-        pushResult = await this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, body.notify);
-      }
-
+      const { publicSeries, push } = await this._commitState(roomId, nextState, byPlayer, body?.notify, {
+        recordHiscores: false,
+      });
       return jsonResponse({
         ok: true,
         seq: nextState.seq,
         series: publicSeries,
         presence: this._getPresenceMap(),
-        push: pushResult,
+        push,
       }, 200);
     }
 
     return jsonResponse({ error: 'Method not allowed' }, 405);
+  }
+
+  async _pingViaDirectory({ toName, fromName, roomId, kind }) {
+    const res = await this._directoryStub().fetch(
+      new Request('https://internal/__push/ping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toName, fromName, roomId, kind }),
+      })
+    );
+    return new Response(res.body, { status: res.status, headers: { 'Content-Type': 'application/json' } });
   }
 
   async webSocketMessage(ws, message) {

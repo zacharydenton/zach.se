@@ -462,3 +462,70 @@ export function buildPingPayload({ fromName, roomId, kind = 'invite' }) {
     roomId: safeRoom,
   };
 }
+
+// ==================== ROOM IDS & PUSH DIRECTORY OWNERSHIP ====================
+
+// Room ids must start alphanumeric, so no room can ever map onto the `__…__` singleton objects.
+export const ROOM_ID_PATTERN = '[A-Za-z0-9][A-Za-z0-9_-]{3,31}';
+export const ROOM_ID_RE = new RegExp(`^${ROOM_ID_PATTERN}$`);
+
+export async function sha256Hex(str) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(str)));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function generateOwnerKey() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Register `name` -> `subscription` in the directory, enforcing ownership.
+ * A name may be (re)bound when it is new, when the same push endpoint re-registers, or when the caller
+ * presents the owner key issued at first registration. Records created before keys existed are claimed
+ * by the next registrant. Returns { ok, dir, ownerKey } or { ok: false, reason }.
+ */
+export async function registerPushPlayer(existing, { name: rawName, subscription, ownerKey }, now = Date.now()) {
+  const name = cleanPlayerName(rawName, '');
+  if (!name) return { ok: false, reason: 'invalid_name' };
+  const key = name.toLowerCase();
+  const prev = existing?.players?.[key];
+
+  let allowed = !prev || !prev.ownerKeyHash || prev.subscription?.endpoint === subscription.endpoint;
+  if (!allowed && typeof ownerKey === 'string' && ownerKey) {
+    allowed = (await sha256Hex(ownerKey)) === prev.ownerKeyHash;
+  }
+  if (!allowed) return { ok: false, reason: 'name_taken' };
+
+  // Keep a valid presented key; otherwise issue (or rotate to) a fresh one
+  let issuedKey = null;
+  let ownerKeyHash = prev?.ownerKeyHash || null;
+  const presentedValid = typeof ownerKey === 'string' && ownerKey && ownerKeyHash &&
+    (await sha256Hex(ownerKey)) === ownerKeyHash;
+  if (!presentedValid) {
+    issuedKey = generateOwnerKey();
+    ownerKeyHash = await sha256Hex(issuedKey);
+  }
+
+  const { dir } = upsertPushPlayer(existing, name, subscription, now);
+  dir.players[key].ownerKeyHash = ownerKeyHash;
+  return { ok: true, dir, ownerKey: issuedKey || ownerKey };
+}
+
+/**
+ * Unregister `name`: requires the owner key, or the endpoint the name is currently bound to.
+ */
+export async function unregisterPushPlayer(existing, { name: rawName, ownerKey, endpoint }) {
+  const name = cleanPlayerName(rawName, '');
+  const key = name.toLowerCase();
+  const prev = name ? existing?.players?.[key] : null;
+  if (!prev) return { ok: true, changed: false, dir: existing || emptyPushDirectory() };
+  let allowed = typeof endpoint === 'string' && endpoint && prev.subscription?.endpoint === endpoint;
+  if (!allowed && typeof ownerKey === 'string' && ownerKey && prev.ownerKeyHash) {
+    allowed = (await sha256Hex(ownerKey)) === prev.ownerKeyHash;
+  }
+  if (!allowed) return { ok: false, reason: 'not_owner' };
+  const { dir, changed } = removePushPlayer(existing, name);
+  return { ok: true, changed, dir };
+}

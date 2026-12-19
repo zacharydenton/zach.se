@@ -1,12 +1,14 @@
 // Minimal Lobby UI
 
-import { buildRoomUrl, normalizeRoomCode } from './room-code.js?v=22';
-import { renderQrSvg } from './qr.js?v=22';
+import { buildRoomUrl, normalizeRoomCode } from './room-code.js';
+import { renderQrSvg } from './qr.js';
 
 export class LobbyUI {
   constructor({
     onCreateRoom,
     onStartAiGame,
+    onOpenLan,
+    onOpenPassPlay,
     onJoinRoom,
     onCancelRoom,
     onResumeSaved,
@@ -15,6 +17,8 @@ export class LobbyUI {
   }) {
     this.onCreateRoom = onCreateRoom;
     this.onStartAiGame = onStartAiGame;
+    this.onOpenLan = onOpenLan;
+    this.onOpenPassPlay = onOpenPassPlay;
     this.onJoinRoom = onJoinRoom;
     this.onCancelRoom = onCancelRoom;
     this.onResumeSaved = onResumeSaved;
@@ -29,14 +33,17 @@ export class LobbyUI {
     this.homeEl = document.getElementById('lobby-home');
     this.waitingEl = document.getElementById('lobby-waiting');
     this.inviteEl = document.getElementById('lobby-join-invite');
+    this.lanEl = document.getElementById('lobby-lan');
 
     this.nameInput = document.getElementById('player-name-input');
     this.guestNameInput = document.getElementById('guest-name-input');
     this.roomCodeInput = document.getElementById('room-code-input');
-    this.modeButtons = [...document.querySelectorAll('.seg-btn')];
+    this.modeButtons = [...document.querySelectorAll('.seg-btn[data-mode]')];
 
     this.createBtn = document.getElementById('create-room-btn');
-    this.aiButtons = [...document.querySelectorAll('.btn-ai')];
+    this.aiButtons = [...document.querySelectorAll('.btn-ai[data-ai]')];
+    this.lanModeBtn = document.getElementById('lan-mode-btn');
+    this.passPlayBtn = document.getElementById('passplay-btn');
     this.joinForm = document.getElementById('join-code-form');
 
     this.resumeBox = document.getElementById('resume-box');
@@ -83,6 +90,16 @@ export class LobbyUI {
         this.onStartAiGame?.({ name, mode: this.selectedMode, difficulty });
       });
     }
+
+    this.lanModeBtn?.addEventListener('click', () => {
+      const name = this._getStoredOrInputName(this.nameInput, 'P1');
+      this.onOpenLan?.({ name, mode: this.selectedMode });
+    });
+
+    this.passPlayBtn?.addEventListener('click', () => {
+      const name = this._getStoredOrInputName(this.nameInput, 'P1');
+      this.onOpenPassPlay?.({ name, mode: this.selectedMode });
+    });
 
     this.joinForm.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -137,12 +154,14 @@ export class LobbyUI {
     this.homeEl.classList.remove('hidden');
     this.waitingEl.classList.add('hidden');
     this.inviteEl.classList.add('hidden');
+    this.lanEl?.classList.add('hidden');
   }
 
   showHostWaiting({ roomId }) {
     this.activeRoomId = roomId;
     this.homeEl.classList.add('hidden');
     this.inviteEl.classList.add('hidden');
+    this.lanEl?.classList.add('hidden');
     this.waitingEl.classList.remove('hidden');
 
     this.displayRoomCode.textContent = roomId;
@@ -159,9 +178,17 @@ export class LobbyUI {
     this.inviteRoomId = roomId;
     this.homeEl.classList.add('hidden');
     this.waitingEl.classList.add('hidden');
+    this.lanEl?.classList.add('hidden');
     this.inviteEl.classList.remove('hidden');
     this.inviteRoomCode.textContent = roomId;
     this.setGuestConnecting(autoConnecting);
+  }
+
+  showLanSetup() {
+    this.homeEl.classList.add('hidden');
+    this.waitingEl.classList.add('hidden');
+    this.inviteEl.classList.add('hidden');
+    this.lanEl?.classList.remove('hidden');
   }
 
   setGuestConnecting(connecting) {

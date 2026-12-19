@@ -304,6 +304,12 @@ input, button { font-family: inherit; }
   gap: 6px;
 }
 
+.offline-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
 .btn-ai {
   padding: 9px 6px;
   font-size: 13px;
@@ -311,6 +317,116 @@ input, button { font-family: inherit; }
 }
 
 .btn-ai:active { color: var(--text); }
+
+/* ==================== OFFLINE LAN QR & PASS-AND-PLAY ==================== */
+.lan-card-body {
+  gap: 12px;
+  padding: 16px;
+}
+
+.lan-step-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: center;
+}
+
+.lan-qr-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.lan-btn-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.lan-btn-row .btn { flex: 1; }
+
+.lan-scan-panel {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.lan-video-wrap {
+  position: relative;
+  width: 220px;
+  height: 220px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #1b1814;
+  border: 1px solid var(--border-strong);
+}
+
+.lan-scan-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lan-scan-frame {
+  position: absolute;
+  inset: 22px;
+  border: 2px solid rgba(255, 255, 255, 0.78);
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+.lan-paste-row {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.pass-shield {
+  position: absolute;
+  inset: 0;
+  background: rgba(247, 245, 240, 0.96);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 40;
+}
+
+.pass-shield-card {
+  width: 100%;
+  max-width: 280px;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+  box-shadow: 0 10px 28px rgba(24, 20, 15, 0.1);
+}
+
+.pass-shield-prev {
+  font-size: 13px;
+  color: var(--muted);
+  min-height: 18px;
+}
+
+.pass-shield-next {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pass-shield-card .btn {
+  width: 100%;
+  margin-top: 4px;
+}
 
 .join-row {
   display: flex;

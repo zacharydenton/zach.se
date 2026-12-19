@@ -34,6 +34,34 @@ export class MediaCallManager {
     this.makingOffer = false;
     this.ringTimer = null;
     this.queuedIce = [];
+    // Bumped by cleanup(): an awaited getUserMedia that resolves after its call ended is discarded
+    this.gen = 0;
+    this.acquiring = false;
+  }
+
+  _stopStream(stream) {
+    for (const t of stream?.getTracks?.() || []) {
+      try { t.stop(); } catch { /* ignore */ }
+    }
+  }
+
+  /**
+   * Acquire media for the current call generation. Returns null (and releases the camera/mic)
+   * if the call was ended, declined, or replaced while the permission prompt was open.
+   */
+  async _acquireForCall({ video }) {
+    const gen = this.gen;
+    this.acquiring = true;
+    try {
+      const stream = await this._acquireMedia({ video });
+      if (gen !== this.gen) {
+        this._stopStream(stream);
+        return null;
+      }
+      return stream;
+    } finally {
+      if (gen === this.gen) this.acquiring = false;
+    }
   }
 
   _setState(next) {
@@ -82,12 +110,19 @@ export class MediaCallManager {
   }
 
   async startCall({ video = true } = {}) {
-    if (this.state !== 'idle') return;
+    if (this.state !== 'idle' || this.acquiring) return;
     this.isInitiator = true;
     this.audioEnabled = true;
     this.videoEnabled = video;
     try {
-      this.localStream = await this._acquireMedia({ video });
+      const stream = await this._acquireForCall({ video });
+      if (!stream) return;
+      if (this.state !== 'idle') {
+        // An incoming call took over while we were asking for permission
+        this._stopStream(stream);
+        return;
+      }
+      this.localStream = stream;
       this.videoEnabled = this.localStream.getVideoTracks().length > 0;
       this.onLocalStream?.(this.localStream);
       this._setState('calling');
@@ -107,12 +142,18 @@ export class MediaCallManager {
   }
 
   async acceptIncoming({ video = true } = {}) {
-    if (this.state !== 'incoming') return;
+    if (this.state !== 'incoming' || this.acquiring) return;
     this.isInitiator = false;
     this.audioEnabled = true;
     this.videoEnabled = video;
     try {
-      this.localStream = await this._acquireMedia({ video });
+      const stream = await this._acquireForCall({ video });
+      if (!stream) return;
+      if (this.state !== 'incoming') {
+        this._stopStream(stream);
+        return;
+      }
+      this.localStream = stream;
       this.videoEnabled = this.localStream.getVideoTracks().length > 0;
       this.onLocalStream?.(this.localStream);
       this._setState('connecting');
@@ -276,7 +317,21 @@ export class MediaCallManager {
 
   async handleSignal(type, payload) {
     if (type === 'CALL_INVITE') {
-      if (this.state !== 'idle') {
+      if (this.state === 'idle') {
+        if (this.acquiring) {
+          // Our call never went out (still at the permission prompt): drop it and take theirs
+          this.gen += 1;
+          this.acquiring = false;
+        }
+      } else if (this.state === 'calling') {
+        // Glare: both invites are in flight. The impolite peer keeps its call; the polite one yields.
+        if (!this.isPolite) return;
+        this._clearRingTimer();
+        this._stopStream(this.localStream);
+        this.localStream = null;
+        this.onLocalStream?.(null);
+        this.gen += 1;
+      } else {
         this.sendSignal('CALL_DECLINE', { busy: true });
         return;
       }
@@ -383,6 +438,8 @@ export class MediaCallManager {
   }
 
   cleanup() {
+    this.gen += 1;
+    this.acquiring = false;
     this._clearRingTimer();
     this._closePc();
     if (this.localStream) {

@@ -21,6 +21,17 @@ const ZOOM_2X = 2.0;
 const EDGE_PAN_ZONE = 34;
 const EDGE_PAN_MAX_SPEED = 6.5;
 
+// Render a tile face as text nodes only (never HTML) so state from the network can't inject markup.
+function setTileFace(el, letter, pts, ptsClass) {
+  el.textContent = String(letter ?? '');
+  if (pts !== '' && pts !== null && pts !== undefined) {
+    const span = document.createElement('span');
+    span.className = ptsClass;
+    span.textContent = String(pts);
+    el.appendChild(span);
+  }
+}
+
 export class BoardUI {
   constructor({
     viewportEl,
@@ -434,7 +445,7 @@ export class BoardUI {
         if (tileEl.dataset.renderKey !== renderKey) {
           tileEl.dataset.renderKey = renderKey;
           tileEl.dataset.tileId = tile.id;
-          tileEl.innerHTML = `${displayLetter}${ptsText ? `<span class="tile-pts">${ptsText}</span>` : ''}`;
+          setTileFace(tileEl, displayLetter, ptsText, 'tile-pts');
         }
       }
     }
@@ -459,9 +470,7 @@ export class BoardUI {
         (draggingRackId === tile.id ? ' dragging-source' : '') +
         (animatePop ? ' shuffle-pop' : '');
       el.dataset.tileId = tile.id;
-      const letter = tile.isBlank ? '?' : tile.letter;
-      const pts = tile.isBlank ? '' : `<span class="rack-pts">${tile.points}</span>`;
-      el.innerHTML = `${letter}${pts}`;
+      setTileFace(el, tile.isBlank ? '?' : tile.letter, tile.isBlank ? '' : tile.points, 'rack-pts');
       frag.appendChild(el);
     }
     this.rackEl.appendChild(frag);
@@ -650,9 +659,12 @@ export class BoardUI {
       this.renderBoard();
     }
 
-    const letter = drag.tile.isBlank ? (drag.tile.assignedLetter || '?') : drag.tile.letter;
-    const pts = drag.tile.isBlank ? '' : `<span class="rack-pts">${drag.tile.points}</span>`;
-    this.ghostEl.innerHTML = `${letter}${pts}`;
+    setTileFace(
+      this.ghostEl,
+      drag.tile.isBlank ? (drag.tile.assignedLetter || '?') : drag.tile.letter,
+      drag.tile.isBlank ? '' : drag.tile.points,
+      'rack-pts'
+    );
     this.ghostEl.classList.remove('hidden', 'returning', 'over-valid');
 
     this._startDragLoop();

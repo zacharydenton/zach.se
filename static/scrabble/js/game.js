@@ -9,6 +9,41 @@ import {
 } from './constants.js';
 import { validateAndScoreMove, findInvalidWords } from './rules.js';
 
+/**
+ * Deterministic PRNG (FNV-1a seed -> mulberry32). Swaps and successful challenges shuffle the bag
+ * with a seed derived from the game, so the client (playing offline) and the server (replaying the
+ * same action) compute byte-identical states.
+ */
+export function seededRng(seedStr) {
+  let h = 0x811c9dc5;
+  const str = String(seedStr);
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  let a = h >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function rngFor(state, salt = '') {
+  return seededRng(`${state.gameId}:${state.seq}:${salt}`);
+}
+
+function secureRandom() {
+  if (globalThis.crypto?.getRandomValues) {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return buf[0] / 4294967296;
+  }
+  return Math.random();
+}
+
 export function shuffle(arr, rng = Math.random) {
   const copy = arr.slice();
   for (let i = copy.length - 1; i > 0; i--) {
@@ -37,7 +72,7 @@ export function createGame({
   guestName = 'Player 2',
   mode = 'auto', // 'auto' | 'challenge'
   startingPlayer = null,
-  rng = Math.random,
+  rng = secureRandom,
 } = {}) {
   const bag = shuffle(createTileBag(), rng);
   const hostRack = drawTiles(bag, RACK_SIZE);
@@ -71,7 +106,7 @@ export function createGame({
  * Apply a tile placement move by playerIndex (0 = host, 1 = guest).
  * Mutates nothing on error; returns { ok, error?, state, moveResult? }.
  */
-export function applyPlay(state, playerIndex, rawPlacements, dictionary, rng = Math.random) {
+export function applyPlay(state, playerIndex, rawPlacements, dictionary) {
   if (state.status !== 'playing') {
     return { ok: false, error: 'Game is already over.' };
   }
@@ -80,6 +115,10 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary, rng = M
   }
   if (state.turn !== playerIndex) {
     return { ok: false, error: 'It is not your turn.' };
+  }
+
+  if (!Array.isArray(rawPlacements) || rawPlacements.length === 0 || rawPlacements.length > RACK_SIZE) {
+    return { ok: false, error: 'Place between 1 and 7 tiles.' };
   }
 
   const player = state.players[playerIndex];
@@ -99,7 +138,7 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary, rng = M
     usedIds.add(tileId);
     const placedTile = cloneTile(rackTile);
     if (placedTile.isBlank) {
-      placedTile.assignedLetter = (p.assignedLetter ?? p.tile?.assignedLetter ?? '').toUpperCase();
+      placedTile.assignedLetter = String(p.assignedLetter ?? p.tile?.assignedLetter ?? '').toUpperCase();
     }
     placements.push({ row: p.row, col: p.col, tile: placedTile });
   }
@@ -205,7 +244,7 @@ export function acceptPendingEndGame(state, playerIndex) {
  * - If any word is invalid: challenge SUCCEEDS (revert move, challenger keeps turn).
  * - If all words are valid: challenge FAILS (challenger loses turn).
  */
-export function applyChallenge(state, challengerIndex, dictionary, rng = Math.random) {
+export function applyChallenge(state, challengerIndex, dictionary, rng = rngFor(state, 'challenge')) {
   if (state.status !== 'playing') {
     return { ok: false, error: 'Game is already over.' };
   }
@@ -319,7 +358,7 @@ export function applyChallenge(state, challengerIndex, dictionary, rng = Math.ra
 /**
  * Swap 1-7 tiles with the bag (requires bag.length >= 7).
  */
-export function applySwap(state, playerIndex, tileIds, rng = Math.random) {
+export function applySwap(state, playerIndex, tileIds, rng = rngFor(state, 'swap')) {
   if (state.status !== 'playing') {
     return { ok: false, error: 'Game is already over.' };
   }
