@@ -32,6 +32,27 @@ function setTileFace(el, letter, pts, ptsClass) {
   }
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Magnifying glass with + (zoom in) or − (zoom out)
+function magnifierIcon(minus) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  for (const [k, v] of Object.entries({
+    viewBox: '0 0 24 24', width: '19', height: '19', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '2.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  })) svg.setAttribute(k, v);
+  const add = (tag, attrs) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  };
+  add('circle', { cx: '11', cy: '11', r: '7' });
+  add('path', { d: 'm20 20-4-4' });
+  add('path', { d: 'M8 11h6' });
+  if (!minus) add('path', { d: 'M11 8v6' });
+  return svg;
+}
+
 export class BoardUI {
   constructor({
     viewportEl,
@@ -190,8 +211,13 @@ export class BoardUI {
 
     if (this.zoomToggleBtn) {
       const isZoomed = this.scale >= 1.35;
-      this.zoomToggleBtn.textContent = isZoomed ? '2×' : '1×';
-      this.zoomToggleBtn.classList.toggle('zoomed', isZoomed);
+      if (this.zoomToggleBtn.classList.contains('zoomed') !== isZoomed || !this.zoomToggleBtn.firstElementChild) {
+        this.zoomToggleBtn.classList.toggle('zoomed', isZoomed);
+        this.zoomToggleBtn.replaceChildren(magnifierIcon(isZoomed));
+        const label = isZoomed ? 'Zoom out' : 'Zoom in';
+        this.zoomToggleBtn.setAttribute('aria-label', label);
+        this.zoomToggleBtn.title = label;
+      }
     }
   }
 

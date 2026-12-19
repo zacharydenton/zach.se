@@ -9,7 +9,7 @@
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=24">
+  <link rel="stylesheet" href="css/style.css?v=25">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -280,9 +280,9 @@
             </button>
           </div>
 
-          <!-- Always-Visible 1x / 2x Zoom Toggle -->
-          <button id="zoom-toggle-btn" class="zoom-toggle-btn" type="button" aria-label="Toggle board zoom">
-            1&times;
+          <!-- Always-visible zoom toggle (magnifier +/-) -->
+          <button id="zoom-toggle-btn" class="zoom-toggle-btn" type="button" aria-label="Zoom in" title="Zoom in">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M8 11h6"/><path d="M11 8v6"/></svg>
           </button>
         </div>
       </section>
@@ -455,6 +455,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=24"></script>
+  <script type="module" src="js/app.js?v=25"></script>
 </body>
 </html>

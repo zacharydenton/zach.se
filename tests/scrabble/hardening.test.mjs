@@ -246,7 +246,10 @@ test('LAN codec: round-trips a DataChannel SDP and rejects SDP injection', () =>
 
 test('versions: modules import without query strings; index.html and the SW cache share one version', () => {
   const jsDir = path.join(ROOT, 'static/scrabble/js');
-  for (const f of fs.readdirSync(jsDir).filter((n) => n.endsWith('.js'))) {
+  const modules = fs.readdirSync(jsDir, { recursive: true })
+    .filter((n) => n.endsWith('.js') && !n.startsWith('vendor'))
+    .map((n) => n.split(path.sep).join('/'));
+  for (const f of modules) {
     const src = fs.readFileSync(path.join(jsDir, f), 'utf8');
     assert.equal(/from\s+['"]\.\/[^'"]+\?v=/.test(src) || /import\(\s*['"][^'"]+\?v=/.test(src), false, f);
   }
@@ -257,7 +260,7 @@ test('versions: modules import without query strings; index.html and the SW cach
   assert.equal(versions.size, 1);
   assert.equal([...versions][0], cacheVersion);
   // Every local module is precached
-  for (const f of fs.readdirSync(jsDir).filter((n) => n.endsWith('.js'))) {
+  for (const f of modules) {
     assert.ok(sw.includes(`'./js/${f}'`), `sw.js precaches ${f}`);
   }
 });

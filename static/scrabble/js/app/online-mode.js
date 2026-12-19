@@ -1,0 +1,478 @@
+// OnlineMode methods of ScrabbleApp (mixed in by app.js; `this` is the app).
+
+import { createGame, serializeForPlayer } from '../game.js';
+import { generateRoomCode } from '../room-code.js';
+import { applyAction } from '../replay.js';
+import { validateGameState, isFreshGame } from '../state-schema.js';
+import { CloudRoomSession } from '../cloud-room.js';
+
+export class OnlineMode {
+  _startAsHost({ name, mode, resumeRoomId = null, resumeState = null, resumeOutbox = null }) {
+    this._enterMode(null, 'host');
+    this.myIndex = 0;
+    if (this.call) this.call.isPolite = false;
+    this.myName = name || 'P1';
+    this.mode = mode || 'auto';
+    this.roomId = resumeRoomId || generateRoomCode();
+
+    this._setUrlRoom(this.roomId);
+
+    if (resumeState) {
+      this.canonicalState = resumeState;
+      this.outbox = resumeOutbox;
+      this.view = serializeForPlayer(resumeState, 0);
+      if (resumeState.guestJoined !== false) {
+        this._showGameScreen();
+        this._renderView(this.view);
+      } else {
+        this._showHostWaiting();
+      }
+    } else {
+      // Create the room's first game locally so the Guest can join & play even if the Host locks their
+      // phone; it reaches the server as a NEW_GAME action as soon as we're online.
+      const fresh = createGame({
+        roomId: this.roomId,
+        hostName: this.myName,
+        guestName: 'P2',
+        mode: this.mode,
+      });
+      fresh.guestJoined = false;
+      const res = applyAction(null, { type: 'NEW_GAME', state: fresh }, { roomId: this.roomId });
+      this._queueOnlineAction({ type: 'NEW_GAME', state: fresh }, null, res.state, null);
+      this._showHostWaiting();
+    }
+
+    this._connectRoom();
+  }
+
+  _showHostWaiting() {
+    this.lobbyUI.show();
+    this.gameScreen.classList.add('hidden');
+    this.lobbyUI.showHostWaiting({ roomId: this.roomId, mode: this.mode });
+    this._refreshWaitingPingList();
+  }
+
+  _startAsGuest({ roomId, name, resumeState = null, resumeOutbox = null }) {
+    this._enterMode(null, 'guest');
+    this.myIndex = 1;
+    if (this.call) this.call.isPolite = true;
+    this.myName = name || 'P2';
+    this.roomId = roomId;
+
+    this._setUrlRoom(this.roomId);
+
+    if (resumeState) {
+      this.canonicalState = resumeState;
+      this.outbox = resumeOutbox;
+      this.view = serializeForPlayer(resumeState, 1);
+      this._showGameScreen();
+      this._renderView(this.view);
+    } else {
+      this.lobbyUI.show();
+      this.gameScreen.classList.add('hidden');
+      this.lobbyUI.showGuestInvite(roomId, true);
+    }
+
+    this._connectRoom();
+  }
+
+  _resumeSavedMatch() {
+    const saved = this._loadSavedMatch();
+    if (!saved) return;
+    const state = saved.state || null;
+    const outbox = this._sanitizeOutbox(saved.outbox);
+    if (saved.role === 'ai') {
+      this._startVsAi({
+        name: saved.name,
+        mode: state?.mode || 'auto',
+        difficulty: saved.aiDifficulty || 'medium',
+        resumeState: state,
+        resumeSeries: saved.series || null,
+      });
+    } else if (saved.role === 'passplay') {
+      this._startPassPlay({
+        names: state ? [state.players[0].name, state.players[1].name] : null,
+        mode: state?.mode || 'auto',
+        resumeState: state,
+        resumeSeries: saved.series || null,
+      });
+    } else if (saved.role === 'lan-host') {
+      this._openLan({ name: saved.name, mode: state?.mode || 'auto', resumeState: state, resumeSeries: saved.series || null });
+    } else if (saved.role === 'host') {
+      this._startAsHost({
+        name: saved.name,
+        mode: state?.mode || 'auto',
+        resumeRoomId: saved.roomId,
+        resumeState: state,
+        resumeOutbox: outbox,
+      });
+    } else {
+      this._startAsGuest({
+        roomId: saved.roomId,
+        name: saved.name,
+        resumeState: state,
+        resumeOutbox: outbox,
+      });
+    }
+  }
+
+  _leaveRoom(clearSaved) {
+    this.call?.endCall(true);
+    this._enterMode(null, null);
+    if (clearSaved) this._clearSavedMatch();
+    this.roomId = null;
+    this.opponentPresence = 'offline';
+    this.roomSeries = null;
+    this._setUrlRoom(null);
+    this.gameScreen.classList.add('hidden');
+    this.lobbyUI.show();
+    this.lobbyUI.setResumeInfo(this._loadSavedMatch());
+    this.lobbyUI.showHome();
+  }
+
+  _destroyRoom() {
+    this.outbox = null;
+    this.syncRetryDelay = 1500;
+    if (this.syncRetryTimer) {
+      clearTimeout(this.syncRetryTimer);
+      this.syncRetryTimer = null;
+    }
+    this._rejectSyncWaiters();
+    if (this.room) {
+      this.room.destroy();
+      this.room = null;
+    }
+  }
+
+  _isPresent() {
+    return document.visibilityState === 'visible' && document.hasFocus();
+  }
+
+  _connectRoom() {
+    this.room = new CloudRoomSession({
+      roomId: this.roomId,
+      playerIndex: this.myIndex,
+      isPresent: () => this._isPresent(),
+      onConnectionChange: (st) => {
+        this.lobbyUI.setRelayStatus({ connectedBrokers: st === 'connected' ? 1 : 0, totalBrokers: 1 });
+      },
+      onPresence: (presence) => {
+        this.opponentPresence = presence?.[1 - this.myIndex] || 'offline';
+      },
+      onSeries: (series) => {
+        this.roomSeries = this._sanitizeSeries(series);
+        this._renderSeriesUi();
+      },
+      onInit: (serverState) => this._handleRoomInit(serverState),
+      onStateSync: (serverState) => this._handleIncomingState(serverState),
+      onRelay: (msg) => {
+        if (msg?.type && msg.type.startsWith('CALL_')) {
+          this.call?.handleSignal(msg.type, msg.payload);
+        }
+      },
+    });
+    this.room.start();
+    this._syncExistingPushSubscription();
+  }
+
+  _handleRoomInit(serverState) {
+    if (serverState && !validateGameState(serverState)) {
+      this.showToast('Room data is invalid');
+      return;
+    }
+
+    // 1. Unsent local actions: send them if they still apply on top of what the server has
+    const ob = this.outbox;
+    if (ob) {
+      const baseMatches =
+        ob.baseGameId === null
+          ? !serverState
+          : Boolean(serverState && serverState.gameId === ob.baseGameId && serverState.seq === ob.baseSeq);
+      const alreadyApplied = Boolean(
+        serverState &&
+          this.canonicalState &&
+          serverState.gameId === this.canonicalState.gameId &&
+          serverState.seq === this.canonicalState.seq
+      );
+      if (baseMatches || alreadyApplied) {
+        this._flushOutbox();
+        return;
+      }
+      // The server moved on without us (e.g. the same seat played from another device): server wins
+      this.outbox = null;
+      if (serverState) this.showToast('Synced latest move');
+    }
+
+    // 2. No game on the server yet
+    if (!serverState) {
+      if (this.role === 'guest') {
+        this.lobbyUI.showGuestInvite(this.roomId, true);
+      } else if (this.role === 'host' && this.canonicalState && isFreshGame(this.canonicalState)) {
+        // Room expired or was never created: recreate it from our unplayed local game
+        this._queueOnlineAction({ type: 'NEW_GAME', state: this.canonicalState }, null, this.canonicalState, null);
+      }
+      return;
+    }
+
+    // 3. Guest joining a newly created room (works even while Host is offline!)
+    if (this.role === 'guest' && serverState.guestJoined === false) {
+      const action = { type: 'JOIN', name: this.myName || 'P2' };
+      const res = applyAction(serverState, action, {});
+      if (res.ok) {
+        this._queueOnlineAction(action, serverState, res.state, {
+          title: `${res.state.players[1].name} joined Scrabble`,
+          body: res.state.turn === 0 ? 'Your turn to open' : `Waiting for ${res.state.players[1].name}`,
+        });
+        this._presentOnlineState();
+      }
+      return;
+    }
+
+    this._applySyncedState(serverState);
+  }
+
+  _handleIncomingState(serverState) {
+    if (!serverState || !validateGameState(serverState)) return;
+    const cur = this.canonicalState;
+    if (cur && serverState.gameId === cur.gameId && serverState.seq <= cur.seq) return;
+    if (this.outbox) {
+      // A newer server state invalidates our unsent actions: server wins
+      this.outbox = null;
+      this.showToast('Synced latest move');
+    }
+    this._applySyncedState(serverState);
+  }
+
+  _applySyncedState(state) {
+    this.canonicalState = state;
+    this.rematchRequested = false;
+    this._presentOnlineState();
+  }
+
+  // Save + render the current online canonical state (stays on the waiting screen until a guest joins)
+  _presentOnlineState() {
+    const state = this.canonicalState;
+    if (!state) return;
+    this.view = serializeForPlayer(state, this.myIndex);
+    this._saveMatch();
+    if (state.guestJoined !== false || this.role === 'guest') {
+      this._showGameScreen();
+      this._renderView(this.view);
+    }
+  }
+
+  /**
+   * Record an action applied locally on top of `prevState` (null = room not created yet) and send it.
+   * The server replays the same action through the same engine and stores its own result.
+   */
+  _queueOnlineAction(action, prevState, nextState, notify) {
+    if (!this.outbox) {
+      this.outbox = {
+        baseGameId: prevState ? prevState.gameId : null,
+        baseSeq: prevState ? prevState.seq : 0,
+        actions: [],
+        notify: null,
+      };
+    }
+    this.outbox.actions.push(action);
+    if (notify) this.outbox.notify = notify;
+    this.canonicalState = nextState;
+    this.syncRetryDelay = 1500;
+    this._saveMatch();
+    this._flushOutbox(true);
+  }
+
+  _sanitizeOutbox(ob) {
+    if (!ob || typeof ob !== 'object' || !Array.isArray(ob.actions) || ob.actions.length === 0) return null;
+    if (!(ob.baseGameId === null || typeof ob.baseGameId === 'string') || !Number.isSafeInteger(ob.baseSeq)) return null;
+    return { baseGameId: ob.baseGameId, baseSeq: ob.baseSeq, actions: ob.actions, notify: ob.notify || null };
+  }
+
+  async _flushOutbox(showToastOnFail = false) {
+    if (!this.outbox || !this.room || this.syncInFlight || !this.canonicalState) return;
+    if (this.syncRetryTimer) {
+      clearTimeout(this.syncRetryTimer);
+      this.syncRetryTimer = null;
+    }
+
+    const job = this.outbox;
+    const sentCount = job.actions.length;
+    const room = this.room;
+    this.syncInFlight = true;
+    try {
+      const res = await room.sendActions({
+        baseGameId: job.baseGameId,
+        baseSeq: job.baseSeq,
+        actions: job.actions.slice(0, sentCount),
+        finalGameId: this.canonicalState.gameId,
+        finalSeq: this.canonicalState.seq,
+        notify: job.notify,
+      });
+      if (room !== this.room) return;
+
+      if (res.ok) {
+        const serverState = validateGameState(res.gameState) ? res.gameState : null;
+        if (this.outbox === job) {
+          if (job.actions.length === sentCount) {
+            this.outbox = null;
+          } else if (serverState) {
+            // More actions were queued while this request was in flight: rebase them on the server state
+            job.actions.splice(0, sentCount);
+            job.baseGameId = serverState.gameId;
+            job.baseSeq = serverState.seq;
+          }
+        }
+        this.syncRetryDelay = 1500;
+        this.rematchRequested = false;
+        // Both sides ran the same deterministic engine; adopt the server copy if anything differs
+        if (
+          !this.outbox &&
+          serverState &&
+          serverState.gameId === this.canonicalState.gameId &&
+          serverState.seq === this.canonicalState.seq &&
+          JSON.stringify(serverState) !== JSON.stringify(this.canonicalState)
+        ) {
+          this.canonicalState = serverState;
+          this._presentOnlineState();
+        } else {
+          this._saveMatch();
+        }
+        if (!this.outbox) this._resolveSyncWaiters();
+      } else if (res.stale) {
+        // Server rejected our actions or moved on: its state is authoritative
+        if (this.outbox === job) this.outbox = null;
+        if (res.gameState && validateGameState(res.gameState)) {
+          this._applySyncedState(res.gameState);
+          this.showToast('Synced latest move');
+        } else {
+          this._saveMatch();
+        }
+        this._rejectSyncWaiters();
+      }
+    } catch {
+      if (room !== this.room) return;
+      if (showToastOnFail) {
+        this.showToast('Offline — will sync when connected');
+      }
+      if (this.outbox === job) {
+        const delay = this.syncRetryDelay;
+        this.syncRetryDelay = Math.min(15000, Math.round(this.syncRetryDelay * 1.8));
+        this.syncRetryTimer = setTimeout(() => {
+          this.syncRetryTimer = null;
+          this._flushOutbox(false);
+        }, delay);
+      }
+    } finally {
+      if (room === this.room) {
+        this.syncInFlight = false;
+        if (this.outbox && !this.syncRetryTimer && (this.outbox !== job || job.actions.length > 0)) {
+          this._flushOutbox(false);
+        }
+      }
+    }
+  }
+
+  // Resolves once every queued action reached the server (e.g. a new room exists before inviting)
+  _waitForSync(timeoutMs = 10000) {
+    if (!this.outbox) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const waiter = { resolve, timer: null };
+      waiter.timer = setTimeout(() => {
+        this.syncWaiters = this.syncWaiters.filter((w) => w !== waiter);
+        resolve(false);
+      }, timeoutMs);
+      this.syncWaiters.push(waiter);
+    });
+  }
+
+  _resolveSyncWaiters() {
+    const waiters = this.syncWaiters;
+    this.syncWaiters = [];
+    for (const w of waiters) {
+      clearTimeout(w.timer);
+      w.resolve(true);
+    }
+  }
+
+  _rejectSyncWaiters() {
+    const waiters = this.syncWaiters || [];
+    this.syncWaiters = [];
+    for (const w of waiters) {
+      clearTimeout(w.timer);
+      w.resolve(false);
+    }
+  }
+
+  _buildNotifyPayload(state) {
+    const m = state.lastMove;
+    const p0 = state.players[0];
+    const p1 = state.players[1];
+    const scoreLine = `${p0.name} ${p0.score} – ${p1.score} ${p1.name}`;
+    let title = 'Your turn in Scrabble';
+    if (m?.type === 'play') {
+      title = `${m.playerName} played ${m.words.join(', ')} (+${m.score})`;
+    } else if (m?.type === 'swap') {
+      title = `${m.playerName} swapped tiles`;
+    } else if (m?.type === 'pass') {
+      title = `${m.playerName} passed`;
+    } else if (m?.type === 'challenge_success') {
+      title = `${m.playerName} won challenge`;
+    } else if (m?.type === 'challenge_fail') {
+      title = `${m.playerName} failed challenge`;
+    }
+    if (state.status === 'finished') {
+      title = `Game over · ${scoreLine}`;
+    }
+    return {
+      title,
+      body: scoreLine,
+    };
+  }
+
+  _startRematch() {
+    if (this.rematchRequested) return;
+    if (this.localKind === 'lan-guest') {
+      if (this.view?.status !== 'finished') return;
+      this.rematchRequested = true;
+      this.rematchBtn.disabled = true;
+      this.lanSession?.send('LAN_ACTION', { type: 'REMATCH' });
+      return;
+    }
+    if (!this.canonicalState) return;
+    this.rematchRequested = true;
+    this.rematchBtn.disabled = true;
+
+    const prev = this.canonicalState;
+    const prevFirst = prev.history?.[0]?.playerIndex ?? 0;
+    const next = createGame({
+      roomId: prev.roomId,
+      hostName: prev.players[0].name,
+      guestName: prev.players[1].name,
+      mode: prev.mode,
+      startingPlayer: 1 - prevFirst,
+    });
+    next.guestJoined = true;
+    this.gameoverModal.classList.add('hidden');
+    this.boardUI.clearPending();
+    this.lastRenderedSeq = 0;
+    this.displayedScores = [0, 0];
+
+    if (this.isLocalGame) {
+      this._commitLocalState(next, { forceShield: this.localKind === 'passplay' });
+      return;
+    }
+
+    const action = { type: 'NEW_GAME', state: next, prevGameId: prev.gameId };
+    const res = applyAction(prev, action, { roomId: this.roomId });
+    if (!res.ok) {
+      this.rematchRequested = false;
+      this.showToast(res.error);
+      return;
+    }
+    this._queueOnlineAction(action, prev, res.state, {
+      title: `${this.myName} started a rematch`,
+      body: res.state.turn === 1 - this.myIndex ? 'Your turn to open' : 'New game started',
+    });
+    this._presentOnlineState();
+  }
+}

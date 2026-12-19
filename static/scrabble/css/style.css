@@ -1093,9 +1093,9 @@ input, button { font-family: inherit; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 40px;
-  height: 36px;
-  padding: 0 10px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: rgba(250, 247, 241, 0.94);
@@ -1103,9 +1103,6 @@ input, button { font-family: inherit; }
   -webkit-backdrop-filter: blur(8px);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
   box-shadow: 0 2px 10px rgba(34, 28, 20, 0.12);
   cursor: pointer;
   z-index: 15;
