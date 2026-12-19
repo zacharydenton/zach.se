@@ -1,5 +1,6 @@
 // OnlineMode methods of ScrabbleApp (mixed in by app.js; `this` is the app).
 
+import { lexiconOf } from '../lexicons.js';
 import { createGame, serializeForPlayer } from '../game.js';
 import { generateRoomCode } from '../room-code.js';
 import { applyAction } from '../replay.js';
@@ -35,6 +36,7 @@ export class OnlineMode {
         hostName: this.myName,
         guestName: 'P2',
         mode: this.mode,
+        lexicon: this.lobbyUI.selectedLexicon,
       });
       fresh.guestJoined = false;
       const res = applyAction(null, { type: 'NEW_GAME', state: fresh }, { roomId: this.roomId });
@@ -449,6 +451,7 @@ export class OnlineMode {
       hostName: prev.players[0].name,
       guestName: prev.players[1].name,
       mode: prev.mode,
+      lexicon: lexiconOf(prev),
       startingPlayer: 1 - prevFirst,
     });
     next.guestJoined = true;

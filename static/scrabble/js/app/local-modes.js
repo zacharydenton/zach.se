@@ -1,6 +1,7 @@
 // LocalModes methods of ScrabbleApp (mixed in by app.js; `this` is the app).
 
-import { defaultDictionary } from '../dictionary.js';
+import { getDictionary } from '../dictionary.js';
+import { lexiconOf } from '../lexicons.js';
 import { createGame, applyPlay, applySwap, applyPass, applyChallenge, acceptPendingEndGame, serializeForPlayer } from '../game.js';
 import { AI_DIFFICULTIES, chooseAiAction } from '../ai.js';
 
@@ -33,6 +34,7 @@ export class LocalModes {
           hostName: this.myName,
           guestName: aiCfg.name,
           mode: this.mode,
+          lexicon: this.lobbyUI.selectedLexicon,
         }),
         { guestJoined: true }
       );
@@ -51,7 +53,7 @@ export class LocalModes {
 
     const state =
       resumeState ||
-      Object.assign(createGame({ roomId: 'PASS', hostName: n0, guestName: n1, mode: this.mode }), {
+      Object.assign(createGame({ roomId: 'PASS', hostName: n0, guestName: n1, mode: this.mode, lexicon: this.lobbyUI.selectedLexicon }), {
         guestJoined: true,
       });
     // Whoever's turn it is holds the device; the shield hides their rack until they're ready
@@ -127,13 +129,12 @@ export class LocalModes {
     const state = this.canonicalState;
     if (state.status !== 'playing' || state.turn !== 1) return;
 
-    if (!defaultDictionary.isLoaded()) {
-      try {
-        await defaultDictionary.load('data/words.gz');
-      } catch {
-        this.showToast('Dictionary error');
-        return;
-      }
+    let dict;
+    try {
+      dict = await getDictionary(lexiconOf(state));
+    } catch {
+      this.showToast('Dictionary error');
+      return;
     }
 
     // Re-check after async dictionary load in case user left the game
@@ -141,10 +142,10 @@ export class LocalModes {
 
     // Challenge-mode adjudication when player went out or played an invalid word
     if (state.pendingEndGame) {
-      const invalid = (state.lastMove?.words || []).filter((w) => !defaultDictionary.isValidWord(w));
+      const invalid = (state.lastMove?.words || []).filter((w) => !dict.isValidWord(w));
       const res =
         invalid.length > 0
-          ? applyChallenge(state, 1, defaultDictionary)
+          ? applyChallenge(state, 1, dict)
           : acceptPendingEndGame(state, 1);
       if (res?.ok) {
         if (invalid.length > 0) this.showToast(`AI challenged: ${invalid.join(', ')}`);
@@ -154,9 +155,9 @@ export class LocalModes {
     }
 
     if (state.mode === 'challenge' && state.lastMove?.challengeable && state.lastMove.type === 'play') {
-      const invalid = (state.lastMove.words || []).filter((w) => !defaultDictionary.isValidWord(w));
+      const invalid = (state.lastMove.words || []).filter((w) => !dict.isValidWord(w));
       if (invalid.length > 0) {
-        const chalRes = applyChallenge(state, 1, defaultDictionary);
+        const chalRes = applyChallenge(state, 1, dict);
         if (chalRes?.ok) {
           this.showToast(`AI challenged: ${invalid.join(', ')}`);
           this._commitLocalState(chalRes.state);
@@ -166,10 +167,10 @@ export class LocalModes {
     }
 
     const aiName = state.players[1]?.name || 'AI';
-    const act = chooseAiAction(state, 1, defaultDictionary, this.aiDifficulty);
+    const act = chooseAiAction(state, 1, dict, this.aiDifficulty);
     let res;
     if (act.type === 'play') {
-      res = applyPlay(state, 1, act.placements, defaultDictionary);
+      res = applyPlay(state, 1, act.placements, dict);
     } else if (act.type === 'swap') {
       res = applySwap(state, 1, act.tileIds);
       if (res?.ok) this.showToast(`${aiName} swapped ${act.tileIds.length}`);

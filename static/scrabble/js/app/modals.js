@@ -1,7 +1,7 @@
 // Modals methods of ScrabbleApp (mixed in by app.js; `this` is the app).
 
 import { MIN_BAG_FOR_SWAP } from '../constants.js';
-import { defaultDictionary } from '../dictionary.js';
+import { lexiconOf, lexiconLabel } from '../lexicons.js';
 import { AI_DIFFICULTIES } from '../ai.js';
 import { extractWordsAtCell, fetchDefinition } from '../definitions.js';
 import { fetchPushPlayers, fetchGlobalHiscores } from '../cloud-room.js';
@@ -43,8 +43,10 @@ export class Modals {
 
     this.defBody.innerHTML = '';
     if (!res || res.meanings.length === 0) {
-      const valid = defaultDictionary.isLoaded() && defaultDictionary.isValidWord(word);
-      this.defBody.innerHTML = `<span class="def-muted">${valid ? 'Valid SOWPODS word · no definition found.' : 'No definition found.'}</span>`;
+      const dict = this._dictionary();
+      const valid = dict.isLoaded() && dict.isValidWord(word);
+      this.defBody.replaceChildren(h('span', 'def-muted',
+        valid ? `Valid ${lexiconLabel(lexiconOf(this.view))} word · no definition found.` : 'No definition found.'));
       return;
     }
 
@@ -137,6 +139,7 @@ export class Modals {
       ? (AI_DIFFICULTIES[this.aiDifficulty]?.name || 'AI')
       : (localLabels[this.localKind] || this.roomId || '----');
     this.infoBagCount.textContent = `${this.view.bagCount} left`;
+    this.infoLexicon.textContent = lexiconLabel(lexiconOf(this.view));
     this._renderSoundIcon();
     this._renderNotifyButton();
 
@@ -314,7 +317,7 @@ export class Modals {
         row.className = 'hiscore-row' + (idx < 3 ? ' top-rank' : '');
         row.append(
           h('span', 'hiscore-rank', idx + 1),
-          h('div', 'hiscore-main', h('span', 'hiscore-title', w.word), h('span', 'hiscore-sub', w.playerName)),
+          h('div', 'hiscore-main', h('span', 'hiscore-title', w.word, h('span', 'lex-tag', lexiconLabel(w.lexicon))), h('span', 'hiscore-sub', w.playerName)),
           h('span', 'hiscore-val', `+${w.score}`)
         );
         this.hiscoresBody.appendChild(row);
@@ -332,7 +335,7 @@ export class Modals {
       row.className = 'hiscore-row' + (idx < 3 ? ' top-rank' : '');
       row.append(
         h('span', 'hiscore-rank', idx + 1),
-        h('div', 'hiscore-main', h('span', 'hiscore-title', g.playerName), h('span', 'hiscore-sub', `vs ${g.opponentName} (${g.opponentScore})`)),
+        h('div', 'hiscore-main', h('span', 'hiscore-title', g.playerName, h('span', 'lex-tag', lexiconLabel(g.lexicon))), h('span', 'hiscore-sub', `vs ${g.opponentName} (${g.opponentScore})`)),
         h('span', 'hiscore-val', g.score)
       );
       this.hiscoresBody.appendChild(row);

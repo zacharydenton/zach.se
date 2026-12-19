@@ -46,7 +46,7 @@ export class LanMode {
         if (peerName) state.players[1].name = peerName.slice(0, 16);
       } else {
         state = Object.assign(
-          createGame({ roomId: 'LAN', hostName: myName, guestName: peerName || 'P2', mode }),
+          createGame({ roomId: 'LAN', hostName: myName, guestName: peerName || 'P2', mode, lexicon: this.lobbyUI.selectedLexicon }),
           { guestJoined: true }
         );
       }

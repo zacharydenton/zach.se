@@ -1835,3 +1835,15 @@ button.bag-chip::after { content: ' ›'; }
 .review-progress { height: 6px; border-radius: 3px; background: var(--surface); overflow: hidden; }
 .review-progress-bar { height: 100%; width: 0; background: var(--accent); transition: width 0.2s ease; }
 .muted { color: var(--muted); font-size: 13px; }
+
+.lex-tag {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  vertical-align: 2px;
+}

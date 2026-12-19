@@ -184,7 +184,7 @@ try {
     return { shown, expected: v.bagCount + v.opponentRackCount };
   });
   ok('H3 tile tracker unseen = bag + opponent rack', tracker.shown === tracker.expected, JSON.stringify(tracker));
-  await R.p.screenshot({ path: process.env.SHOTS ? `${process.env.SHOTS}/tracker.png` : '/dev/null' });
+  if (process.env.SHOTS) await R.p.screenshot({ path: `${process.env.SHOTS}/tracker.png` });
   await R.p.click('#tracker-close-btn');
   await R.p.click('#menu-close-btn');
   // Play a few turns, then pass out the game
@@ -201,11 +201,30 @@ try {
   await R.p.click('#review-btn');
   await R.p.waitForSelector('.review-row', { timeout: 30000 });
   const rows = await R.p.$$eval('.review-row', (els) => els.length);
-  await R.p.click('.review-row');
+  await R.p.click('.review-row:not(.perfect)');
+  await R.p.click('#review-legend [data-show=best]');
   const overlay = await R.p.$$eval('.mb-tile.mb-played, .mb-tile.mb-best', (els) => els.length);
-  await R.p.screenshot({ path: process.env.SHOTS ? `${process.env.SHOTS}/review.png` : '/dev/null' });
+  if (process.env.SHOTS) await R.p.screenshot({ path: `${process.env.SHOTS}/review.png` });
   const archived = await R.p.evaluate(async () => (await (await import('./js/archive.js')).listArchivedGames()).length);
   ok('H4 review lists my turns, shows moves on board, game archived', rows >= 4 && overlay > 0 && archived >= 1, `rows=${rows} overlay=${overlay} archived=${archived}`);
+
+  // ---------- I. Word lists: NWL by default, Collins on request (remembered) ----------
+  const W1 = await ctx();
+  await W1.p.click('.btn-ai[data-ai="easy"]');
+  await W1.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  const lex1 = await app(W1.p, () => window.__scrabbleApp.canonicalState.lexicon);
+  await W1.p.click('#menu-btn');
+  const chip = await W1.p.textContent('#info-lexicon');
+  await W1.p.click('#menu-close-btn');
+  await app(W1.p, () => window.__scrabbleApp._leaveRoom?.() ?? window.__scrabbleApp._enterMode(null, null));
+  await W1.p.reload(); await W1.p.waitForFunction(() => window.__scrabbleApp);
+  await W1.p.click('.seg-btn[data-lexicon="collins"]');
+  await W1.p.reload(); await W1.p.waitForFunction(() => window.__scrabbleApp);
+  const remembered = await W1.p.getAttribute('.seg-btn[data-lexicon="collins"]', 'aria-checked');
+  await W1.p.click('.btn-ai[data-ai="easy"]');
+  await W1.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  const lex2 = await app(W1.p, () => window.__scrabbleApp.canonicalState.lexicon);
+  ok('I1 NWL default, Collins switch remembered', lex1 === 'nwl' && chip === 'NWL' && remembered === 'true' && lex2 === 'collins', `${lex1}/${chip} -> ${lex2}`);
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
 } finally {

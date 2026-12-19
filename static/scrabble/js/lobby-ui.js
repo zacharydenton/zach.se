@@ -1,5 +1,7 @@
 // Minimal Lobby UI
 
+import { getPreferredLexicon, setPreferredLexicon } from './lexicons.js';
+import { getDictionary } from './dictionary.js';
 import { buildRoomUrl, normalizeRoomCode } from './room-code.js';
 import { renderQrSvg } from './qr.js';
 
@@ -39,6 +41,8 @@ export class LobbyUI {
     this.guestNameInput = document.getElementById('guest-name-input');
     this.roomCodeInput = document.getElementById('room-code-input');
     this.modeButtons = [...document.querySelectorAll('.seg-btn[data-mode]')];
+    this.lexiconButtons = [...document.querySelectorAll('.seg-btn[data-lexicon]')];
+    this.selectedLexicon = getPreferredLexicon();
 
     this.createBtn = document.getElementById('create-room-btn');
     this.aiButtons = [...document.querySelectorAll('.btn-ai[data-ai]')];
@@ -66,7 +70,24 @@ export class LobbyUI {
     this._bindEvents();
   }
 
+  _renderLexiconButtons() {
+    for (const b of this.lexiconButtons) {
+      const active = b.dataset.lexicon === this.selectedLexicon;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-checked', String(active));
+    }
+  }
+
   _bindEvents() {
+    this._renderLexiconButtons();
+    for (const btn of this.lexiconButtons) {
+      btn.addEventListener('click', () => {
+        this.selectedLexicon = btn.dataset.lexicon;
+        setPreferredLexicon(this.selectedLexicon);
+        this._renderLexiconButtons();
+        getDictionary(this.selectedLexicon).catch(() => {});
+      });
+    }
     for (const btn of this.modeButtons) {
       btn.addEventListener('click', () => {
         this.selectedMode = btn.dataset.mode === 'challenge' ? 'challenge' : 'auto';

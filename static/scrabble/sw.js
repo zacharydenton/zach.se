@@ -1,6 +1,6 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v26';
+const CACHE_NAME = 'zach-scrabble-v27';
 
 // The app cannot run offline without every one of these: install fails (keeping the previous
 // worker and its cache) unless all of them were fetched fresh.
@@ -41,6 +41,7 @@ const CORE_URLS = [
   './js/rules.js',
   './js/state-schema.js',
   './data/words.gz',
+  './data/words-nwl.gz',
 ];
 
 // Nice to have offline (QR camera fallback decoder, icons): a failure here never blocks install.
@@ -100,7 +101,7 @@ self.addEventListener('fetch', (event) => {
   if (!url.pathname.includes('/scrabble')) return;
 
   const isStaticAsset =
-    url.pathname.endsWith('/data/words.gz') ||
+    /\/data\/words(-[a-z]+)?\.gz$/.test(url.pathname) ||
     url.pathname.includes('/icons/');
 
   // Cache-first for heavy static dictionary & icons

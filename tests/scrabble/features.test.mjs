@@ -149,3 +149,91 @@ test('review: best plays are at least as good as played moves; summary adds up',
   assert.ok(s.played <= s.best);
   assert.equal(rackFromLetters('AB_').filter((t) => t.isBlank).length, 1);
 });
+
+// ---------- Lexicons ----------
+import crypto from 'node:crypto';
+import { LEXICONS, lexiconOf, DEFAULT_LEXICON } from '../../static/scrabble/js/lexicons.js';
+import { applyActions } from '../../static/scrabble/js/replay.js';
+import { extractHiscoreEvent, recordGlobalHiscores, formatPublicHiscores } from '../../workers/scrabble-push/src/room-logic.js';
+
+const nwl = await loadDict('words-nwl.gz');
+const dictionaries = (lex) => (lex === 'nwl' ? nwl : collins);
+
+// A fresh game whose current player holds the given letters (taken from the bag)
+function gameWithRack(letters, opts) {
+  const s = Object.assign(createGame({ roomId: 'ABCD-EFGH', ...opts }), { guestJoined: true });
+  const p = s.players[s.turn];
+  s.bag.push(...p.rack);
+  p.rack = [];
+  for (const ch of letters) {
+    const i = s.bag.findIndex((t) => t.letter === ch);
+    p.rack.push(s.bag.splice(i, 1)[0]);
+  }
+  while (p.rack.length < 7) p.rack.push(s.bag.pop());
+  return s;
+}
+
+test('lexicons: NWL file matches its manifest; new games default to NWL; old states are Collins', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'static/scrabble/data/lexicons.json'), 'utf8'));
+  for (const id of Object.keys(LEXICONS)) {
+    const gz = fs.readFileSync(path.join(ROOT, 'static/scrabble/data', LEXICONS[id].file));
+    assert.equal(crypto.createHash('sha256').update(gz).digest('hex'), manifest[id].sha256, id);
+  }
+  assert.equal(nwl.size, manifest.nwl.count);
+  assert.equal(collins.size, manifest.collins.count);
+  assert.equal(DEFAULT_LEXICON, 'nwl');
+  assert.equal(createGame().lexicon, 'nwl');
+  assert.equal(createGame({ lexicon: 'collins' }).lexicon, 'collins');
+  assert.equal(createGame({ lexicon: 'bogus' }).lexicon, 'nwl');
+  const legacy = createGame({ roomId: 'ABCD-EFGH' });
+  delete legacy.lexicon;
+  assert.equal(lexiconOf(legacy), 'collins');
+  assert.equal(validateGameState(legacy), true);
+  assert.equal(validateGameState({ ...legacy, lexicon: 'klingon' }), false);
+  assert.equal(serializeForPlayer(createGame({ lexicon: 'collins' }), 1).lexicon, 'collins');
+});
+
+test("lexicons: every move is checked against the game's own word list", () => {
+  // EE is Collins-only; OK is NWL-only
+  const ee = (lexicon) => {
+    const s = gameWithRack('EE', { lexicon });
+    const rack = s.players[s.turn].rack.filter((t) => t.letter === 'E');
+    return applyActions(s, [{ type: 'PLAY', playerIndex: s.turn, placements: [
+      { row: 7, col: 7, tileId: rack[0].id }, { row: 7, col: 8, tileId: rack[1].id },
+    ] }], { dictionaries });
+  };
+  const ok = (lexicon) => {
+    const s = gameWithRack('OK', { lexicon });
+    const r = s.players[s.turn].rack;
+    return applyActions(s, [{ type: 'PLAY', playerIndex: s.turn, placements: [
+      { row: 7, col: 7, tileId: r.find((t) => t.letter === 'O').id }, { row: 7, col: 8, tileId: r.find((t) => t.letter === 'K').id },
+    ] }], { dictionaries });
+  };
+  assert.equal(ee('collins').ok, true);
+  assert.equal(ee('nwl').ok, false);
+  assert.match(ee('nwl').error, /Not in dictionary: EE/);
+  assert.equal(ok('nwl').ok, true);
+  assert.equal(ok('collins').ok, false);
+  // A game without a lexicon (created before lexicons) keeps Collins rules
+  const s = gameWithRack('EE', {});
+  delete s.lexicon;
+  const r = s.players[s.turn].rack.filter((t) => t.letter === 'E');
+  assert.equal(applyActions(s, [{ type: 'PLAY', playerIndex: s.turn, placements: [
+    { row: 7, col: 7, tileId: r[0].id }, { row: 7, col: 8, tileId: r[1].id },
+  ] }], { dictionaries }).ok, true);
+});
+
+test('lexicons: high scores are tagged with the word list', () => {
+  const s = gameWithRack('OK', { lexicon: 'nwl' });
+  const r = s.players[s.turn].rack;
+  const played = applyActions(s, [{ type: 'PLAY', playerIndex: s.turn, placements: [
+    { row: 7, col: 7, tileId: r.find((t) => t.letter === 'O').id }, { row: 7, col: 8, tileId: r.find((t) => t.letter === 'K').id },
+  ] }], { dictionaries }).state;
+  const { board } = recordGlobalHiscores(null, extractHiscoreEvent(played), 1);
+  const pub = formatPublicHiscores(board);
+  assert.equal(pub.topWords[0].word, 'OK');
+  assert.equal(pub.topWords[0].lexicon, 'nwl');
+  // Entries recorded before lexicons existed read as Collins
+  board.topWords[0].lexicon = undefined;
+  assert.equal(formatPublicHiscores(board).topWords[0].lexicon, 'collins');
+});

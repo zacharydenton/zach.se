@@ -1,7 +1,7 @@
 // Main Application Controller for Mobile-First Async + Real-Time Scrabble
 // Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
-import { defaultDictionary } from './dictionary.js';
+import { dictionaryFor, getDictionary } from './dictionary.js';
 import { getRoomFromLocation } from './room-code.js';
 import { BoardUI } from './board-ui.js';
 import { LobbyUI } from './lobby-ui.js';
@@ -12,7 +12,7 @@ import { validateGameState } from './state-schema.js';
 import { STORAGE_KEY, mixin } from './app/util.js';
 import { SoundFX } from './app/sound.js';
 import { archiveGame } from './archive.js';
-import { lexiconOf } from './lexicons.js';
+import { lexiconOf, getPreferredLexicon } from './lexicons.js';
 import { PushUi } from './app/push-ui.js';
 import { Modals } from './app/modals.js';
 import { LocalModes } from './app/local-modes.js';
@@ -156,6 +156,7 @@ class ScrabbleApp {
     this.menuCloseBtn = document.getElementById('menu-close-btn');
     this.infoRoomCode = document.getElementById('info-room-code');
     this.infoBagCount = document.getElementById('info-bag-count');
+    this.infoLexicon = document.getElementById('info-lexicon');
     this.menuSwapBtn = document.getElementById('menu-swap-btn');
     this.menuPassBtn = document.getElementById('menu-pass-btn');
     this.shareInGameBtn = document.getElementById('share-in-game-btn');
@@ -542,10 +543,18 @@ class ScrabbleApp {
 
   async _loadDictionary() {
     try {
-      await defaultDictionary.load('data/words.gz');
+      await getDictionary(getPreferredLexicon());
     } catch {
       this.showToast('Dictionary error');
     }
+  }
+
+  // Dictionary for the current game's word list (starts loading it if needed; may not be loaded yet)
+  _dictionary() {
+    const lexicon = lexiconOf(this.canonicalState || this.view);
+    const dict = dictionaryFor(lexicon);
+    if (!dict.isLoaded()) getDictionary(lexicon).catch(() => this.showToast('Dictionary error'));
+    return dict;
   }
 
   _bootstrapFromUrlOrStorage() {
@@ -669,7 +678,7 @@ class ScrabbleApp {
     if (type === 'ACTION_SWAP') action.tileIds = Array.isArray(payload?.tileIds) ? payload.tileIds : [];
 
     const prev = this.canonicalState;
-    const res = applyAction(prev, action, { dictionary: defaultDictionary });
+    const res = applyAction(prev, action, { dictionary: this._dictionary() });
     if (!res.ok) {
       if (!silent) this.showToast(res.error);
       return res;

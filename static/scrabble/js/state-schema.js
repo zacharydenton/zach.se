@@ -2,6 +2,7 @@
 // Shared by the browser client and the Cloudflare Worker (pure, no DOM or runtime imports).
 
 import { BOARD_SIZE, RACK_SIZE, TILE_DISTRIBUTION, createTileBag } from './constants.js';
+import { isLexicon } from './lexicons.js';
 
 const TOTAL_TILES = createTileBag().length;
 const MAX_NAME_LEN = 32;
@@ -90,6 +91,7 @@ export function validateGameState(state) {
   if (typeof state.gameId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(state.gameId)) return false;
   if (typeof state.roomId !== 'string' || state.roomId.length > 40) return false;
   if (state.mode !== 'auto' && state.mode !== 'challenge') return false;
+  if (state.lexicon !== undefined && !isLexicon(state.lexicon)) return false;
   if (!isInt(state.seq) || state.seq < 1) return false;
   if (state.status !== 'playing' && state.status !== 'finished') return false;
   if (!isIdx(state.turn)) return false;

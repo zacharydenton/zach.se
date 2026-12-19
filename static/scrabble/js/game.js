@@ -1,5 +1,6 @@
 // Host-authoritative 1v1 Scrabble state machine
 
+import { DEFAULT_LEXICON, isLexicon } from './lexicons.js';
 import {
   RACK_SIZE,
   MAX_SCORELESS_TURNS,
@@ -86,6 +87,7 @@ export function createGame({
   hostName = 'Player 1',
   guestName = 'Player 2',
   mode = 'auto', // 'auto' | 'challenge'
+  lexicon = DEFAULT_LEXICON, // 'nwl' | 'collins' (a missing field on old states means Collins)
   startingPlayer = null,
   rng = secureRandom,
 } = {}) {
@@ -100,6 +102,7 @@ export function createGame({
     gameId: `${Date.now().toString(36)}-${Math.floor(rng() * 1e6).toString(36)}`,
     roomId,
     mode: mode === 'challenge' ? 'challenge' : 'auto',
+    lexicon: isLexicon(lexicon) ? lexicon : DEFAULT_LEXICON,
     seq: 1,
     board: createEmptyBoard(),
     bag,
@@ -533,6 +536,7 @@ export function serializeForPlayer(state, playerIndex) {
     gameId: state.gameId,
     roomId: state.roomId,
     mode: state.mode,
+    lexicon: state.lexicon,
     seq: state.seq,
     board: state.board,
     bagCount: state.bag.length,

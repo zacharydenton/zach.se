@@ -8,7 +8,8 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { sendWebPush, isValidPushSubscription } from './webpush.js';
-import { getDictionary } from './dictionary.js';
+import { loadDictionaries, loadedDictionary } from './dictionary.js';
+import { lexiconOf } from '../../../static/scrabble/js/lexicons.js';
 import { applyActions, MAX_ACTIONS_PER_SYNC } from '../../../static/scrabble/js/replay.js';
 import { validateGameState } from '../../../static/scrabble/js/state-schema.js';
 import {
@@ -584,17 +585,19 @@ export class ScrabbleRoom extends DurableObject {
         baseGameId === null ? !current : Boolean(current && current.gameId === baseGameId && current.seq === baseSeq);
       if (!baseMatches) return conflict('base_mismatch');
 
+      // Load the word list of every game these actions touch (the current one and any rematch)
       const needsDictionary = actions.some((a) => a?.type === 'PLAY' || a?.type === 'CHALLENGE');
-      let dictionary = null;
       if (needsDictionary) {
+        const lexicons = [lexiconOf(current)];
+        for (const a of actions) if (a?.type === 'NEW_GAME') lexicons.push(lexiconOf(a.state));
         try {
-          dictionary = await getDictionary();
+          await loadDictionaries(lexicons);
         } catch {
           return jsonResponse({ error: 'Dictionary unavailable' }, 503);
         }
       }
 
-      const res = applyActions(current, actions, { dictionary, roomId });
+      const res = applyActions(current, actions, { dictionaries: loadedDictionary, roomId });
       if (!res.ok) return conflict('rejected', { error: res.error, index: res.index });
       if (res.state.gameId !== finalGameId || res.state.seq !== finalSeq) return conflict('result_mismatch');
 

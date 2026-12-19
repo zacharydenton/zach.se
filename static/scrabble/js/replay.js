@@ -2,6 +2,7 @@
 // The server never stores a client-supplied mid-game state: it replays the client's actions through the
 // same pure engine and keeps its own result. Only brand-new games are accepted as whole states.
 
+import { lexiconOf } from './lexicons.js';
 import {
   applyPlay,
   applySwap,
@@ -24,13 +25,16 @@ const fail = (error) => ({ ok: false, error });
 
 /**
  * Apply one action to `state` (null for a room that has no game yet).
- * `ctx`: { dictionary, roomId? } — roomId pins NEW_GAME states to the room they are synced to.
+ * `ctx`: { dictionary?, dictionaries?, roomId? }
+ *   dictionaries(lexicon) returns the Dictionary for a game's word list (preferred over `dictionary`);
+ *   roomId pins NEW_GAME states to the room they are synced to.
  */
 export function applyAction(state, action, ctx = {}) {
   if (!action || typeof action !== 'object' || !ACTION_TYPES.has(action.type)) {
     return fail('Unknown action');
   }
-  const { dictionary = null, roomId = null } = ctx;
+  const { roomId = null } = ctx;
+  const dictionary = ctx.dictionaries ? ctx.dictionaries(lexiconOf(state)) || null : ctx.dictionary || null;
 
   if (action.type === 'NEW_GAME') {
     const fresh = action.state;

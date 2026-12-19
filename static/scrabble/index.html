@@ -9,7 +9,7 @@
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=26">
+  <link rel="stylesheet" href="css/style.css?v=27">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -52,6 +52,11 @@
           <div class="segmented" role="radiogroup" aria-label="Validation mode">
             <button type="button" class="seg-btn active" data-mode="auto" aria-checked="true">Strict</button>
             <button type="button" class="seg-btn" data-mode="challenge" aria-checked="false">Challenge</button>
+          </div>
+
+          <div class="segmented" role="radiogroup" aria-label="Word list">
+            <button type="button" class="seg-btn active" data-lexicon="nwl" aria-checked="true" title="NWL2023 (North America)">NWL</button>
+            <button type="button" class="seg-btn" data-lexicon="collins" aria-checked="false" title="Collins Scrabble Words">Collins</button>
           </div>
 
           <button id="create-room-btn" class="btn btn-primary" type="button">New Game</button>
@@ -353,6 +358,7 @@
         <div class="menu-top-row">
           <div class="menu-meta">
             <span id="info-room-code" class="code-chip">----</span>
+            <span id="info-lexicon" class="bag-chip"></span>
             <button id="info-bag-count" class="bag-chip" type="button" aria-label="Tile tracker" title="Tile tracker">86</button>
           </div>
           <div class="menu-icon-actions">
@@ -493,6 +499,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=26"></script>
+  <script type="module" src="js/app.js?v=27"></script>
 </body>
 </html>

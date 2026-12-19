@@ -1,6 +1,7 @@
 import { lexiconFile } from './lexicons.js';
 
-// Async loader & decoder for front-coded, gzip-compressed SOWPODS dictionary (data/words.gz)
+// Async loader & decoder for front-coded, gzip-compressed word lists (data/words.gz = Collins,
+// data/words-nwl.gz = NWL2023; see lexicons.js and bin/scrabble-wordlists.mjs)
 
 const PREFIX_MAP = new Map([
   ['0', 0], ['1', 1], ['2', 2], ['3', 3], ['4', 4],
@@ -114,15 +115,20 @@ export const defaultDictionary = new Dictionary();
 
 const byFile = new Map([['words.gz', defaultDictionary]]);
 
-/** Load (once) and return the Dictionary for a lexicon id; unknown ids fall back to Collins. */
-export async function getDictionary(lexicon) {
+/** The (possibly not yet loaded) Dictionary instance for a lexicon id; unknown ids mean Collins. */
+export function dictionaryFor(lexicon) {
   const file = lexiconFile(lexicon);
   let dict = byFile.get(file);
   if (!dict) {
     dict = new Dictionary();
     byFile.set(file, dict);
   }
-  return dict.load(`data/${file}`);
+  return dict;
+}
+
+/** Load (once) and return the Dictionary for a lexicon id. */
+export function getDictionary(lexicon) {
+  return dictionaryFor(lexicon).load(`data/${lexiconFile(lexicon)}`);
 }
 
 /** The Dictionary for a lexicon if it is already loaded, else null (synchronous). */

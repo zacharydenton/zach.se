@@ -1,6 +1,8 @@
 // Pure validation, CORS, conflict resolution, notification sanitization, and scoreboard/hiscores logic
 // Kept free of Cloudflare runtime imports so everything can be unit-tested directly in Node.
 
+import { lexiconOf } from '../../../static/scrabble/js/lexicons.js';
+
 export const CANONICAL_APP_URL = 'https://zach.se/scrabble/';
 
 const MAX_WORD_SCORE = 600;
@@ -220,6 +222,7 @@ export function extractHiscoreEvent(state) {
     gameId: state.gameId,
     seq: state.seq,
     mode: state.mode,
+    lexicon: lexiconOf(state),
     wordPlay: hasValidWord ? wordPlay : null,
     finished: isFinished
       ? {
@@ -256,6 +259,7 @@ export function recordGlobalHiscores(existing, event, now = Date.now()) {
         word,
         score,
         playerName: cleanPlayerName(wp.playerName, 'Player'),
+        lexicon: lexiconOf(event),
         at: now,
       });
       board.topWords.sort((a, b) => b.score - a.score || a.at - b.at);
@@ -282,8 +286,8 @@ export function recordGlobalHiscores(existing, event, now = Date.now()) {
 
       // Add both player game scores to topGames
       const entries = [
-        { id: `${event.gameId}:0`, playerName: n0, score: s0, opponentName: n1, opponentScore: s1, at: now },
-        { id: `${event.gameId}:1`, playerName: n1, score: s1, opponentName: n0, opponentScore: s0, at: now },
+        { id: `${event.gameId}:0`, playerName: n0, score: s0, opponentName: n1, opponentScore: s1, lexicon: lexiconOf(event), at: now },
+        { id: `${event.gameId}:1`, playerName: n1, score: s1, opponentName: n0, opponentScore: s0, lexicon: lexiconOf(event), at: now },
       ];
       for (const entry of entries) {
         if (!board.topGames.some((g) => g.id === entry.id)) {
@@ -354,12 +358,19 @@ export function formatPublicHiscores(board) {
 
   return {
     players,
-    topWords: (b.topWords || []).map(({ word, score, playerName, at }) => ({ word, score, playerName, at })),
-    topGames: (b.topGames || []).map(({ score, playerName, opponentName, opponentScore, at }) => ({
+    topWords: (b.topWords || []).map(({ word, score, playerName, lexicon, at }) => ({
+      word,
+      score,
+      playerName,
+      lexicon: lexiconOf({ lexicon }),
+      at,
+    })),
+    topGames: (b.topGames || []).map(({ score, playerName, opponentName, opponentScore, lexicon, at }) => ({
       score,
       playerName,
       opponentName,
       opponentScore,
+      lexicon: lexiconOf({ lexicon }),
       at,
     })),
   };
