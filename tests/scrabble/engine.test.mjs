@@ -47,6 +47,12 @@ import {
 } from '../../static/scrabble/js/signaling.js';
 import { generateQrMatrix, renderQrSvg } from '../../static/scrabble/js/qr.js';
 import { extractWordsAtCell } from '../../static/scrabble/js/definitions.js';
+import {
+  base64UrlEncode,
+  base64UrlDecode,
+  createVapidAuthHeader,
+  encryptWebPushPayload,
+} from '../../workers/scrabble-push/src/webpush.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORDS_GZ_PATH = path.resolve(__dirname, '../../static/scrabble/data/words.gz');
@@ -441,4 +447,72 @@ test('Definitions: extractWordsAtCell finds intersecting horizontal and vertical
 
   const atI = extractWordsAtCell(board, 7, 8);
   assert.deepEqual(atI.map((w) => w.word), ['QI', 'IN']);
+});
+
+test('WebPush RFC 8291 + 8292: VAPID JWT verifies and aes128gcm payload decrypts cleanly', async () => {
+  // 1. Generate VAPID keypair and verify ES256 JWT signature
+  const vapidKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const vapidPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', vapidKp.publicKey));
+  const vapidPrivJwk = await crypto.subtle.exportKey('jwk', vapidKp.privateKey);
+  const vapidPubB64 = base64UrlEncode(vapidPubRaw);
+
+  const auth = await createVapidAuthHeader({
+    endpoint: 'https://fcm.googleapis.com/fcm/send/test-token',
+    subject: 'mailto:z@chdenton.com',
+    publicKeyB64: vapidPubB64,
+    privateKeyJwk: vapidPrivJwk,
+  });
+  const m = auth.match(/^vapid t=([^,]+), k=(.+)$/);
+  assert.ok(m, 'VAPID header format');
+  assert.equal(m[2], vapidPubB64);
+  const [hB64, pB64, sB64] = m[1].split('.');
+  const verified = await crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    vapidKp.publicKey,
+    base64UrlDecode(sB64),
+    new TextEncoder().encode(`${hB64}.${pB64}`)
+  );
+  assert.equal(verified, true);
+
+  // 2. Generate simulated browser PushSubscription ECDH keypair + auth secret, encrypt & decrypt!
+  const uaKp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const uaPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', uaKp.publicKey));
+  const authSecret = crypto.getRandomValues(new Uint8Array(16));
+  const sub = {
+    endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+    keys: { p256dh: base64UrlEncode(uaPubRaw), auth: base64UrlEncode(authSecret) },
+  };
+
+  const payload = { title: 'Zach played QUARTZ (+48)', body: 'Zach 48 – 32 Bot', url: 'https://zach.se/scrabble/#room=TEST-1234' };
+  const body = await encryptWebPushPayload(sub, payload);
+
+  // Parse RFC 8188 header
+  const salt = body.subarray(0, 16);
+  const rs = new DataView(body.buffer, body.byteOffset + 16, 4).getUint32(0, false);
+  const idLen = body[20];
+  assert.equal(rs, 4096);
+  assert.equal(idLen, 65);
+  const asPubRaw = body.subarray(21, 21 + 65);
+  const ciphertext = body.subarray(21 + 65);
+
+  // Browser-side ECDH + HKDF + AES-128-GCM decrypt
+  const asPubKey = await crypto.subtle.importKey('raw', asPubRaw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: asPubKey }, uaKp.privateKey, 256));
+  const hmac = async (k, d) => {
+    const key = await crypto.subtle.importKey('raw', k, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return new Uint8Array(await crypto.subtle.sign('HMAC', key, d));
+  };
+  const te = new TextEncoder();
+  const prkKey = await hmac(authSecret, shared);
+  const info = new Uint8Array([...te.encode('WebPush: info\0'), ...uaPubRaw, ...asPubRaw, 1]);
+  const ikm = await hmac(prkKey, info);
+  const prk = await hmac(salt, ikm);
+  const cek = (await hmac(prk, new Uint8Array([...te.encode('Content-Encoding: aes128gcm\0'), 1]))).slice(0, 16);
+  const nonce = (await hmac(prk, new Uint8Array([...te.encode('Content-Encoding: nonce\0'), 1]))).slice(0, 12);
+  const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);
+  const decrypted = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aesKey, ciphertext));
+
+  assert.equal(decrypted[decrypted.length - 1], 2); // RFC 8188 delimiter
+  const parsed = JSON.parse(new TextDecoder().decode(decrypted.subarray(0, decrypted.length - 1)));
+  assert.deepEqual(parsed, payload);
 });

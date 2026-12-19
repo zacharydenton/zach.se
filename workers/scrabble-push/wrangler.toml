@@ -1,0 +1,16 @@
+name = "zach-scrabble-push"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+VAPID_PUBLIC_KEY = "BKKIbWStj8Okt1BlX7n1thi_VTH5oYATelOHEnpvfZhfjad8DAWM9KwT0mMYXcJtAiugdoPqz8iQTyXOsd_JL1A"
+VAPID_SUBJECT = "mailto:z@chdenton.com"
+ALLOWED_ORIGINS = "https://zach.se,https://zach-se.web.app,http://localhost:8080,http://127.0.0.1:8080"
+
+[[durable_objects.bindings]]
+name = "SCRABBLE_ROOMS"
+class_name = "ScrabbleRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ScrabbleRoom"]

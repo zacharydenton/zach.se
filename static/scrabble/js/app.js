@@ -1,4 +1,5 @@
-// Main Application Controller for Minimal Mobile-First P2P Scrabble
+// Main Application Controller for Mobile-First Async + Real-Time Scrabble
+// Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
 import { MIN_BAG_FOR_SWAP } from './constants.js';
 import { defaultDictionary } from './dictionary.js';
@@ -12,14 +13,20 @@ import {
   acceptPendingEndGame,
   serializeForPlayer,
 } from './game.js';
-import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=11';
-import { generateRoomCode, getRoomFromLocation } from './signaling.js?v=11';
-import { ScrabbleRtcSession } from './rtc.js?v=11';
-import { BoardUI } from './board-ui.js?v=16';
-import { LobbyUI } from './lobby-ui.js?v=11';
-import { MediaCallManager } from './call.js?v=11';
+import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=17';
+import { generateRoomCode, getRoomFromLocation, buildRoomUrl } from './signaling.js?v=17';
+import { BoardUI } from './board-ui.js?v=17';
+import { LobbyUI } from './lobby-ui.js?v=17';
+import { MediaCallManager } from './call.js?v=17';
+import {
+  CloudRoomSession,
+  enableRoomWebPush,
+  disableRoomWebPush,
+  isPushSupported,
+  isIosNonStandalone,
+} from './cloud-room.js?v=17';
 
-const STORAGE_KEY = 'zach_scrabble_saved_match_v1';
+const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 const MUTE_KEY = 'zach_scrabble_muted';
 
 class SoundFX {
@@ -99,27 +106,38 @@ class SoundFX {
 class ScrabbleApp {
   constructor() {
     this.sound = new SoundFX();
-    this.rtc = null;
-    this.role = null;
+    this.room = null;
+    this.role = null; // 'host' (0) | 'guest' (1)
+    this.myIndex = 0;
     this.roomId = null;
     this.myName = 'P1';
     this.mode = 'auto';
 
-    this.hostState = null;
+    // Durable canonical game state (synced via Cloudflare Durable Object for async offline play)
+    this.canonicalState = null;
     this.view = null;
     this.lastRenderedSeq = 0;
     this.displayedScores = [0, 0];
     this.toastTimer = null;
     this.rematchRequested = false;
 
-    this.opponentPresence = 'offline'; // 'present' | 'away' | 'offline'
+    this.opponentPresence = 'offline';
+    this.pushEnabled = false;
     this.defRequestId = 0;
 
     this._bindDom();
     this._initComponents();
-    this._bindPresenceEvents();
     this._loadDictionary();
     this._bootstrapFromUrlOrStorage();
+  }
+
+  // Alias for backwards compatibility with inspection tools
+  get rtc() {
+    return this.room;
+  }
+
+  get hostState() {
+    return this.canonicalState;
   }
 
   _bindDom() {
@@ -185,6 +203,7 @@ class ScrabbleApp {
     this.menuSwapBtn = document.getElementById('menu-swap-btn');
     this.menuPassBtn = document.getElementById('menu-pass-btn');
     this.shareInGameBtn = document.getElementById('share-in-game-btn');
+    this.notifyToggleBtn = document.getElementById('notify-toggle-btn');
     this.muteToggleBtn = document.getElementById('mute-toggle-btn');
     this.soundIcon = document.getElementById('sound-icon');
     this.historyList = document.getElementById('history-list');
@@ -257,7 +276,7 @@ class ScrabbleApp {
 
     this.menuPassBtn.addEventListener('click', () => {
       this.menuModal.classList.add('hidden');
-      if (this._isMyTurn()) this._dispatchAction('ACTION_PASS', {});
+      if (this._isMyTurn()) this._applyLocalAction('ACTION_PASS', {});
     });
 
     this.swapCancelBtn.addEventListener('click', () => this.swapModal.classList.add('hidden'));
@@ -266,18 +285,14 @@ class ScrabbleApp {
     });
     this.swapConfirmBtn.addEventListener('click', () => this._submitSwap());
 
-    this.challengeBtn.addEventListener('click', () => {
-      this._dispatchAction('ACTION_CHALLENGE', {});
-    });
-    this.acceptEndBtn.addEventListener('click', () => {
-      this._dispatchAction('ACTION_ACCEPT_END', {});
-    });
+    this.challengeBtn.addEventListener('click', () => this._applyLocalAction('ACTION_CHALLENGE', {}));
+    this.acceptEndBtn.addEventListener('click', () => this._applyLocalAction('ACTION_ACCEPT_END', {}));
 
     this.callBtn.addEventListener('click', () => {
       if (!this.call) return;
       if (this.call.state === 'idle') {
-        if (this.rtc?.state !== 'connected') {
-          this.showToast('Not connected');
+        if (this.room?.state !== 'connected') {
+          this.showToast('Connecting…');
           return;
         }
         this.call.startCall({ video: true });
@@ -315,9 +330,8 @@ class ScrabbleApp {
       if (e.target === this.menuModal) this.menuModal.classList.add('hidden');
     });
 
-    this.shareInGameBtn.addEventListener('click', () => {
-      this.lobbyUI.copyRoomLink(this.roomId);
-    });
+    this.shareInGameBtn.addEventListener('click', () => this.lobbyUI.copyRoomLink(this.roomId));
+    this.notifyToggleBtn.addEventListener('click', () => this._toggleWebPush());
 
     this.muteToggleBtn.addEventListener('click', () => {
       this.sound.toggleMute();
@@ -334,7 +348,7 @@ class ScrabbleApp {
       if (e.target === this.defModal) this._closeDefModal();
     });
 
-    this.rematchBtn.addEventListener('click', () => this._requestRematch());
+    this.rematchBtn.addEventListener('click', () => this._startRematch());
     this.gameoverCloseBtn.addEventListener('click', () => this.gameoverModal.classList.add('hidden'));
     this.gameoverLobbyBtn.addEventListener('click', () => {
       this.gameoverModal.classList.add('hidden');
@@ -348,37 +362,43 @@ class ScrabbleApp {
       : '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>';
   }
 
-  // ==================== PRESENCE ====================
-
-  _isPresent() {
-    return document.visibilityState === 'visible' && document.hasFocus();
+  _renderNotifyButton() {
+    this.notifyToggleBtn.classList.toggle('active-icon', this.pushEnabled);
   }
 
-  _bindPresenceEvents() {
-    const syncPresence = () => {
-      const present = this._isPresent();
-      if (this.rtc?.state === 'connected') {
-        this.rtc.send('PRESENCE', { status: present ? 'present' : 'away' });
-      }
-    };
-
-    document.addEventListener('visibilitychange', syncPresence);
-    window.addEventListener('focus', syncPresence);
-    window.addEventListener('blur', syncPresence);
-    window.addEventListener('pagehide', () => {
-      if (this.rtc?.state === 'connected') {
-        this.rtc.send('PRESENCE', { status: 'away' });
-      }
-    });
+  async _syncExistingPushSubscription() {
+    if (!this.roomId || !isPushSupported()) return;
+    if (Notification.permission !== 'granted') return;
+    const res = await enableRoomWebPush(this.roomId, this.myIndex, { prompt: false });
+    this.pushEnabled = res.ok;
+    this._renderNotifyButton();
   }
 
-  _renderOpponentPresence() {
-    if (!this.view) return;
-    const oppPill = this.view.myIndex === 0 ? this.hudP1 : this.hudP0;
-    const myPill = this.view.myIndex === 0 ? this.hudP0 : this.hudP1;
-    myPill.classList.remove('peer-present', 'peer-away');
-    oppPill.classList.toggle('peer-present', this.opponentPresence === 'present');
-    oppPill.classList.toggle('peer-away', this.opponentPresence === 'away');
+  async _toggleWebPush() {
+    if (!this.roomId) return;
+    if (this.pushEnabled) {
+      await disableRoomWebPush(this.roomId, this.myIndex);
+      this.pushEnabled = false;
+      this._renderNotifyButton();
+      this.showToast('Push off');
+      return;
+    }
+
+    if (isIosNonStandalone()) {
+      this.showToast('Add to Home Screen for iOS push');
+      return;
+    }
+
+    const res = await enableRoomWebPush(this.roomId, this.myIndex, { prompt: true });
+    if (res.ok) {
+      this.pushEnabled = true;
+      this._renderNotifyButton();
+      this.showToast('Push notifications on');
+    } else if (res.reason === 'denied') {
+      this.showToast('Notifications blocked in browser');
+    } else {
+      this.showToast('Push unavailable');
+    }
   }
 
   // ==================== WORD DEFINITION INSPECTION ====================
@@ -485,7 +505,7 @@ class ScrabbleApp {
     });
 
     this.call = new MediaCallManager({
-      sendSignal: (type, payload) => this.rtc?.send(type, payload),
+      sendSignal: (type, payload) => this.room?.send(type, payload),
       onStateChange: (st) => this._renderCallState(st),
       onLocalStream: (stream) => {
         this.localVideoEl.srcObject = stream;
@@ -618,83 +638,107 @@ class ScrabbleApp {
     }
   }
 
-  _startAsHost({ name, mode, resumeRoomId = null, resumeHostState = null }) {
-    this._destroyRtc();
+  _startAsHost({ name, mode, resumeRoomId = null, resumeState = null }) {
+    this._destroyRoom();
     this.role = 'host';
+    this.myIndex = 0;
     this.myName = name || 'P1';
     this.mode = mode || 'auto';
     this.roomId = resumeRoomId || generateRoomCode();
-    this.hostState = resumeHostState || null;
-    this.view = resumeHostState ? serializeForPlayer(resumeHostState, 0) : null;
     this.lastRenderedSeq = 0;
+    this.pushEnabled = false;
 
     this._setUrlRoom(this.roomId);
 
-    if (this.hostState) {
-      this._showGameScreen();
-      this._renderView(this.view);
+    if (resumeState) {
+      this.canonicalState = resumeState;
+      this.view = serializeForPlayer(resumeState, 0);
+      if (resumeState.guestJoined) {
+        this._showGameScreen();
+        this._renderView(this.view);
+      } else {
+        this.lobbyUI.show();
+        this.gameScreen.classList.add('hidden');
+        this.lobbyUI.showHostWaiting({ roomId: this.roomId, mode: this.mode });
+      }
     } else {
+      // Seed canonical room state right away so Guest can join & play even if Host locks phone!
+      const fresh = createGame({
+        roomId: this.roomId,
+        hostName: this.myName,
+        guestName: 'P2',
+        mode: this.mode,
+      });
+      fresh.guestJoined = false;
+      this.canonicalState = fresh;
+      this.view = serializeForPlayer(fresh, 0);
+      this._saveMatch();
+
       this.lobbyUI.show();
       this.gameScreen.classList.add('hidden');
       this.lobbyUI.showHostWaiting({ roomId: this.roomId, mode: this.mode });
     }
 
-    this._connectRtc();
+    this._connectRoom(true);
   }
 
-  _startAsGuest({ roomId, name, resumeGuestView = null }) {
-    this._destroyRtc();
+  _startAsGuest({ roomId, name, resumeState = null }) {
+    this._destroyRoom();
     this.role = 'guest';
+    this.myIndex = 1;
     this.myName = name || 'P2';
     this.roomId = roomId;
-    this.hostState = null;
-    this.view = resumeGuestView || null;
     this.lastRenderedSeq = 0;
+    this.pushEnabled = false;
 
     this._setUrlRoom(this.roomId);
 
-    if (this.view) {
+    if (resumeState) {
+      this.canonicalState = resumeState;
+      this.view = serializeForPlayer(resumeState, 1);
       this._showGameScreen();
       this._renderView(this.view);
     } else {
+      this.canonicalState = null;
+      this.view = null;
       this.lobbyUI.show();
       this.gameScreen.classList.add('hidden');
       this.lobbyUI.showGuestInvite(roomId, true);
     }
 
-    this._connectRtc();
+    this._connectRoom(false);
   }
 
   _resumeSavedMatch() {
     const saved = this._loadSavedMatch();
     if (!saved) return;
-    if (saved.role === 'host' && saved.hostState) {
+    if (saved.role === 'host') {
       this._startAsHost({
         name: saved.name,
-        mode: saved.hostState.mode,
+        mode: saved.state?.mode || 'auto',
         resumeRoomId: saved.roomId,
-        resumeHostState: saved.hostState,
+        resumeState: saved.state || null,
       });
-    } else if (saved.role === 'guest') {
+    } else {
       this._startAsGuest({
         roomId: saved.roomId,
         name: saved.name,
-        resumeGuestView: saved.guestView || null,
+        resumeState: saved.state || null,
       });
     }
   }
 
   _leaveRoom(clearSaved) {
     this.call?.endCall(true);
-    this._destroyRtc();
+    this._destroyRoom();
     if (clearSaved) this._clearSavedMatch();
     this.role = null;
     this.roomId = null;
-    this.hostState = null;
+    this.canonicalState = null;
     this.view = null;
     this.opponentPresence = 'offline';
+    this.pushEnabled = false;
     this.rematchRequested = false;
-    document.title = 'Scrabble';
     this._setUrlRoom(null);
     this.gameScreen.classList.add('hidden');
     this.lobbyUI.show();
@@ -702,179 +746,164 @@ class ScrabbleApp {
     this.lobbyUI.showHome();
   }
 
-  _destroyRtc() {
-    if (this.rtc) {
-      this.rtc.destroy();
-      this.rtc = null;
+  _destroyRoom() {
+    if (this.room) {
+      this.room.destroy();
+      this.room = null;
     }
   }
 
-  _connectRtc() {
-    this._updateConnIndicator('reconnecting');
-    this.rtc = new ScrabbleRtcSession({
+  _isPresent() {
+    return document.visibilityState === 'visible' && document.hasFocus();
+  }
+
+  _connectRoom(pushInitialHostState) {
+    this.room = new CloudRoomSession({
       roomId: this.roomId,
-      role: this.role,
-      onRelayStatus: (status) => this.lobbyUI.setRelayStatus(status),
-      onStateChange: (rtcState) => this._handleRtcState(rtcState),
-      onMessage: (msg) => this._handlePeerMessage(msg),
-    });
-    this.rtc.start();
-  }
-
-  _handleRtcState(rtcState) {
-    if (rtcState === 'connected') {
-      this._updateConnIndicator('connected');
-      this.rtc.send('PRESENCE', { status: this._isPresent() ? 'present' : 'away' });
-      if (this.role === 'guest') {
-        this.rtc.send('PLAYER_HELLO', { name: this.myName });
-      } else if (this.role === 'host' && this.hostState) {
-        this._syncStateToGuest();
-      }
-    } else if (rtcState === 'reconnecting') {
-      this.opponentPresence = 'offline';
-      this._renderOpponentPresence();
-      this._updateConnIndicator('reconnecting');
-    } else if (rtcState === 'closed') {
-      this.opponentPresence = 'offline';
-      this._renderOpponentPresence();
-      this._updateConnIndicator('disconnected');
-    }
-  }
-
-  _updateConnIndicator() {
-    // Top bar intentionally kept minimal (names, scores, active turn only)
-  }
-
-  // ==================== PEER PROTOCOL ====================
-
-  _handlePeerMessage(msg) {
-    const { type, payload } = msg;
-
-    if (type === 'PRESENCE') {
-      this.opponentPresence = payload?.status === 'present' ? 'present' : 'away';
-      this._renderOpponentPresence();
-      return;
-    }
-
-    if (type && type.startsWith('CALL_')) {
-      this.call?.handleSignal(type, payload);
-      return;
-    }
-
-    if (this.role === 'host') {
-      if (type === 'PLAYER_HELLO') {
-        const guestName = (payload?.name || 'P2').trim() || 'P2';
-        if (!this.hostState) {
-          this.hostState = createGame({
-            roomId: this.roomId,
-            hostName: this.myName,
-            guestName,
-            mode: this.mode,
-          });
-        } else {
-          this.hostState.players[1].name = guestName;
+      playerIndex: this.myIndex,
+      isPresent: () => this._isPresent(),
+      onConnectionChange: (st) => {
+        this.lobbyUI.setRelayStatus({ connectedBrokers: st === 'connected' ? 1 : 0, totalBrokers: 1 });
+      },
+      onPresence: (presence) => {
+        this.opponentPresence = presence?.[1 - this.myIndex] || 'offline';
+      },
+      onInit: (serverState) => this._handleRoomInit(serverState, pushInitialHostState),
+      onStateSync: (serverState) => this._handleIncomingState(serverState),
+      onRelay: (msg) => {
+        if (msg?.type && msg.type.startsWith('CALL_')) {
+          this.call?.handleSignal(msg.type, msg.payload);
         }
-        this._commitHostState(this.hostState);
+      },
+    });
+    this.room.start();
+    this._syncExistingPushSubscription();
+  }
+
+  async _handleRoomInit(serverState, pushInitialHostState) {
+    // 1. Server already has a newer (or existing) durable game state
+    if (serverState && (!this.canonicalState || serverState.seq >= this.canonicalState.seq || serverState.gameId !== this.canonicalState.gameId)) {
+      this.canonicalState = serverState;
+
+      // Guest joining a newly created room (works even while Host is offline!)
+      if (this.role === 'guest' && !serverState.guestJoined) {
+        const next = structuredClone(serverState);
+        next.players[1].name = this.myName || 'P2';
+        next.guestJoined = true;
+        next.seq += 1;
+        this._commitCanonicalState(next, {
+          title: `${next.players[1].name} joined Scrabble`,
+          body: next.turn === 0 ? 'Your turn to open' : `Waiting for ${next.players[1].name}`,
+          url: buildRoomUrl(this.roomId),
+        });
         return;
       }
 
-      if (type === 'ACTION_PLAY') {
-        const res = applyPlay(this.hostState, 1, payload.placements || [], defaultDictionary);
-        if (!res.ok) this.rtc?.send('ACTION_ERROR', { error: res.error });
-        else this._commitHostState(res.state);
-        return;
+      if (serverState.guestJoined || this.role === 'guest') {
+        this._applySyncedState(serverState);
       }
-
-      if (type === 'ACTION_SWAP') {
-        const res = applySwap(this.hostState, 1, payload.tileIds || []);
-        if (!res.ok) this.rtc?.send('ACTION_ERROR', { error: res.error });
-        else this._commitHostState(res.state);
-        return;
-      }
-
-      if (type === 'ACTION_PASS') {
-        const res = applyPass(this.hostState, 1);
-        if (!res.ok) this.rtc?.send('ACTION_ERROR', { error: res.error });
-        else this._commitHostState(res.state);
-        return;
-      }
-
-      if (type === 'ACTION_CHALLENGE') {
-        const res = applyChallenge(this.hostState, 1, defaultDictionary);
-        if (!res.ok) this.rtc?.send('ACTION_ERROR', { error: res.error });
-        else this._commitHostState(res.state);
-        return;
-      }
-
-      if (type === 'ACTION_ACCEPT_END') {
-        const res = acceptPendingEndGame(this.hostState, 1);
-        if (!res.ok) this.rtc?.send('ACTION_ERROR', { error: res.error });
-        else this._commitHostState(res.state);
-        return;
-      }
-
-      if (type === 'REMATCH_REQ') {
-        this._startRematchAsHost();
-        return;
-      }
+      return;
     }
 
-    if (this.role === 'guest') {
-      if (type === 'STATE_SYNC') {
-        this.rematchRequested = false;
-        this.view = payload;
-        this._saveMatch();
-        this._showGameScreen();
-        this._renderView(this.view);
-        return;
-      }
+    // 2. Host created a brand-new room -> persist initial state in Durable Object immediately
+    if (this.role === 'host' && this.canonicalState && pushInitialHostState) {
+      await this.room.syncState(this.canonicalState, null);
+      return;
+    }
 
-      if (type === 'ACTION_ERROR') {
-        this.showToast(payload?.error || 'Invalid');
-      }
+    // 3. Guest opened a room code before Host created it -> wait briefly or keep waiting
+    if (this.role === 'guest' && !serverState) {
+      this.lobbyUI.showGuestInvite(this.roomId, true);
     }
   }
 
-  _commitHostState(nextState) {
-    this.hostState = nextState;
-    this.view = serializeForPlayer(nextState, 0);
+  _handleIncomingState(serverState) {
+    if (!serverState) return;
+    if (
+      this.canonicalState &&
+      serverState.gameId === this.canonicalState.gameId &&
+      serverState.seq <= this.canonicalState.seq
+    ) {
+      return;
+    }
+    this._applySyncedState(serverState);
+  }
+
+  _applySyncedState(state) {
+    this.canonicalState = state;
+    this.view = serializeForPlayer(state, this.myIndex);
+    this.rematchRequested = false;
+    this._saveMatch();
+    if (state.guestJoined || this.role === 'guest') {
+      this._showGameScreen();
+      this._renderView(this.view);
+    }
+  }
+
+  async _commitCanonicalState(nextState, notifyInfo) {
+    this.canonicalState = nextState;
+    this.view = serializeForPlayer(nextState, this.myIndex);
     this.rematchRequested = false;
     this._saveMatch();
     this._showGameScreen();
     this._renderView(this.view);
-    this._syncStateToGuest();
-  }
 
-  _syncStateToGuest() {
-    if (!this.hostState || !this.rtc) return;
-    this.rtc.send('STATE_SYNC', serializeForPlayer(this.hostState, 1));
-  }
-
-  _startRematchAsHost() {
-    const prevFirst = this.hostState?.history?.[0]?.playerIndex ?? 0;
-    const nextState = createGame({
-      roomId: this.roomId,
-      hostName: this.hostState?.players[0]?.name || this.myName,
-      guestName: this.hostState?.players[1]?.name || 'P2',
-      mode: this.hostState?.mode || this.mode,
-      startingPlayer: 1 - prevFirst,
-    });
-    this.gameoverModal.classList.add('hidden');
-    this.boardUI.clearPending();
-    this._commitHostState(nextState);
-  }
-
-  _requestRematch() {
-    if (this.role === 'host') {
-      this._startRematchAsHost();
-    } else {
-      this.rematchRequested = true;
-      this.rematchBtn.disabled = true;
-      this.rtc?.send('REMATCH_REQ', {});
+    try {
+      await this.room?.syncState(nextState, notifyInfo);
+    } catch {
+      this.showToast('Sync failed — retrying');
     }
   }
 
-  // ==================== PLAYER ACTIONS ====================
+  _buildNotifyPayload(state) {
+    const m = state.lastMove;
+    const p0 = state.players[0];
+    const p1 = state.players[1];
+    const scoreLine = `${p0.name} ${p0.score} – ${p1.score} ${p1.name}`;
+    let title = 'Your turn in Scrabble';
+    if (m?.type === 'play') {
+      title = `${m.playerName} played ${m.words.join(', ')} (+${m.score})`;
+    } else if (m?.type === 'swap') {
+      title = `${m.playerName} swapped tiles`;
+    } else if (m?.type === 'pass') {
+      title = `${m.playerName} passed`;
+    } else if (m?.type === 'challenge_success') {
+      title = `${m.playerName} won challenge`;
+    } else if (m?.type === 'challenge_fail') {
+      title = `${m.playerName} failed challenge`;
+    }
+    if (state.status === 'finished') {
+      title = `Game over · ${scoreLine}`;
+    }
+    return {
+      title,
+      body: scoreLine,
+      url: buildRoomUrl(this.roomId),
+    };
+  }
+
+  _startRematch() {
+    if (!this.canonicalState) return;
+    const prevFirst = this.canonicalState.history?.[0]?.playerIndex ?? 0;
+    const next = createGame({
+      roomId: this.roomId,
+      hostName: this.canonicalState.players[0].name,
+      guestName: this.canonicalState.players[1].name,
+      mode: this.canonicalState.mode,
+      startingPlayer: 1 - prevFirst,
+    });
+    next.guestJoined = true;
+    this.gameoverModal.classList.add('hidden');
+    this.boardUI.clearPending();
+    this.lastRenderedSeq = 0;
+    this._commitCanonicalState(next, {
+      title: `${this.myName} started a rematch`,
+      body: next.turn === 1 - this.myIndex ? 'Your turn to open' : 'New game started',
+      url: buildRoomUrl(this.roomId),
+    });
+  }
+
+  // ==================== PLAYER ACTIONS (WORKS ONLINE OR OFFLINE ASYNC) ====================
 
   _isMyTurn() {
     return (
@@ -885,33 +914,35 @@ class ScrabbleApp {
     );
   }
 
-  _dispatchAction(type, payload) {
-    if (this.role === 'host') {
-      let res;
-      if (type === 'ACTION_PLAY') res = applyPlay(this.hostState, 0, payload.placements, defaultDictionary);
-      else if (type === 'ACTION_SWAP') res = applySwap(this.hostState, 0, payload.tileIds);
-      else if (type === 'ACTION_PASS') res = applyPass(this.hostState, 0);
-      else if (type === 'ACTION_CHALLENGE') res = applyChallenge(this.hostState, 0, defaultDictionary);
-      else if (type === 'ACTION_ACCEPT_END') res = acceptPendingEndGame(this.hostState, 0);
+  _applyLocalAction(type, payload) {
+    if (!this.canonicalState) return;
 
-      if (!res) return;
-      if (!res.ok) {
-        this.showToast(res.error);
-      } else {
-        if (type === 'ACTION_PLAY') {
-          this.boardUI.clearPending();
-          this.sound.play('submit');
-        }
-        this._commitHostState(res.state);
-      }
-    } else {
-      if (this.rtc?.state !== 'connected') {
-        this.showToast('Reconnecting…');
-        return;
-      }
-      if (type === 'ACTION_PLAY') this.sound.play('submit');
-      this.rtc.send(type, payload);
+    let res;
+    if (type === 'ACTION_PLAY') {
+      res = applyPlay(this.canonicalState, this.myIndex, payload.placements, defaultDictionary);
+    } else if (type === 'ACTION_SWAP') {
+      res = applySwap(this.canonicalState, this.myIndex, payload.tileIds);
+    } else if (type === 'ACTION_PASS') {
+      res = applyPass(this.canonicalState, this.myIndex);
+    } else if (type === 'ACTION_CHALLENGE') {
+      res = applyChallenge(this.canonicalState, this.myIndex, defaultDictionary);
+    } else if (type === 'ACTION_ACCEPT_END') {
+      res = acceptPendingEndGame(this.canonicalState, this.myIndex);
     }
+
+    if (!res) return;
+    if (!res.ok) {
+      this.showToast(res.error);
+      return;
+    }
+
+    if (type === 'ACTION_PLAY') {
+      this.boardUI.clearPending();
+      this.sound.play('submit');
+    }
+
+    const notify = this._buildNotifyPayload(res.state);
+    this._commitCanonicalState(res.state, notify);
   }
 
   _submitPlay() {
@@ -943,7 +974,7 @@ class ScrabbleApp {
       tileId: p.tile.id,
       assignedLetter: p.tile.isBlank ? p.tile.assignedLetter : undefined,
     }));
-    this._dispatchAction('ACTION_PLAY', { placements });
+    this._applyLocalAction('ACTION_PLAY', { placements });
   }
 
   // ==================== RENDERING ====================
@@ -1049,7 +1080,6 @@ class ScrabbleApp {
     this.challengePill.classList.remove('hidden');
   }
 
-  // No instant score or word validity feedback: player relies on their own knowledge until submit
   _updateMovePill(pending) {
     if (!this.view || pending.length === 0) {
       this.movePill.classList.add('hidden');
@@ -1111,7 +1141,7 @@ class ScrabbleApp {
     const ids = [...this.swapPickedIds];
     if (ids.length === 0) return;
     this.swapModal.classList.add('hidden');
-    this._dispatchAction('ACTION_SWAP', { tileIds: ids });
+    this._applyLocalAction('ACTION_SWAP', { tileIds: ids });
   }
 
   _openMenuModal() {
@@ -1119,6 +1149,7 @@ class ScrabbleApp {
     this.infoRoomCode.textContent = this.roomId || '----';
     this.infoBagCount.textContent = `${this.view.bagCount} left`;
     this._renderSoundIcon();
+    this._renderNotifyButton();
 
     const myTurn = this._isMyTurn();
     this.menuSwapBtn.disabled = !myTurn || this.view.bagCount < MIN_BAG_FOR_SWAP;
@@ -1179,8 +1210,7 @@ class ScrabbleApp {
           name: this.myName,
           summary,
           savedAt: Date.now(),
-          hostState: this.role === 'host' ? this.hostState : null,
-          guestView: this.role === 'guest' ? this.view : null,
+          state: this.canonicalState,
         })
       );
     } catch { /* ignore */ }
