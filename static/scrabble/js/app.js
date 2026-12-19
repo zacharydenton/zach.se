@@ -1,8 +1,8 @@
 // Main Application Controller for Mobile-First Async + Real-Time Scrabble
 // Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
-import { MIN_BAG_FOR_SWAP } from './constants.js';
-import { defaultDictionary } from './dictionary.js';
+import { MIN_BAG_FOR_SWAP } from './constants.js?v=18';
+import { defaultDictionary } from './dictionary.js?v=18';
 import {
   createGame,
   applyPlay,
@@ -11,19 +11,19 @@ import {
   applyChallenge,
   acceptPendingEndGame,
   serializeForPlayer,
-} from './game.js';
-import { extractWordsAtCell, fetchDefinition } from './definitions.js';
-import { generateRoomCode, getRoomFromLocation } from './room-code.js';
-import { BoardUI } from './board-ui.js';
-import { LobbyUI } from './lobby-ui.js';
-import { MediaCallManager } from './call.js';
+} from './game.js?v=18';
+import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=18';
+import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=18';
+import { BoardUI } from './board-ui.js?v=18';
+import { LobbyUI } from './lobby-ui.js?v=18';
+import { MediaCallManager } from './call.js?v=18';
 import {
   CloudRoomSession,
   enableRoomWebPush,
   disableRoomWebPush,
   isPushSupported,
   isIosNonStandalone,
-} from './cloud-room.js';
+} from './cloud-room.js?v=18';
 
 const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 const MUTE_KEY = 'zach_scrabble_muted';
