@@ -3,7 +3,6 @@
 
 import { MIN_BAG_FOR_SWAP } from './constants.js';
 import { defaultDictionary } from './dictionary.js';
-import { validateAndScoreMove, findInvalidWords } from './rules.js';
 import {
   createGame,
   applyPlay,
@@ -13,18 +12,18 @@ import {
   acceptPendingEndGame,
   serializeForPlayer,
 } from './game.js';
-import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=17';
-import { generateRoomCode, getRoomFromLocation, buildRoomUrl } from './signaling.js?v=17';
-import { BoardUI } from './board-ui.js?v=17';
-import { LobbyUI } from './lobby-ui.js?v=17';
-import { MediaCallManager } from './call.js?v=17';
+import { extractWordsAtCell, fetchDefinition } from './definitions.js';
+import { generateRoomCode, getRoomFromLocation } from './room-code.js';
+import { BoardUI } from './board-ui.js';
+import { LobbyUI } from './lobby-ui.js';
+import { MediaCallManager } from './call.js';
 import {
   CloudRoomSession,
   enableRoomWebPush,
   disableRoomWebPush,
   isPushSupported,
   isIosNonStandalone,
-} from './cloud-room.js?v=17';
+} from './cloud-room.js';
 
 const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 const MUTE_KEY = 'zach_scrabble_muted';
@@ -64,25 +63,28 @@ class SoundFX {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
     if (kind === 'place' || kind === 'select') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(kind === 'place' ? 420 : 540, now);
       osc.frequency.exponentialRampToValueAtTime(180, now + 0.045);
       gain.gain.setValueAtTime(0.08, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 0.05);
     } else if (kind === 'remove') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(300, now);
       osc.frequency.exponentialRampToValueAtTime(200, now + 0.04);
       gain.gain.setValueAtTime(0.05, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 0.05);
     } else if (kind === 'submit' || kind === 'turn') {
@@ -124,6 +126,16 @@ class ScrabbleApp {
     this.opponentPresence = 'offline';
     this.pushEnabled = false;
     this.defRequestId = 0;
+
+    // Offline / transient sync retry queue
+    this.pendingSync = null; // { state, notify, prevGameId }
+    this.syncRetryTimer = null;
+    this.syncRetryDelay = 1500;
+    this.syncInFlight = false;
+
+    window.addEventListener('online', () => {
+      if (this.pendingSync) this._flushPendingSync();
+    });
 
     this._bindDom();
     this._initComponents();
@@ -293,6 +305,10 @@ class ScrabbleApp {
       if (this.call.state === 'idle') {
         if (this.room?.state !== 'connected') {
           this.showToast('Connecting…');
+          return;
+        }
+        if (this.opponentPresence === 'offline') {
+          this.showToast('Opponent offline');
           return;
         }
         this.call.startCall({ video: true });
@@ -642,6 +658,7 @@ class ScrabbleApp {
     this._destroyRoom();
     this.role = 'host';
     this.myIndex = 0;
+    if (this.call) this.call.isPolite = false;
     this.myName = name || 'P1';
     this.mode = mode || 'auto';
     this.roomId = resumeRoomId || generateRoomCode();
@@ -686,6 +703,7 @@ class ScrabbleApp {
     this._destroyRoom();
     this.role = 'guest';
     this.myIndex = 1;
+    if (this.call) this.call.isPolite = true;
     this.myName = name || 'P2';
     this.roomId = roomId;
     this.lastRenderedSeq = 0;
@@ -746,7 +764,17 @@ class ScrabbleApp {
     this.lobbyUI.showHome();
   }
 
+  _clearPendingSync() {
+    this.pendingSync = null;
+    this.syncRetryDelay = 1500;
+    if (this.syncRetryTimer) {
+      clearTimeout(this.syncRetryTimer);
+      this.syncRetryTimer = null;
+    }
+  }
+
   _destroyRoom() {
+    this._clearPendingSync();
     if (this.room) {
       this.room.destroy();
       this.room = null;
@@ -769,7 +797,7 @@ class ScrabbleApp {
         this.opponentPresence = presence?.[1 - this.myIndex] || 'offline';
       },
       onInit: (serverState) => this._handleRoomInit(serverState, pushInitialHostState),
-      onStateSync: (serverState) => this._handleIncomingState(serverState),
+      onStateSync: (serverState, opts) => this._handleIncomingState(serverState, opts),
       onRelay: (msg) => {
         if (msg?.type && msg.type.startsWith('CALL_')) {
           this.call?.handleSignal(msg.type, msg.payload);
@@ -781,8 +809,27 @@ class ScrabbleApp {
   }
 
   async _handleRoomInit(serverState, pushInitialHostState) {
-    // 1. Server already has a newer (or existing) durable game state
+    // 1. Local unsynced offline move is strictly ahead of server for the same match -> flush it
+    if (
+      serverState &&
+      this.canonicalState &&
+      serverState.gameId === this.canonicalState.gameId &&
+      this.canonicalState.seq > serverState.seq
+    ) {
+      if (!this.pendingSync) {
+        this.pendingSync = {
+          state: this.canonicalState,
+          notify: this._buildNotifyPayload(this.canonicalState),
+          prevGameId: null,
+        };
+      }
+      this._flushPendingSync();
+      return;
+    }
+
+    // 2. Server already has an existing, newer, or different match state
     if (serverState && (!this.canonicalState || serverState.seq >= this.canonicalState.seq || serverState.gameId !== this.canonicalState.gameId)) {
+      this._clearPendingSync();
       this.canonicalState = serverState;
 
       // Guest joining a newly created room (works even while Host is offline!)
@@ -794,7 +841,6 @@ class ScrabbleApp {
         this._commitCanonicalState(next, {
           title: `${next.players[1].name} joined Scrabble`,
           body: next.turn === 0 ? 'Your turn to open' : `Waiting for ${next.players[1].name}`,
-          url: buildRoomUrl(this.roomId),
         });
         return;
       }
@@ -805,28 +851,34 @@ class ScrabbleApp {
       return;
     }
 
-    // 2. Host created a brand-new room -> persist initial state in Durable Object immediately
-    if (this.role === 'host' && this.canonicalState && pushInitialHostState) {
-      await this.room.syncState(this.canonicalState, null);
+    // 3. Brand-new room (or host reconnecting before initial state reached DO) -> persist state
+    if (this.role === 'host' && this.canonicalState && (pushInitialHostState || !serverState)) {
+      this.pendingSync = { state: this.canonicalState, notify: null, prevGameId: null };
+      this._flushPendingSync();
       return;
     }
 
-    // 3. Guest opened a room code before Host created it -> wait briefly or keep waiting
+    // 4. Guest opened a room code before Host created it -> keep waiting
     if (this.role === 'guest' && !serverState) {
       this.lobbyUI.showGuestInvite(this.roomId, true);
     }
   }
 
-  _handleIncomingState(serverState) {
+  _handleIncomingState(serverState, { force = false } = {}) {
     if (!serverState) return;
     if (
+      !force &&
       this.canonicalState &&
       serverState.gameId === this.canonicalState.gameId &&
       serverState.seq <= this.canonicalState.seq
     ) {
       return;
     }
+    this._clearPendingSync();
     this._applySyncedState(serverState);
+    if (force) {
+      this.showToast('Synced latest move');
+    }
   }
 
   _applySyncedState(state) {
@@ -840,18 +892,52 @@ class ScrabbleApp {
     }
   }
 
-  async _commitCanonicalState(nextState, notifyInfo) {
+  async _commitCanonicalState(nextState, notifyInfo, prevGameId = null) {
     this.canonicalState = nextState;
     this.view = serializeForPlayer(nextState, this.myIndex);
-    this.rematchRequested = false;
     this._saveMatch();
     this._showGameScreen();
     this._renderView(this.view);
 
+    this.pendingSync = { state: nextState, notify: notifyInfo, prevGameId };
+    this.syncRetryDelay = 1500;
+    await this._flushPendingSync(true);
+  }
+
+  async _flushPendingSync(showToastOnFail = false) {
+    if (!this.pendingSync || !this.room || this.syncInFlight) return;
+    if (this.syncRetryTimer) {
+      clearTimeout(this.syncRetryTimer);
+      this.syncRetryTimer = null;
+    }
+
+    const job = this.pendingSync;
+    this.syncInFlight = true;
     try {
-      await this.room?.syncState(nextState, notifyInfo);
+      const res = await this.room.syncState(job.state, job.notify, job.prevGameId);
+      if (this.pendingSync === job) {
+        this._clearPendingSync();
+      }
+      if (res?.ok) {
+        this.rematchRequested = false;
+      }
     } catch {
-      this.showToast('Sync failed — retrying');
+      if (showToastOnFail) {
+        this.showToast('Offline — will sync when connected');
+      }
+      if (this.pendingSync === job && this.room) {
+        const delay = this.syncRetryDelay;
+        this.syncRetryDelay = Math.min(15000, Math.round(this.syncRetryDelay * 1.8));
+        this.syncRetryTimer = setTimeout(() => {
+          this.syncRetryTimer = null;
+          this._flushPendingSync(false);
+        }, delay);
+      }
+    } finally {
+      this.syncInFlight = false;
+      if (this.pendingSync && this.pendingSync !== job && !this.syncRetryTimer) {
+        this._flushPendingSync(false);
+      }
     }
   }
 
@@ -878,12 +964,15 @@ class ScrabbleApp {
     return {
       title,
       body: scoreLine,
-      url: buildRoomUrl(this.roomId),
     };
   }
 
   _startRematch() {
-    if (!this.canonicalState) return;
+    if (!this.canonicalState || this.rematchRequested) return;
+    this.rematchRequested = true;
+    this.rematchBtn.disabled = true;
+
+    const prevGameId = this.canonicalState.gameId;
     const prevFirst = this.canonicalState.history?.[0]?.playerIndex ?? 0;
     const next = createGame({
       roomId: this.roomId,
@@ -896,11 +985,14 @@ class ScrabbleApp {
     this.gameoverModal.classList.add('hidden');
     this.boardUI.clearPending();
     this.lastRenderedSeq = 0;
-    this._commitCanonicalState(next, {
-      title: `${this.myName} started a rematch`,
-      body: next.turn === 1 - this.myIndex ? 'Your turn to open' : 'New game started',
-      url: buildRoomUrl(this.roomId),
-    });
+    this._commitCanonicalState(
+      next,
+      {
+        title: `${this.myName} started a rematch`,
+        body: next.turn === 1 - this.myIndex ? 'Your turn to open' : 'New game started',
+      },
+      prevGameId
+    );
   }
 
   // ==================== PLAYER ACTIONS (WORKS ONLINE OR OFFLINE ASYNC) ====================
@@ -949,24 +1041,6 @@ class ScrabbleApp {
     if (!this._isMyTurn()) return;
     const pending = this.boardUI.getPendingPlacements();
     if (pending.length === 0) return;
-
-    const evalRes = validateAndScoreMove(this.view.board, pending);
-    if (!evalRes.valid) {
-      this.showToast(evalRes.error);
-      return;
-    }
-
-    if (this.view.mode === 'auto') {
-      if (!defaultDictionary.isLoaded()) {
-        this.showToast('Loading dictionary…');
-        return;
-      }
-      const invalid = findInvalidWords(evalRes.words, defaultDictionary);
-      if (invalid.length > 0) {
-        this.showToast(`Not in dictionary: ${invalid.join(', ')}`);
-        return;
-      }
-    }
 
     const placements = pending.map((p) => ({
       row: p.row,

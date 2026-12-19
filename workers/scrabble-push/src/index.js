@@ -1,24 +1,23 @@
 // Cloudflare Worker + SQLite Durable Object for zach.se/scrabble
 // Provides:
-// - Live Phoenix.Presence-style room WebSocket presence
+// - Live Phoenix.Presence-style room WebSocket presence (with hibernatable PING auto-response)
 // - Durable async game state sync (play turns days apart while opponent is offline)
 // - WebRTC call signaling relay (CALL_*)
 // - Native RFC 8291/8292 Web Push notifications when opponent is absent/offline
 
 import { DurableObject } from 'cloudflare:workers';
-import { sendWebPush } from './webpush.js';
+import { sendWebPush, isValidPushSubscription } from './webpush.js';
+import {
+  corsHeaders,
+  isValidGameState,
+  evaluateSyncConflict,
+  buildNotificationPayload,
+} from './room-logic.js';
 
-function corsHeaders(request, env) {
-  const origin = request.headers.get('Origin') || '';
-  const allowed = (env.ALLOWED_ORIGINS || 'https://zach.se').split(',').map((s) => s.trim());
-  const allowOrigin = allowed.includes(origin) ? origin : allowed[0];
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    Vary: 'Origin',
-  };
-}
+const MAX_SYNC_BODY_BYTES = 64 * 1024;
+const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
+const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const textEncoder = new TextEncoder();
 
 function jsonResponse(data, status, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -27,9 +26,30 @@ function jsonResponse(data, status, headers = {}) {
   });
 }
 
+async function readJsonBounded(request, maxBytes) {
+  const contentLength = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return { ok: false, status: 413, error: 'Payload too large' };
+  }
+  let text;
+  try {
+    text = await request.text();
+  } catch {
+    return { ok: false, status: 400, error: 'Invalid body' };
+  }
+  if (textEncoder.encode(text).byteLength > maxBytes) {
+    return { ok: false, status: 413, error: 'Payload too large' };
+  }
+  try {
+    return { ok: true, data: JSON.parse(text) };
+  } catch {
+    return { ok: false, status: 400, error: 'Invalid JSON' };
+  }
+}
+
 export default {
   async fetch(request, env) {
-    const cors = corsHeaders(request, env);
+    const cors = corsHeaders(request.headers.get('Origin') || '', env.ALLOWED_ORIGINS);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
     }
@@ -65,6 +85,26 @@ export class ScrabbleRoom extends DurableObject {
     super(ctx, env);
     this.ctx = ctx;
     this.env = env;
+
+    // Reply to client keepalive pings at the edge without waking this hibernated Durable Object
+    if (typeof WebSocketRequestResponsePair !== 'undefined') {
+      this.ctx.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair('{"type":"PING"}', '{"type":"PONG"}')
+      );
+    }
+  }
+
+  async _touchTtl() {
+    await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+  }
+
+  async alarm() {
+    // Only evict abandoned rooms with no active sockets
+    if (this.ctx.getWebSockets().length > 0) {
+      await this._touchTtl();
+      return;
+    }
+    await this.ctx.storage.deleteAll();
   }
 
   _getPresenceMap() {
@@ -112,16 +152,15 @@ export class ScrabbleRoom extends DurableObject {
     if (!sub) {
       return { pushed: false, reason: 'no_subscription' };
     }
+    if (!isValidPushSubscription(sub)) {
+      await this.ctx.storage.delete(`sub:${opponentIndex}`);
+      return { pushed: false, reason: 'invalid_subscription' };
+    }
     if (!this.env.VAPID_PRIVATE_JWK || !this.env.VAPID_PUBLIC_KEY) {
       return { pushed: false, reason: 'vapid_unconfigured' };
     }
 
-    const payload = {
-      title: notifyInfo?.title || 'Your turn in Scrabble',
-      body: notifyInfo?.body || 'Open to play your move',
-      url: notifyInfo?.url || `https://zach.se/scrabble/#room=${encodeURIComponent(roomId)}`,
-      roomId,
-    };
+    const payload = buildNotificationPayload(roomId, notifyInfo);
 
     try {
       const result = await sendWebPush({
@@ -183,52 +222,60 @@ export class ScrabbleRoom extends DurableObject {
       }, 200);
     }
 
-    // 3. POST PushSubscription for a player
+    // 3. POST PushSubscription for a player (with strict SSRF & key validation)
     if (action === 'push-sub' && request.method === 'POST') {
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return jsonResponse({ error: 'Invalid JSON' }, 400);
-      }
+      const parsed = await readJsonBounded(request, MAX_PUSH_SUB_BODY_BYTES);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+
+      const body = parsed.data;
       const playerIndex = body?.playerIndex === 1 ? 1 : 0;
       if (body?.subscription === null) {
         await this.ctx.storage.delete(`sub:${playerIndex}`);
         return jsonResponse({ ok: true, subscribed: false }, 200);
       }
-      if (!body?.subscription?.endpoint || !body?.subscription?.keys?.p256dh || !body?.subscription?.keys?.auth) {
-        return jsonResponse({ error: 'Invalid PushSubscription' }, 400);
+      if (!isValidPushSubscription(body?.subscription)) {
+        return jsonResponse({ error: 'Invalid or disallowed PushSubscription' }, 400);
       }
-      await this.ctx.storage.put(`sub:${playerIndex}`, body.subscription);
+      const cleanSub = {
+        endpoint: body.subscription.endpoint,
+        keys: {
+          p256dh: body.subscription.keys.p256dh,
+          auth: body.subscription.keys.auth,
+        },
+      };
+      await this.ctx.storage.put(`sub:${playerIndex}`, cleanSub);
+      await this._touchTtl();
       return jsonResponse({ ok: true, subscribed: true }, 200);
     }
 
     // 4. POST durable game state sync (from either player in async mode) + conditional Web Push
     if (action === 'sync' && request.method === 'POST') {
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return jsonResponse({ error: 'Invalid JSON' }, 400);
-      }
+      const parsed = await readJsonBounded(request, MAX_SYNC_BODY_BYTES);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+
+      const body = parsed.data;
       const nextState = body?.gameState;
       const byPlayer = body?.byPlayer === 1 ? 1 : 0;
-      if (!nextState || typeof nextState.seq !== 'number') {
+      const prevGameId = typeof body?.prevGameId === 'string' ? body.prevGameId : null;
+
+      if (!isValidGameState(nextState)) {
         return jsonResponse({ error: 'Invalid gameState' }, 400);
       }
 
       const current = await this.ctx.storage.get('gameState');
-      const isNewMatch = current && nextState.gameId && current.gameId !== nextState.gameId;
-      if (current && !isNewMatch && nextState.seq < current.seq) {
+      const check = evaluateSyncConflict(current, nextState, prevGameId);
+      if (check.conflict) {
         return jsonResponse({
           ok: false,
           stale: true,
+          reason: check.reason,
           gameState: current,
           presence: this._getPresenceMap(),
         }, 409);
       }
 
       await this.ctx.storage.put('gameState', nextState);
+      await this._touchTtl();
       this._broadcast({ type: 'STATE_SYNC', gameState: nextState }, null, 1 - byPlayer);
 
       let pushResult = { pushed: false, reason: 'no_notify' };
@@ -263,15 +310,17 @@ export class ScrabbleRoom extends DurableObject {
     }
 
     if (msg.type === 'PRESENCE') {
+      const nextPresent = Boolean(msg.present);
+      if (att.present === nextPresent) return;
       ws.serializeAttachment({
         playerIndex: att.playerIndex,
-        present: Boolean(msg.present),
+        present: nextPresent,
       });
       this._broadcastPresence();
       return;
     }
 
-    // Relay peer messages (PLAYER_HELLO, CALL_*, REMATCH_REQ, etc.) directly to the other player
+    // Relay peer messages (CALL_*, etc.) directly to the other player
     if (msg.type === 'RELAY') {
       this._broadcast(
         { type: 'RELAY', from: att.playerIndex, data: msg.data },

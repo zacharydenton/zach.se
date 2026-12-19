@@ -1,10 +1,9 @@
-// World-class mobile Scrabble Board & Rack UI
+// Mobile-first Scrabble Board & Rack UI
 // Features:
-// - Always-available animated 1x <-> 2x smart zoom toggle + pinch-zoom + momentum pan
-// - Pointer-captured GPU-composited tile dragging (translate3d) with smooth thumb-lift offset,
-//   subtle velocity tilt, live snapped cell preview, edge auto-pan while zoomed,
-//   real-time rack reordering, and smooth spring fly-back on cancel
-// - Tap-to-place + directional cursor typing (→ / ↓)
+// - Animated 1x <-> 2x smart zoom toggle + pinch-zoom + momentum pan
+// - Pointer-captured 1:1 GPU-composited tile dragging (translate3d) with live snapped cell preview,
+//   edge auto-pan while zoomed, real-time rack reordering, and smooth fly-back on cancel
+// - Tap-to-place + directional cursor typing (→ / ↓) + tap-for-definition inspection
 
 import { BOARD_SIZE, CENTER, PREMIUM, getPremium } from './constants.js';
 
@@ -418,15 +417,25 @@ export class BoardUI {
           cell.appendChild(tileEl);
         }
 
+        const renderKey = `${tile.id}:${displayLetter}:${ptsText}`;
+        const keepCommitAnim =
+          tileEl.dataset.renderKey === renderKey &&
+          tileEl.classList.contains('just-committed');
+
         tileEl.className =
           'board-tile' +
           (tile.isBlank ? ' is-blank' : '') +
           (isPending ? ' is-pending' : '') +
           (isLastMove ? ' is-last-move' : '') +
           (isInspected ? ' is-inspected' : '') +
-          (isDraggingSrc ? ' dragging-source' : '');
-        tileEl.dataset.tileId = tile.id;
-        tileEl.innerHTML = `${displayLetter}${ptsText ? `<span class="tile-pts">${ptsText}</span>` : ''}`;
+          (isDraggingSrc ? ' dragging-source' : '') +
+          (keepCommitAnim ? ' just-committed' : '');
+
+        if (tileEl.dataset.renderKey !== renderKey) {
+          tileEl.dataset.renderKey = renderKey;
+          tileEl.dataset.tileId = tile.id;
+          tileEl.innerHTML = `${displayLetter}${ptsText ? `<span class="tile-pts">${ptsText}</span>` : ''}`;
+        }
       }
     }
   }
@@ -1019,6 +1028,17 @@ export class BoardUI {
       }
     }
 
+    // Tapping a committed board tile always opens word definition (never hijacked by double-tap zoom)
+    if (this.board && this.board[row][col] !== null) {
+      this.lastTap.time = 0;
+      if (this.cursor) {
+        this.cursor = null;
+        this.renderBoard();
+      }
+      this.onInspectCell?.(row, col);
+      return;
+    }
+
     const now = Date.now();
     const isDoubleTap =
       now - this.lastTap.time < 270 &&
@@ -1049,9 +1069,6 @@ export class BoardUI {
     } else {
       this.cursor = null;
       this.renderBoard();
-      if (this.board && this.board[row][col] !== null) {
-        this.onInspectCell?.(row, col);
-      }
     }
   }
 

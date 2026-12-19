@@ -31,28 +31,26 @@ import {
   serializeForPlayer,
 } from '../../static/scrabble/js/game.js';
 import {
-  MQTT_PACKET,
-  encodeConnect,
-  encodeSubscribe,
-  encodePublish,
-  encodeRemainingLength,
-  decodeRemainingLength,
-  decodePackets,
-} from '../../static/scrabble/js/mqtt.js';
-import {
+  generateRoomCode,
   normalizeRoomCode,
-  deriveRoomCrypto,
-  encryptSignalPayload,
-  decryptSignalPayload,
-} from '../../static/scrabble/js/signaling.js';
+  buildRoomUrl,
+} from '../../static/scrabble/js/room-code.js';
 import { generateQrMatrix, renderQrSvg } from '../../static/scrabble/js/qr.js';
 import { extractWordsAtCell } from '../../static/scrabble/js/definitions.js';
 import {
   base64UrlEncode,
   base64UrlDecode,
+  isAllowedPushEndpoint,
+  isValidPushSubscription,
   createVapidAuthHeader,
   encryptWebPushPayload,
 } from '../../workers/scrabble-push/src/webpush.js';
+import {
+  corsHeaders,
+  isValidGameState,
+  evaluateSyncConflict,
+  buildNotificationPayload,
+} from '../../workers/scrabble-push/src/room-logic.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORDS_GZ_PATH = path.resolve(__dirname, '../../static/scrabble/data/words.gz');
@@ -366,58 +364,89 @@ test('Game Engine: Challenge Mode (both successful and failed challenges + pendi
   assert.equal(accRes.state.players[1].score, preGuestScore + hostRackPts);
 });
 
-test('MQTT codec: encodes and decodes CONNECT, SUBSCRIBE, and multi-byte PUBLISH packets', () => {
-  // Variable-length encoding round-trip
-  for (const n of [0, 127, 128, 16383, 16384, 250000]) {
-    const enc = new Uint8Array(encodeRemainingLength(n));
-    const dec = decodeRemainingLength(enc, 0);
-    assert.equal(dec.value, n);
-    assert.equal(dec.bytesRead, enc.length);
-  }
-
-  const conn = encodeConnect({ clientId: 'test-client-1', keepAlive: 30 });
-  assert.equal(conn[0], 0x10);
-
-  const sub = encodeSubscribe(1, 'zach-scrabble-v1/abc');
-  assert.equal(sub[0], 0x82);
-
-  // Publish large payload (>200 bytes to test multi-byte remaining length) + split across chunks
-  const payload = new Uint8Array(300).map((_, i) => i & 0xff);
-  const pub = encodePublish('zach-scrabble-v1/room1', payload);
-
-  // Feed partial chunk first
-  const part1 = decodePackets(pub.subarray(0, 50));
-  assert.equal(part1.packets.length, 0);
-  assert.equal(part1.remainder.length, 50);
-
-  // Feed complete packet
-  const full = decodePackets(pub);
-  assert.equal(full.packets.length, 1);
-  assert.equal(full.remainder.length, 0);
-  assert.equal(full.packets[0].type, MQTT_PACKET.PUBLISH);
-  assert.equal(full.packets[0].topic, 'zach-scrabble-v1/room1');
-  assert.deepEqual(full.packets[0].payload, payload);
-});
-
-test('Signaling crypto & room normalization: AES-GCM round-trip and wrong-room rejection', async () => {
+test('Room codes: generation, URL extraction, normalization, and share URLs', () => {
+  const code = generateRoomCode();
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   assert.equal(normalizeRoomCode('https://zach.se/scrabble/#room=k7mx9p2q'), 'K7MX-9P2Q');
   assert.equal(normalizeRoomCode(' abcd-1234 '), 'ABCD-1234');
+  assert.equal(
+    buildRoomUrl('k7mx9p2q', { origin: 'https://zach.se', pathname: '/scrabble/' }),
+    'https://zach.se/scrabble/#room=K7MX-9P2Q'
+  );
+});
 
-  const c1 = await deriveRoomCrypto('K7MX-9P2Q');
-  const c2 = await deriveRoomCrypto('k7mx9p2q');
-  const other = await deriveRoomCrypto('DIFF-9999');
+test('Worker security: push endpoint SSRF allowlist, key validation, CORS, and notification URL lock', async () => {
+  // Allowed browser push providers
+  assert.equal(isAllowedPushEndpoint('https://fcm.googleapis.com/fcm/send/abc123'), true);
+  assert.equal(isAllowedPushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/xyz'), true);
+  assert.equal(isAllowedPushEndpoint('https://web.push.apple.com/Q12345'), true);
+  assert.equal(isAllowedPushEndpoint('https://wns2-bn3p.notify.windows.com/?token=abc'), true);
 
-  assert.equal(c1.topic, c2.topic);
-  assert.notEqual(c1.topic, other.topic);
+  // Blocked SSRF / malformed endpoints
+  assert.equal(isAllowedPushEndpoint('http://fcm.googleapis.com/fcm/send/abc'), false);
+  assert.equal(isAllowedPushEndpoint('https://evil.example/fcm.googleapis.com'), false);
+  assert.equal(isAllowedPushEndpoint('https://fcm.googleapis.com.evil.example/hook'), false);
+  assert.equal(isAllowedPushEndpoint('https://fcm.googleapis.com:8443/fcm/send/abc'), false);
+  assert.equal(isAllowedPushEndpoint('https://user:pass@fcm.googleapis.com/fcm/send/abc'), false);
+  assert.equal(isAllowedPushEndpoint('https://127.0.0.1/secret'), false);
+  assert.equal(isAllowedPushEndpoint('https://169.254.169.254/latest/meta-data/'), false);
 
-  const sample = { id: 'm1', from: 'p1', type: 'OFFER', payload: { sdp: 'v=0\r\n' } };
-  const encrypted = await encryptSignalPayload(c1.key, sample);
-  const decrypted = await decryptSignalPayload(c2.key, encrypted);
-  assert.deepEqual(decrypted, sample);
+  // Valid vs invalid subscription keys
+  const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const auth = crypto.getRandomValues(new Uint8Array(16));
+  const goodSub = {
+    endpoint: 'https://fcm.googleapis.com/fcm/send/ok',
+    keys: { p256dh: base64UrlEncode(pubRaw), auth: base64UrlEncode(auth) },
+  };
+  assert.equal(isValidPushSubscription(goodSub), true);
+  assert.equal(
+    isValidPushSubscription({ ...goodSub, keys: { p256dh: base64UrlEncode(new Uint8Array(32)), auth: goodSub.keys.auth } }),
+    false
+  );
+  assert.equal(
+    isValidPushSubscription({ ...goodSub, keys: { p256dh: goodSub.keys.p256dh, auth: base64UrlEncode(new Uint8Array(8)) } }),
+    false
+  );
 
-  // Wrong room key must fail cleanly returning null
-  const wrong = await decryptSignalPayload(other.key, encrypted);
-  assert.equal(wrong, null);
+  // Oversized payload rejected before RFC 8188 framing
+  await assert.rejects(
+    () => encryptWebPushPayload(goodSub, { title: 'x'.repeat(4000) }),
+    /size limit/
+  );
+
+  // CORS omits ACAO for untrusted origins
+  const okCors = corsHeaders('https://zach.se', 'https://zach.se,https://zach-se.web.app');
+  assert.equal(okCors['Access-Control-Allow-Origin'], 'https://zach.se');
+  const badCors = corsHeaders('https://evil.example', 'https://zach.se,https://zach-se.web.app');
+  assert.equal(badCors['Access-Control-Allow-Origin'], undefined);
+
+  // Server-controlled notification payload ignores client URL and clamps long text
+  const payload = buildNotificationPayload('test-1234', {
+    title: 'A'.repeat(200),
+    body: 'Line1\nLine2',
+    url: 'https://evil.example/phish',
+  });
+  assert.equal(payload.url, 'https://zach.se/scrabble/#room=TEST-1234');
+  assert.equal(payload.title.length, 120);
+  assert.equal(payload.body, 'Line1 Line2');
+});
+
+test('Worker sync logic: schema validation, duplicate seq rejection, and rematch prevGameId guard', () => {
+  const g1 = createGame({ roomId: 'SYNC-1234' });
+  assert.equal(isValidGameState(g1), true);
+  assert.equal(isValidGameState({ seq: 1 }), false);
+
+  // Same match: strictly increasing seq required (equal seq rejected!)
+  assert.equal(evaluateSyncConflict(g1, { ...g1, seq: 1 }).conflict, true);
+  assert.equal(evaluateSyncConflict(g1, { ...g1, seq: 0 }).conflict, true);
+  assert.equal(evaluateSyncConflict(g1, { ...g1, seq: 2 }).conflict, false);
+
+  // Rematch: requires matching prevGameId so simultaneous rematches don't clobber
+  const g2 = createGame({ roomId: 'SYNC-1234' });
+  assert.equal(evaluateSyncConflict(g1, g2, null).conflict, true);
+  assert.equal(evaluateSyncConflict(g1, g2, 'wrong-id').conflict, true);
+  assert.equal(evaluateSyncConflict(g1, g2, g1.gameId).conflict, false);
 });
 
 test('QR generator: produces valid square matrix and SVG for room URL', () => {

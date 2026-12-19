@@ -81,7 +81,7 @@ export async function disableRoomWebPush(roomId, playerIndex) {
 
 /**
  * Durable room connection (WebSocket for live presence + instant sync + WebRTC call signaling,
- * plus HTTP fallback for guaranteed async offline turn commits and Web Push delivery).
+ * plus HTTP POST for guaranteed async offline turn commits and Web Push delivery).
  */
 export class CloudRoomSession {
   constructor({
@@ -109,6 +109,7 @@ export class CloudRoomSession {
     this.reconnectTimer = null;
     this.pingTimer = null;
     this.backoffMs = 1000;
+    this.lastSentPresent = null;
 
     this._onVisibility = () => this._handleVisibility();
     this._onFocus = () => this.sendPresence(true);
@@ -139,10 +140,10 @@ export class CloudRoomSession {
     this._clearTimers();
     this._setState(this.state === 'idle' ? 'connecting' : 'reconnecting');
 
-    const present = this.isPresentFn?.() ? '1' : '0';
+    const initialPresent = Boolean(this.isPresentFn?.());
     const wsUrl =
       `${WORKER_ORIGIN.replace(/^http/, 'ws')}/room/${encodeURIComponent(this.roomId)}/ws` +
-      `?player=${this.playerIndex}&present=${present}`;
+      `?player=${this.playerIndex}&present=${initialPresent ? '1' : '0'}`;
 
     try {
       this.ws = new WebSocket(wsUrl);
@@ -154,11 +155,16 @@ export class CloudRoomSession {
     this.ws.onopen = () => {
       if (this.destroyed) return;
       this.backoffMs = 1000;
+      this.lastSentPresent = initialPresent;
       this._setState('connected');
-      this.sendPresence(Boolean(this.isPresentFn?.()));
+      // Only send PRESENCE if visibility changed while socket was handshaking
+      const currentPresent = Boolean(this.isPresentFn?.());
+      if (currentPresent !== initialPresent) {
+        this.sendPresence(currentPresent);
+      }
       this.pingTimer = setInterval(() => {
         if (this.ws?.readyState === WebSocket.OPEN) {
-          this.ws.send(JSON.stringify({ type: 'PING' }));
+          this.ws.send('{"type":"PING"}');
         }
       }, 25000);
     };
@@ -176,7 +182,7 @@ export class CloudRoomSession {
         this.onPresence?.(msg.presence);
         this.onInit?.(msg.gameState, msg.presence);
       } else if (msg.type === 'STATE_SYNC') {
-        this.onStateSync?.(msg.gameState);
+        this.onStateSync?.(msg.gameState, { force: false });
       } else if (msg.type === 'ROOM_PRESENCE') {
         this.onPresence?.(msg.presence);
       } else if (msg.type === 'RELAY') {
@@ -191,6 +197,7 @@ export class CloudRoomSession {
     this.ws.onclose = () => {
       this._clearTimers();
       this.ws = null;
+      this.lastSentPresent = null;
       if (!this.destroyed) {
         this._setState('reconnecting');
         this._scheduleReconnect();
@@ -235,9 +242,12 @@ export class CloudRoomSession {
   }
 
   sendPresence(present) {
+    const val = Boolean(present);
+    if (this.lastSentPresent === val) return;
     if (this.ws?.readyState === WebSocket.OPEN) {
       try {
-        this.ws.send(JSON.stringify({ type: 'PRESENCE', present: Boolean(present) }));
+        this.ws.send(JSON.stringify({ type: 'PRESENCE', present: val }));
+        this.lastSentPresent = val;
       } catch { /* ignore */ }
     }
   }
@@ -255,18 +265,10 @@ export class CloudRoomSession {
     }
   }
 
-  async fetchState() {
-    const res = await fetch(
-      `${WORKER_ORIGIN}/room/${encodeURIComponent(this.roomId)}/state?player=${this.playerIndex}`
-    );
-    if (!res.ok) return null;
-    return res.json();
-  }
-
   /**
    * Persist canonical game state in Durable Object and trigger Web Push if opponent is absent/offline.
    */
-  async syncState(gameState, notify = null) {
+  async syncState(gameState, notify = null, prevGameId = null) {
     const res = await fetch(
       `${WORKER_ORIGIN}/room/${encodeURIComponent(this.roomId)}/sync`,
       {
@@ -276,14 +278,21 @@ export class CloudRoomSession {
           gameState,
           byPlayer: this.playerIndex,
           notify,
+          prevGameId,
         }),
       }
     );
-    const data = await res.json().catch(() => ({ ok: false }));
-    if (res.status === 409 && data?.gameState) {
-      this.onStateSync?.(data.gameState);
+    const data = await res.json().catch(() => null);
+    if (res.status === 409) {
+      if (data?.gameState) {
+        this.onStateSync?.(data.gameState, { force: true });
+      }
+      return { ok: false, stale: true, gameState: data?.gameState || null };
     }
-    return data;
+    if (!res.ok) {
+      throw new Error(data?.error || `Sync failed (${res.status})`);
+    }
+    return data || { ok: true };
   }
 
   destroy() {

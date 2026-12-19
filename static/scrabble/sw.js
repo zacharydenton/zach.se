@@ -8,6 +8,16 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function sanitizeSameOriginUrl(rawUrl) {
+  try {
+    const resolved = new URL(rawUrl || './', self.registration.scope);
+    if (resolved.origin === self.location.origin) {
+      return resolved.href;
+    }
+  } catch { /* fall through */ }
+  return new URL('./', self.registration.scope).href;
+}
+
 self.addEventListener('push', (event) => {
   let data = { title: 'Scrabble', body: 'Your turn', url: './' };
   if (event.data) {
@@ -22,9 +32,11 @@ self.addEventListener('push', (event) => {
   const title = data.title || 'Scrabble';
   const options = {
     body: data.body || 'Your turn',
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
     tag: data.roomId ? `scrabble-${data.roomId}` : 'scrabble-turn',
     renotify: true,
-    data: { url: data.url || './' },
+    data: { url: sanitizeSameOriginUrl(data.url) },
   };
 
   event.waitUntil(self.registration.showNotification(title, options));
@@ -32,7 +44,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || './';
+  const targetUrl = sanitizeSameOriginUrl(event.notification.data?.url);
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {

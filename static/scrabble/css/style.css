@@ -35,7 +35,6 @@
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-serif: var(--font-sans);
 }
 
 *, *::before, *::after {
@@ -52,7 +51,7 @@ html, body {
   overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
-  font-family: var(--font-serif);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   user-select: none;
   -webkit-user-select: none;
@@ -520,7 +519,7 @@ input, button { font-family: inherit; }
   display: flex;
   align-items: center;
   justify-content: center;
-  font-family: var(--font-serif);
+  font-family: var(--font-sans);
   font-weight: 700;
   font-size: clamp(11px, 3.3vw, 22px);
   line-height: 1;
@@ -1293,7 +1292,7 @@ input, button { font-family: inherit; }
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--muted);
-  font-family: var(--font-serif);
+  font-family: var(--font-sans);
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.04em;

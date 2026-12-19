@@ -58,7 +58,8 @@ function stripHtml(html) {
 
 async function fetchFromFreeDict(lower) {
   const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(lower)}`);
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`FreeDict ${res.status}`);
   const data = await res.json();
   if (!Array.isArray(data) || data.length === 0) return null;
 
@@ -85,7 +86,8 @@ async function fetchFromWiktionary(lower) {
   const res = await fetch(
     `https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(lower)}`
   );
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Wiktionary ${res.status}`);
   const data = await res.json();
   const enList = data?.en;
   if (!Array.isArray(enList) || enList.length === 0) return null;
@@ -110,6 +112,7 @@ async function fetchFromWiktionary(lower) {
 
 /**
  * Fetch and cache definition for an English Scrabble word.
+ * Transient network/5xx errors are not cached so retrying once back online succeeds.
  */
 export async function fetchDefinition(word) {
   const upper = String(word || '').trim().toUpperCase();
@@ -118,10 +121,12 @@ export async function fetchDefinition(word) {
 
   const lower = upper.toLowerCase();
   let result = null;
+  let hadNetworkError = false;
 
   try {
     result = await fetchFromFreeDict(lower);
   } catch {
+    hadNetworkError = true;
     result = null;
   }
 
@@ -129,6 +134,7 @@ export async function fetchDefinition(word) {
     try {
       result = await fetchFromWiktionary(lower);
     } catch {
+      hadNetworkError = true;
       result = null;
     }
   }
@@ -138,6 +144,8 @@ export async function fetchDefinition(word) {
     phonetic: '',
     meanings: [],
   };
-  defCache.set(upper, finalResult);
+  if (result || !hadNetworkError) {
+    defCache.set(upper, finalResult);
+  }
   return finalResult;
 }

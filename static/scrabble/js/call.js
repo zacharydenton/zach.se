@@ -1,24 +1,38 @@
-// Dedicated WebRTC Video & Voice Call Manager (signaled over the active game session)
+// Dedicated WebRTC Video & Voice Call Manager (signaled over the active room session)
 
-import { RTC_CONFIG } from './rtc.js?v=11';
+const RTC_CONFIG = Object.freeze({
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
+  ],
+});
+
+const CALL_RING_TIMEOUT_MS = 30000;
 
 export class MediaCallManager {
-  constructor({ sendSignal, onStateChange, onLocalStream, onRemoteStream, onRemoteMediaState, onError }) {
+  constructor({ sendSignal, onStateChange, onLocalStream, onRemoteStream, onRemoteMediaState, onError, isPolite = false }) {
     this.sendSignal = sendSignal;
     this.onStateChange = onStateChange;
     this.onLocalStream = onLocalStream;
     this.onRemoteStream = onRemoteStream;
     this.onRemoteMediaState = onRemoteMediaState;
     this.onError = onError;
+    this.isPolite = isPolite;
 
     this.state = 'idle'; // idle | calling | incoming | connecting | active
     this.pc = null;
+    this.videoSender = null;
     this.localStream = null;
     this.remoteStream = null;
     this.audioEnabled = true;
     this.videoEnabled = true;
     this.remoteMedia = { audio: true, video: true };
     this.isInitiator = false;
+    this.makingOffer = false;
+    this.ringTimer = null;
     this.queuedIce = [];
   }
 
@@ -26,6 +40,13 @@ export class MediaCallManager {
     if (this.state === next) return;
     this.state = next;
     this.onStateChange?.(next);
+  }
+
+  _clearRingTimer() {
+    if (this.ringTimer) {
+      clearTimeout(this.ringTimer);
+      this.ringTimer = null;
+    }
   }
 
   async _acquireMedia({ video }) {
@@ -71,6 +92,14 @@ export class MediaCallManager {
       this.onLocalStream?.(this.localStream);
       this._setState('calling');
       this.sendSignal('CALL_INVITE', { video: this.videoEnabled });
+
+      this._clearRingTimer();
+      this.ringTimer = setTimeout(() => {
+        if (this.state === 'calling') {
+          this.onError?.('No answer');
+          this.endCall(true);
+        }
+      }, CALL_RING_TIMEOUT_MS);
     } catch (err) {
       this.cleanup();
       this.onError?.(err?.message || 'Mic/camera permission denied');
@@ -122,31 +151,51 @@ export class MediaCallManager {
 
   async toggleVideo() {
     if (!this.localStream) return false;
-    const videoTracks = this.localStream.getVideoTracks();
 
-    if (videoTracks.length > 0) {
-      this.videoEnabled = !this.videoEnabled;
-      for (const t of videoTracks) {
-        t.enabled = this.videoEnabled;
+    // Turning video OFF: stop camera hardware so the device camera LED turns off
+    if (this.videoEnabled) {
+      for (const t of this.localStream.getVideoTracks()) {
+        try { t.stop(); } catch { /* ignore */ }
+        this.localStream.removeTrack(t);
       }
-      this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: this.videoEnabled });
-      return this.videoEnabled;
+      this.videoEnabled = false;
+      if (this.videoSender) {
+        try { await this.videoSender.replaceTrack(null); } catch { /* ignore */ }
+      }
+      this.onLocalStream?.(this.localStream);
+      this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: false });
+      return false;
     }
 
-    // Call started voice-only -> upgrade by adding camera track and renegotiating
+    // Turning video ON: re-acquire camera and reuse existing video sender (or add + renegotiate)
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 360 }, height: { ideal: 480 }, frameRate: { ideal: 24 } },
+        video: {
+          facingMode: 'user',
+          width: { ideal: 360, max: 640 },
+          height: { ideal: 480, max: 640 },
+          frameRate: { ideal: 24, max: 30 },
+        },
       });
       const camTrack = camStream.getVideoTracks()[0];
       if (!camTrack) return false;
+
+      if (!this.localStream) {
+        camTrack.stop();
+        return false;
+      }
+
       this.localStream.addTrack(camTrack);
       this.videoEnabled = true;
       this.onLocalStream?.(this.localStream);
 
       if (this.pc) {
-        this.pc.addTrack(camTrack, this.localStream);
-        await this._sendOffer();
+        if (this.videoSender) {
+          await this.videoSender.replaceTrack(camTrack);
+        } else {
+          this.videoSender = this.pc.addTrack(camTrack, this.localStream);
+          await this._sendOffer();
+        }
       }
       this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: true });
       return true;
@@ -164,7 +213,8 @@ export class MediaCallManager {
 
     if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
-        pc.addTrack(track, this.localStream);
+        const sender = pc.addTrack(track, this.localStream);
+        if (track.kind === 'video') this.videoSender = sender;
       }
     }
 
@@ -190,6 +240,7 @@ export class MediaCallManager {
       if (this.pc !== pc) return;
       const st = pc.iceConnectionState;
       if (st === 'connected' || st === 'completed') {
+        this._clearRingTimer();
         this._setState('active');
       } else if (st === 'failed') {
         this.onError?.('Media connection failed (NAT/firewall)');
@@ -202,9 +253,15 @@ export class MediaCallManager {
 
   async _sendOffer() {
     if (!this.pc) return;
-    const offer = await this.pc.createOffer();
-    await this.pc.setLocalDescription(offer);
-    this.sendSignal('CALL_OFFER', { sdp: this.pc.localDescription.sdp });
+    this.makingOffer = true;
+    try {
+      const offer = await this.pc.createOffer();
+      if (!this.pc) return;
+      await this.pc.setLocalDescription(offer);
+      this.sendSignal('CALL_OFFER', { sdp: this.pc.localDescription.sdp });
+    } finally {
+      this.makingOffer = false;
+    }
   }
 
   async _flushIce() {
@@ -231,6 +288,7 @@ export class MediaCallManager {
 
     if (type === 'CALL_ACCEPT') {
       if (this.state !== 'calling') return;
+      this._clearRingTimer();
       this.remoteMedia = { audio: true, video: Boolean(payload?.video) };
       this.onRemoteMediaState?.(this.remoteMedia);
       this._setState('connecting');
@@ -245,8 +303,9 @@ export class MediaCallManager {
     }
 
     if (type === 'CALL_DECLINE') {
+      this._clearRingTimer();
       if (this.state === 'calling') {
-        this.onError?.('Call declined');
+        this.onError?.(payload?.busy ? 'Opponent is busy' : 'Call declined');
       }
       this.cleanup();
       return;
@@ -270,6 +329,12 @@ export class MediaCallManager {
       if (this.state === 'idle') return;
       if (!this.pc) this._createPc();
       try {
+        // Perfect Negotiation glare handling for simultaneous camera upgrades
+        const offerCollision = this.makingOffer || this.pc.signalingState !== 'stable';
+        if (offerCollision) {
+          if (!this.isPolite) return;
+          await this.pc.setLocalDescription({ type: 'rollback' });
+        }
         await this.pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
         await this._flushIce();
         const answer = await this.pc.createAnswer();
@@ -306,6 +371,8 @@ export class MediaCallManager {
 
   _closePc() {
     this.queuedIce = [];
+    this.videoSender = null;
+    this.makingOffer = false;
     if (this.pc) {
       this.pc.ontrack = null;
       this.pc.onicecandidate = null;
@@ -316,6 +383,7 @@ export class MediaCallManager {
   }
 
   cleanup() {
+    this._clearRingTimer();
     this._closePc();
     if (this.localStream) {
       for (const t of this.localStream.getTracks()) {

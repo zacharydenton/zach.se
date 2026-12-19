@@ -2,6 +2,21 @@
 
 const te = new TextEncoder();
 
+const ALLOWED_PUSH_EXACT_HOSTS = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'web.push.apple.com',
+]);
+
+const ALLOWED_PUSH_HOST_SUFFIXES = [
+  '.push.services.mozilla.com',
+  '.push.apple.com',
+  '.notify.windows.com',
+];
+
+const MAX_WEBPUSH_PLAINTEXT_BYTES = 3900;
+
 export function base64UrlEncode(bytes) {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let bin = '';
@@ -10,12 +25,58 @@ export function base64UrlEncode(bytes) {
 }
 
 export function base64UrlDecode(str) {
+  if (typeof str !== 'string' || !/^[A-Za-z0-9_-]+={0,2}$/.test(str)) {
+    throw new Error('Invalid base64url string');
+  }
   const pad = '='.repeat((4 - (str.length % 4)) % 4);
   const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+/**
+ * Strict SSRF guard: only allow HTTPS endpoints on known browser Web Push hosts.
+ */
+export function isAllowedPushEndpoint(endpoint) {
+  if (typeof endpoint !== 'string' || endpoint.length === 0 || endpoint.length > 2048) {
+    return false;
+  }
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  if (url.username || url.password || url.port) return false;
+
+  const host = url.hostname.toLowerCase();
+  if (ALLOWED_PUSH_EXACT_HOSTS.has(host)) return true;
+  return ALLOWED_PUSH_HOST_SUFFIXES.some(
+    (suffix) => host.endsWith(suffix) && host.length > suffix.length
+  );
+}
+
+/**
+ * Validate PushSubscription endpoint allowlist and P-256 / auth key byte lengths.
+ */
+export function isValidPushSubscription(sub) {
+  if (!sub || typeof sub !== 'object') return false;
+  if (!isAllowedPushEndpoint(sub.endpoint)) return false;
+  if (!sub.keys || typeof sub.keys.p256dh !== 'string' || typeof sub.keys.auth !== 'string') {
+    return false;
+  }
+  try {
+    const p256dh = base64UrlDecode(sub.keys.p256dh);
+    const auth = base64UrlDecode(sub.keys.auth);
+    if (p256dh.length !== 65 || p256dh[0] !== 0x04) return false;
+    if (auth.length !== 16) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function concatBytes(...arrays) {
@@ -73,9 +134,16 @@ export async function createVapidAuthHeader({ endpoint, subject, publicKeyB64, p
  * Encrypt a Web Push payload using RFC 8291 (aes128gcm content encoding).
  */
 export async function encryptWebPushPayload(subscription, payloadObj) {
+  if (!isValidPushSubscription(subscription)) {
+    throw new Error('Invalid PushSubscription');
+  }
   const uaPublicBytes = base64UrlDecode(subscription.keys.p256dh);
   const authSecretBytes = base64UrlDecode(subscription.keys.auth);
   const plaintext = te.encode(typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj));
+
+  if (plaintext.length > MAX_WEBPUSH_PLAINTEXT_BYTES) {
+    throw new Error('Web Push payload exceeds RFC 8188 single-record size limit');
+  }
 
   const uaPublicKey = await crypto.subtle.importKey(
     'raw',
@@ -128,7 +196,7 @@ export async function encryptWebPushPayload(subscription, payloadObj) {
  * Returns { ok, status, expired }.
  */
 export async function sendWebPush({ subscription, payload, vapidPublicKey, vapidPrivateJwk, vapidSubject }) {
-  if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+  if (!isValidPushSubscription(subscription)) {
     return { ok: false, status: 0, expired: true };
   }
 

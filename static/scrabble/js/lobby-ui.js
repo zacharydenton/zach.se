@@ -1,6 +1,6 @@
 // Minimal Lobby UI
 
-import { buildRoomUrl, normalizeRoomCode } from './signaling.js?v=5';
+import { buildRoomUrl, normalizeRoomCode } from './room-code.js';
 import { renderQrSvg } from './qr.js';
 
 export class LobbyUI {
@@ -161,10 +161,6 @@ export class LobbyUI {
 
   setRelayStatus({ connectedBrokers }) {
     this.relayDot?.classList.toggle('online', connectedBrokers > 0);
-  }
-
-  setPeerStatus() {
-    // Minimal UI: pulsing dot indicates connection progress
   }
 
   setResumeInfo(saved) {
