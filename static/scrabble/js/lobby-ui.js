@@ -1,11 +1,12 @@
 // Minimal Lobby UI
 
-import { buildRoomUrl, normalizeRoomCode } from './room-code.js?v=20';
-import { renderQrSvg } from './qr.js?v=20';
+import { buildRoomUrl, normalizeRoomCode } from './room-code.js?v=21';
+import { renderQrSvg } from './qr.js?v=21';
 
 export class LobbyUI {
   constructor({
     onCreateRoom,
+    onStartAiGame,
     onJoinRoom,
     onCancelRoom,
     onResumeSaved,
@@ -13,6 +14,7 @@ export class LobbyUI {
     onToast,
   }) {
     this.onCreateRoom = onCreateRoom;
+    this.onStartAiGame = onStartAiGame;
     this.onJoinRoom = onJoinRoom;
     this.onCancelRoom = onCancelRoom;
     this.onResumeSaved = onResumeSaved;
@@ -34,6 +36,7 @@ export class LobbyUI {
     this.modeButtons = [...document.querySelectorAll('.seg-btn')];
 
     this.createBtn = document.getElementById('create-room-btn');
+    this.aiButtons = [...document.querySelectorAll('.btn-ai')];
     this.joinForm = document.getElementById('join-code-form');
 
     this.resumeBox = document.getElementById('resume-box');
@@ -72,6 +75,14 @@ export class LobbyUI {
       const name = this._getStoredOrInputName(this.nameInput, 'P1');
       this.onCreateRoom?.({ name, mode: this.selectedMode });
     });
+
+    for (const btn of this.aiButtons) {
+      btn.addEventListener('click', () => {
+        const name = this._getStoredOrInputName(this.nameInput, 'P1');
+        const difficulty = btn.dataset.ai || 'medium';
+        this.onStartAiGame?.({ name, mode: this.selectedMode, difficulty });
+      });
+    }
 
     this.joinForm.addEventListener('submit', (e) => {
       e.preventDefault();

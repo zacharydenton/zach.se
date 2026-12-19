@@ -1,8 +1,8 @@
 // Main Application Controller for Mobile-First Async + Real-Time Scrabble
 // Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
-import { MIN_BAG_FOR_SWAP } from './constants.js?v=20';
-import { defaultDictionary } from './dictionary.js?v=20';
+import { MIN_BAG_FOR_SWAP } from './constants.js?v=21';
+import { defaultDictionary } from './dictionary.js?v=21';
 import {
   createGame,
   applyPlay,
@@ -11,12 +11,13 @@ import {
   applyChallenge,
   acceptPendingEndGame,
   serializeForPlayer,
-} from './game.js?v=20';
-import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=20';
-import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=20';
-import { BoardUI } from './board-ui.js?v=20';
-import { LobbyUI } from './lobby-ui.js?v=20';
-import { MediaCallManager } from './call.js?v=20';
+} from './game.js?v=21';
+import { AI_DIFFICULTIES, chooseAiAction } from './ai.js?v=21';
+import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=21';
+import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=21';
+import { BoardUI } from './board-ui.js?v=21';
+import { LobbyUI } from './lobby-ui.js?v=21';
+import { MediaCallManager } from './call.js?v=21';
 import {
   CloudRoomSession,
   enableRoomWebPush,
@@ -29,7 +30,7 @@ import {
   fetchGlobalHiscores,
   isPushSupported,
   isIosNonStandalone,
-} from './cloud-room.js?v=20';
+} from './cloud-room.js?v=21';
 
 const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 const MUTE_KEY = 'zach_scrabble_muted';
@@ -115,7 +116,10 @@ class ScrabbleApp {
   constructor() {
     this.sound = new SoundFX();
     this.room = null;
-    this.role = null; // 'host' (0) | 'guest' (1)
+    this.role = null; // 'host' (0) | 'guest' (1) | 'ai' (local solo vs AI)
+    this.isAiGame = false;
+    this.aiDifficulty = null;
+    this.aiTimer = null;
     this.myIndex = 0;
     this.roomId = null;
     this.myName = 'P1';
@@ -689,6 +693,7 @@ class ScrabbleApp {
   _initComponents() {
     this.lobbyUI = new LobbyUI({
       onCreateRoom: ({ name, mode }) => this._startAsHost({ name, mode }),
+      onStartAiGame: ({ name, mode, difficulty }) => this._startVsAi({ name, mode, difficulty }),
       onJoinRoom: ({ roomId, name }) => this._startAsGuest({ roomId, name }),
       onCancelRoom: () => this._leaveRoom(false),
       onResumeSaved: () => this._resumeSavedMatch(),
@@ -848,8 +853,187 @@ class ScrabbleApp {
     }
   }
 
+  _updateOnlineControlsVisibility() {
+    const hideOnline = this.isAiGame;
+    this.callBtn?.classList.toggle('hidden', hideOnline);
+    this.shareInGameBtn?.classList.toggle('hidden', hideOnline);
+    this.menuPingBtn?.classList.toggle('hidden', hideOnline);
+    this.notifyToggleBtn?.classList.toggle('hidden', hideOnline);
+    this.gameoverPingBtn?.classList.toggle('hidden', hideOnline);
+  }
+
+  _clearAiTimer() {
+    if (this.aiTimer) {
+      clearTimeout(this.aiTimer);
+      this.aiTimer = null;
+    }
+  }
+
+  _startVsAi({ name, mode = 'auto', difficulty = 'medium', resumeState = null, resumeSeries = null }) {
+    this._destroyRoom();
+    this._clearAiTimer();
+    this.isAiGame = true;
+    this.aiDifficulty = AI_DIFFICULTIES[difficulty] ? difficulty : 'medium';
+    const aiCfg = AI_DIFFICULTIES[this.aiDifficulty];
+
+    this.role = 'ai';
+    this.myIndex = 0;
+    this.myName = name || 'P1';
+    this.mode = mode || 'auto';
+    this.roomId = null;
+    this.lastRenderedSeq = 0;
+    this.displayedScores = [0, 0];
+    this.pushEnabled = false;
+    this.rematchRequested = false;
+    this.roomSeries = resumeSeries || {
+      names: [this.myName, aiCfg.name],
+      wins: [0, 0],
+      draws: 0,
+      gamesPlayed: 0,
+      countedGameIds: [],
+      bestWord: null,
+      bestGame: null,
+    };
+
+    this._setUrlRoom(null);
+    this._updateOnlineControlsVisibility();
+
+    const state =
+      resumeState ||
+      Object.assign(
+        createGame({
+          roomId: `AI-${this.aiDifficulty.toUpperCase()}`,
+          hostName: this.myName,
+          guestName: aiCfg.name,
+          mode: this.mode,
+        }),
+        { guestJoined: true }
+      );
+
+    this.canonicalState = state;
+    this.view = serializeForPlayer(state, 0);
+    this._saveMatch();
+    this._showGameScreen();
+    this._renderView(this.view);
+    this._maybeScheduleAiTurn();
+  }
+
+  _updateLocalAiSeries(state) {
+    if (!this.isAiGame || !state) return;
+    if (!this.roomSeries) {
+      this.roomSeries = {
+        names: [state.players[0].name, state.players[1].name],
+        wins: [0, 0],
+        draws: 0,
+        gamesPlayed: 0,
+        countedGameIds: [],
+        bestWord: null,
+        bestGame: null,
+      };
+    }
+    const s = this.roomSeries;
+    s.names = [state.players[0].name, state.players[1].name];
+    const m = state.lastMove;
+    if (m?.type === 'play' && m.score > 0 && m.words?.[0]) {
+      if (!s.bestWord || m.score > s.bestWord.score) {
+        s.bestWord = { word: m.words[0], score: m.score, playerName: m.playerName };
+      }
+    }
+    if (state.status === 'finished' && !s.countedGameIds.includes(state.gameId)) {
+      s.countedGameIds.push(state.gameId);
+      s.gamesPlayed += 1;
+      const s0 = state.players[0].score;
+      const s1 = state.players[1].score;
+      if (s0 > s1) s.wins[0] += 1;
+      else if (s1 > s0) s.wins[1] += 1;
+      else s.draws += 1;
+      const topScore = Math.max(s0, s1);
+      if (!s.bestGame || topScore > s.bestGame.score) {
+        s.bestGame = { score: topScore, playerName: s0 >= s1 ? s.names[0] : s.names[1] };
+      }
+    }
+  }
+
+  _maybeScheduleAiTurn() {
+    this._clearAiTimer();
+    if (!this.isAiGame || !this.canonicalState) return;
+    if (this.canonicalState.status !== 'playing' || this.canonicalState.turn !== 1) return;
+    this.aiTimer = setTimeout(() => {
+      this.aiTimer = null;
+      this._runAiTurn();
+    }, 650);
+  }
+
+  async _runAiTurn() {
+    if (!this.isAiGame || !this.canonicalState) return;
+    const state = this.canonicalState;
+    if (state.status !== 'playing' || state.turn !== 1) return;
+
+    if (!defaultDictionary.isLoaded()) {
+      try {
+        await defaultDictionary.load('data/words.gz');
+      } catch {
+        this.showToast('Dictionary error');
+        return;
+      }
+    }
+
+    // Re-check after async dictionary load in case user left the game
+    if (!this.isAiGame || this.canonicalState !== state) return;
+
+    // Challenge-mode adjudication when player went out or played an invalid word
+    if (state.pendingEndGame) {
+      const invalid = (state.lastMove?.words || []).filter((w) => !defaultDictionary.isValidWord(w));
+      const res =
+        invalid.length > 0
+          ? applyChallenge(state, 1, defaultDictionary)
+          : acceptPendingEndGame(state, 1);
+      if (res?.ok) {
+        if (invalid.length > 0) this.showToast(`AI challenged: ${invalid.join(', ')}`);
+        this._commitCanonicalState(res.state, null);
+      }
+      return;
+    }
+
+    if (state.mode === 'challenge' && state.lastMove?.challengeable && state.lastMove.type === 'play') {
+      const invalid = (state.lastMove.words || []).filter((w) => !defaultDictionary.isValidWord(w));
+      if (invalid.length > 0) {
+        const chalRes = applyChallenge(state, 1, defaultDictionary);
+        if (chalRes?.ok) {
+          this.showToast(`AI challenged: ${invalid.join(', ')}`);
+          this._commitCanonicalState(chalRes.state, null);
+          return;
+        }
+      }
+    }
+
+    const aiName = state.players[1]?.name || 'AI';
+    const act = chooseAiAction(state, 1, defaultDictionary, this.aiDifficulty);
+    let res;
+    if (act.type === 'play') {
+      res = applyPlay(state, 1, act.placements, defaultDictionary);
+    } else if (act.type === 'swap') {
+      res = applySwap(state, 1, act.tileIds);
+      if (res?.ok) this.showToast(`${aiName} swapped ${act.tileIds.length}`);
+    } else {
+      res = applyPass(state, 1);
+      if (res?.ok) this.showToast(`${aiName} passed`);
+    }
+
+    if (!res?.ok) {
+      res = applyPass(state, 1);
+    }
+    if (res?.ok) {
+      this._commitCanonicalState(res.state, null);
+    }
+  }
+
   _startAsHost({ name, mode, resumeRoomId = null, resumeState = null }) {
     this._destroyRoom();
+    this._clearAiTimer();
+    this.isAiGame = false;
+    this.aiDifficulty = null;
+    this._updateOnlineControlsVisibility();
     this.role = 'host';
     this.myIndex = 0;
     if (this.call) this.call.isPolite = false;
@@ -897,6 +1081,10 @@ class ScrabbleApp {
 
   _startAsGuest({ roomId, name, resumeState = null }) {
     this._destroyRoom();
+    this._clearAiTimer();
+    this.isAiGame = false;
+    this.aiDifficulty = null;
+    this._updateOnlineControlsVisibility();
     this.role = 'guest';
     this.myIndex = 1;
     if (this.call) this.call.isPolite = true;
@@ -926,7 +1114,15 @@ class ScrabbleApp {
   _resumeSavedMatch() {
     const saved = this._loadSavedMatch();
     if (!saved) return;
-    if (saved.role === 'host') {
+    if (saved.role === 'ai') {
+      this._startVsAi({
+        name: saved.name,
+        mode: saved.state?.mode || 'auto',
+        difficulty: saved.aiDifficulty || 'medium',
+        resumeState: saved.state || null,
+        resumeSeries: saved.series || null,
+      });
+    } else if (saved.role === 'host') {
       this._startAsHost({
         name: saved.name,
         mode: saved.state?.mode || 'auto',
@@ -944,8 +1140,12 @@ class ScrabbleApp {
 
   _leaveRoom(clearSaved) {
     this.call?.endCall(true);
+    this._clearAiTimer();
     this._destroyRoom();
     if (clearSaved) this._clearSavedMatch();
+    this.isAiGame = false;
+    this.aiDifficulty = null;
+    this._updateOnlineControlsVisibility();
     this.role = null;
     this.roomId = null;
     this.canonicalState = null;
@@ -1096,9 +1296,18 @@ class ScrabbleApp {
   async _commitCanonicalState(nextState, notifyInfo, prevGameId = null) {
     this.canonicalState = nextState;
     this.view = serializeForPlayer(nextState, this.myIndex);
+    if (this.isAiGame) {
+      this.rematchRequested = false;
+      this._updateLocalAiSeries(nextState);
+    }
     this._saveMatch();
     this._showGameScreen();
     this._renderView(this.view);
+
+    if (this.isAiGame) {
+      this._maybeScheduleAiTurn();
+      return;
+    }
 
     this.pendingSync = { state: nextState, notify: notifyInfo, prevGameId };
     this.syncRetryDelay = 1500;
@@ -1176,7 +1385,7 @@ class ScrabbleApp {
     const prevGameId = this.canonicalState.gameId;
     const prevFirst = this.canonicalState.history?.[0]?.playerIndex ?? 0;
     const next = createGame({
-      roomId: this.roomId,
+      roomId: this.isAiGame ? `AI-${(this.aiDifficulty || 'medium').toUpperCase()}` : this.roomId,
       hostName: this.canonicalState.players[0].name,
       guestName: this.canonicalState.players[1].name,
       mode: this.canonicalState.mode,
@@ -1186,12 +1395,15 @@ class ScrabbleApp {
     this.gameoverModal.classList.add('hidden');
     this.boardUI.clearPending();
     this.lastRenderedSeq = 0;
+    this.displayedScores = [0, 0];
     this._commitCanonicalState(
       next,
-      {
-        title: `${this.myName} started a rematch`,
-        body: next.turn === 1 - this.myIndex ? 'Your turn to open' : 'New game started',
-      },
+      this.isAiGame
+        ? null
+        : {
+            title: `${this.myName} started a rematch`,
+            body: next.turn === 1 - this.myIndex ? 'Your turn to open' : 'New game started',
+          },
       prevGameId
     );
   }
@@ -1421,7 +1633,9 @@ class ScrabbleApp {
 
   _openMenuModal() {
     if (!this.view) return;
-    this.infoRoomCode.textContent = this.roomId || '----';
+    this.infoRoomCode.textContent = this.isAiGame
+      ? (AI_DIFFICULTIES[this.aiDifficulty]?.name || 'AI')
+      : (this.roomId || '----');
     this.infoBagCount.textContent = `${this.view.bagCount} left`;
     this._renderSoundIcon();
     this._renderNotifyButton();
@@ -1623,20 +1837,22 @@ class ScrabbleApp {
   // ==================== PERSISTENCE & UTILS ====================
 
   _saveMatch() {
-    if (!this.roomId || !this.role) return;
+    if (!this.role || (!this.roomId && !this.isAiGame)) return;
     try {
       const p0 = this.view?.players?.[0];
       const p1 = this.view?.players?.[1];
-      const summary = p0 && p1 ? `${p0.name} ${p0.score}–${p1.score} ${p1.name}` : this.roomId;
+      const summary = p0 && p1 ? `${p0.name} ${p0.score}–${p1.score} ${p1.name}` : (this.roomId || 'AI');
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
           roomId: this.roomId,
           role: this.role,
+          aiDifficulty: this.aiDifficulty,
           name: this.myName,
           summary,
           savedAt: Date.now(),
           state: this.canonicalState,
+          series: this.isAiGame ? this.roomSeries : null,
         })
       );
     } catch { /* ignore */ }
@@ -1647,7 +1863,7 @@ class ScrabbleApp {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      return parsed?.roomId ? parsed : null;
+      return parsed?.roomId || parsed?.role === 'ai' ? parsed : null;
     } catch {
       return null;
     }

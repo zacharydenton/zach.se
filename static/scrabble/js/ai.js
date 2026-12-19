@@ -1,0 +1,438 @@
+// Fast, 100% client-side Scrabble AI powered by the bundled SOWPODS dictionary.
+// Uses a compact 26-bit letter bitmask index (~1 MB) + perpendicular cross-check bitmasks
+// to evaluate all legal board moves in tens of milliseconds without blocking mobile UI.
+
+import { BOARD_SIZE, CENTER, MIN_BAG_FOR_SWAP } from './constants.js';
+import { validateAndScoreMove, isBoardEmpty } from './rules.js';
+
+const ALL_LETTERS_MASK = (1 << 26) - 1;
+const indexCache = new WeakMap();
+
+export const AI_DIFFICULTIES = Object.freeze({
+  easy: { id: 'easy', name: 'AI · Easy', label: 'Easy' },
+  medium: { id: 'medium', name: 'AI · Med', label: 'Med' },
+  hard: { id: 'hard', name: 'AI · Hard', label: 'Hard' },
+});
+
+function wordBitmask(word) {
+  let mask = 0;
+  for (let i = 0; i < word.length; i++) {
+    const bit = word.charCodeAt(i) - 65;
+    if (bit >= 0 && bit < 26) mask |= 1 << bit;
+  }
+  return mask;
+}
+
+function getDictionaryIndex(dictionary) {
+  if (!dictionary?.words) return null;
+  let idx = indexCache.get(dictionary);
+  if (idx) return idx;
+
+  // Group words by length (2..15) with parallel Uint32Array letter bitmasks
+  const buckets = Array.from({ length: BOARD_SIZE + 1 }, () => []);
+  for (const w of dictionary.words) {
+    if (w.length >= 2 && w.length <= BOARD_SIZE) {
+      buckets[w.length].push(w);
+    }
+  }
+
+  const byLen = Array.from({ length: BOARD_SIZE + 1 }, (_, len) => {
+    const words = buckets[len];
+    const masks = new Uint32Array(words.length);
+    for (let i = 0; i < words.length; i++) {
+      masks[i] = wordBitmask(words[i]);
+    }
+    return { words, masks };
+  });
+
+  idx = { byLen };
+  indexCache.set(dictionary, idx);
+  return idx;
+}
+
+function getTileLetter(tile) {
+  if (!tile) return '';
+  return tile.isBlank
+    ? (tile.assignedLetter || '').toUpperCase()
+    : (tile.letter || '').toUpperCase();
+}
+
+function popcountLe(n, limit) {
+  if (n === 0) return true;
+  if (limit === 0) return false;
+  let x = n;
+  let count = 0;
+  while (x) {
+    x &= x - 1;
+    count++;
+    if (count > limit) return false;
+  }
+  return true;
+}
+
+/**
+ * For a line direction (dr, dc), compute the 26-bit mask of valid letters at each empty cell
+ * based on perpendicular adjacent tiles.
+ */
+function computeCrossChecks(board, dr, dc, dictionary) {
+  const pdr = dc; // perpendicular direction
+  const pdc = dr;
+  const checks = Array.from({ length: BOARD_SIZE }, () => new Int32Array(BOARD_SIZE));
+
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      if (board[r][c] !== null) continue;
+
+      const hasBefore = board[r - pdr]?.[c - pdc] != null;
+      const hasAfter = board[r + pdr]?.[c + pdc] != null;
+      if (!hasBefore && !hasAfter) {
+        checks[r][c] = ALL_LETTERS_MASK;
+        continue;
+      }
+
+      // Extract prefix before (r,c) and suffix after (r,c) perpendicularly
+      let pr = r - pdr;
+      let pc = c - pdc;
+      let prefix = '';
+      while (pr >= 0 && pr < BOARD_SIZE && pc >= 0 && pc < BOARD_SIZE && board[pr][pc] !== null) {
+        prefix = getTileLetter(board[pr][pc]) + prefix;
+        pr -= pdr;
+        pc -= pdc;
+      }
+
+      let sr = r + pdr;
+      let sc = c + pdc;
+      let suffix = '';
+      while (sr >= 0 && sr < BOARD_SIZE && sc >= 0 && sc < BOARD_SIZE && board[sr][sc] !== null) {
+        suffix += getTileLetter(board[sr][sc]);
+        sr += pdr;
+        sc += pdc;
+      }
+
+      let mask = 0;
+      for (let bit = 0; bit < 26; bit++) {
+        const ch = String.fromCharCode(65 + bit);
+        if (dictionary.isValidWord(prefix + ch + suffix)) {
+          mask |= 1 << bit;
+        }
+      }
+      checks[r][c] = mask;
+    }
+  }
+  return checks;
+}
+
+/**
+ * Find all legal moves for `rack` on `board` using SOWPODS `dictionary`.
+ * Returns an array of `{ word, score, placements, usedCount, keptBlank, keptS }`.
+ */
+export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = 2500, timeBudgetMs = 260 } = {}) {
+  const dictIdx = getDictionaryIndex(dictionary);
+  if (!dictIdx || !Array.isArray(rack) || rack.length === 0) return [];
+  const deadline = performance.now() + timeBudgetMs;
+
+  const rackCounts = new Uint8Array(26);
+  let rackMask = 0;
+  let blankCount = 0;
+  for (const t of rack) {
+    if (t.isBlank) {
+      blankCount++;
+    } else {
+      const bit = t.letter.charCodeAt(0) - 65;
+      if (bit >= 0 && bit < 26) {
+        rackCounts[bit]++;
+        rackMask |= 1 << bit;
+      }
+    }
+  }
+
+  const moves = [];
+  const empty = isBoardEmpty(board);
+
+  function buildPlacements(word, sr, sc, dr, dc) {
+    const usedIds = new Set();
+    const placements = [];
+    for (let i = 0; i < word.length; i++) {
+      const r = sr + dr * i;
+      const c = sc + dc * i;
+      if (board[r][c] !== null) continue;
+      const ch = word[i];
+      let tile = rack.find((t) => !t.isBlank && t.letter === ch && !usedIds.has(t.id));
+      let assignedLetter;
+      if (!tile) {
+        tile = rack.find((t) => t.isBlank && !usedIds.has(t.id));
+        assignedLetter = ch;
+      }
+      if (!tile) return null;
+      usedIds.add(tile.id);
+      placements.push({
+        row: r,
+        col: c,
+        tileId: tile.id,
+        assignedLetter,
+        tile: assignedLetter ? { ...tile, assignedLetter } : tile,
+      });
+    }
+    if (placements.length === 0) return null;
+    return { placements, usedIds };
+  }
+
+  function recordCandidate(word, sr, sc, dr, dc) {
+    const built = buildPlacements(word, sr, sc, dr, dc);
+    if (!built) return;
+    const evalRes = validateAndScoreMove(board, built.placements);
+    if (!evalRes.valid) return;
+
+    let keptBlank = 0;
+    let keptS = 0;
+    for (const t of rack) {
+      if (built.usedIds.has(t.id)) continue;
+      if (t.isBlank) keptBlank++;
+      else if (t.letter === 'S') keptS++;
+    }
+
+    moves.push({
+      word,
+      score: evalRes.totalScore,
+      isBingo: evalRes.isBingo,
+      usedCount: built.placements.length,
+      keptBlank,
+      keptS,
+      placements: built.placements.map((p) => ({
+        row: p.row,
+        col: p.col,
+        tileId: p.tileId,
+        assignedLetter: p.assignedLetter,
+      })),
+    });
+  }
+
+  // Fast path: empty board opening word across center star (7,7)
+  if (empty) {
+    const maxLen = Math.min(rack.length, 7);
+    const needed = new Uint8Array(26);
+    for (let len = 2; len <= maxLen; len++) {
+      const { words, masks } = dictIdx.byLen[len];
+      for (let wi = 0; wi < words.length; wi++) {
+        if (!popcountLe(masks[wi] & ~rackMask, blankCount)) continue;
+        const word = words[wi];
+        needed.fill(0);
+        let blanksLeft = blankCount;
+        let ok = true;
+        for (let i = 0; i < len; i++) {
+          const bit = word.charCodeAt(i) - 65;
+          needed[bit]++;
+          if (needed[bit] > rackCounts[bit]) {
+            if (blanksLeft > 0) blanksLeft--;
+            else { ok = false; break; }
+          }
+        }
+        if (!ok) continue;
+        // Try horizontal placements covering center (7,7)
+        const minC = Math.max(0, CENTER - len + 1);
+        const maxC = Math.min(BOARD_SIZE - len, CENTER);
+        for (let c = minC; c <= maxC; c++) {
+          recordCandidate(word, CENTER, c, 0, 1);
+        }
+        if (moves.length >= maxMoves) return moves;
+      }
+    }
+    return moves;
+  }
+
+  // Non-empty board: scan rows (dr=0, dc=1) and cols (dr=1, dc=0) with anchor + cross-check pruning
+  const needed = new Uint8Array(26);
+  const crossH = computeCrossChecks(board, 0, 1, dictionary);
+  const crossV = computeCrossChecks(board, 1, 0, dictionary);
+
+  // Interleave rows and columns from center outward so time-budget cutoff never favors one axis
+  const lineTasks = [];
+  const order = [7, 6, 8, 5, 9, 4, 10, 3, 11, 2, 12, 1, 13, 0, 14];
+  for (const idx of order) {
+    lineTasks.push({ dr: 0, dc: 1, lineIdx: idx, crossChecks: crossH });
+    lineTasks.push({ dr: 1, dc: 0, lineIdx: idx, crossChecks: crossV });
+  }
+
+  for (const { dr, dc, lineIdx, crossChecks } of lineTasks) {
+    if (performance.now() > deadline) break;
+    {
+      // Extract 15 cells of this line
+      const lineChars = new Int8Array(BOARD_SIZE).fill(-1);
+      const lineChecks = new Int32Array(BOARD_SIZE);
+      const isAnchor = new Uint8Array(BOARD_SIZE);
+      let lineExistingMask = 0;
+      let anyAnchor = false;
+
+      for (let pos = 0; pos < BOARD_SIZE; pos++) {
+        const r = dr === 0 ? lineIdx : pos;
+        const c = dr === 0 ? pos : lineIdx;
+        const cell = board[r][c];
+        if (cell !== null) {
+          const bit = getTileLetter(cell).charCodeAt(0) - 65;
+          lineChars[pos] = bit;
+          if (bit >= 0 && bit < 26) lineExistingMask |= 1 << bit;
+        } else {
+          lineChecks[pos] = crossChecks[r][c];
+          if (
+            board[r - 1]?.[c] != null ||
+            board[r + 1]?.[c] != null ||
+            board[r]?.[c - 1] != null ||
+            board[r]?.[c + 1] != null
+          ) {
+            isAnchor[pos] = 1;
+            anyAnchor = true;
+          }
+        }
+      }
+
+      if (!anyAnchor) continue;
+      const lineAvailMask = rackMask | lineExistingMask;
+
+      // Enumerate valid candidate spans [start .. start+len-1] on this line
+      const spansByLen = Array.from({ length: BOARD_SIZE + 1 }, () => []);
+      for (let start = 0; start < BOARD_SIZE; start++) {
+        if (start > 0 && lineChars[start - 1] !== -1) continue; // adjacent tile before start
+        let empties = 0;
+        let touches = false;
+        let spanDead = false;
+
+        for (let end = start; end < BOARD_SIZE; end++) {
+          if (lineChars[end] === -1) {
+            if (lineChecks[end] === 0) { spanDead = true; break; } // dead cross-check square
+            empties++;
+            if (empties > rack.length) break;
+            if (isAnchor[end]) touches = true;
+          } else {
+            touches = true;
+          }
+          const len = end - start + 1;
+          if (len < 2 || empties === 0 || !touches) continue;
+          if (end + 1 < BOARD_SIZE && lineChars[end + 1] !== -1) continue; // adjacent tile after end
+
+          let spanFixedMask = 0;
+          for (let p = start; p <= end; p++) {
+            if (lineChars[p] !== -1) spanFixedMask |= 1 << lineChars[p];
+          }
+          spansByLen[len].push({ start, spanMask: rackMask | spanFixedMask });
+        }
+        if (spanDead) continue;
+      }
+
+      // Check words only for lengths that have valid spans on this line
+      for (let len = 2; len <= BOARD_SIZE; len++) {
+        const spans = spansByLen[len];
+        if (spans.length === 0) continue;
+        const { words, masks } = dictIdx.byLen[len];
+
+        for (let wi = 0; wi < words.length; wi++) {
+          if ((wi & 1023) === 0 && performance.now() > deadline) return moves;
+          const wMask = masks[wi];
+          // Quick line-level bitmask reject
+          if (!popcountLe(wMask & ~lineAvailMask, blankCount)) continue;
+          const word = words[wi];
+
+          for (let si = 0; si < spans.length; si++) {
+            const sp = spans[si];
+            if (!popcountLe(wMask & ~sp.spanMask, blankCount)) continue;
+
+            // Verify fixed letters, cross-checks, and rack letter multiplicities
+            const start = sp.start;
+            needed.fill(0);
+            let blanksLeft = blankCount;
+            let ok = true;
+
+            for (let i = 0; i < len; i++) {
+              const bit = word.charCodeAt(i) - 65;
+              const fixed = lineChars[start + i];
+              if (fixed !== -1) {
+                if (fixed !== bit) { ok = false; break; }
+              } else {
+                if ((lineChecks[start + i] & (1 << bit)) === 0) { ok = false; break; }
+                needed[bit]++;
+                if (needed[bit] > rackCounts[bit]) {
+                  if (blanksLeft > 0) blanksLeft--;
+                  else { ok = false; break; }
+                }
+              }
+            }
+            if (!ok) continue;
+
+            const sr = dr === 0 ? lineIdx : start;
+            const sc = dr === 0 ? start : lineIdx;
+            recordCandidate(word, sr, sc, dr, dc);
+            if (moves.length >= maxMoves) return moves;
+          }
+        }
+      }
+    }
+  }
+
+  return moves;
+}
+
+/**
+ * Choose an AI action ({ type: 'play', placements, word, score } | { type: 'swap', tileIds } | { type: 'pass' })
+ * tailored to difficulty ('easy' | 'medium' | 'hard').
+ */
+export function chooseAiAction(state, aiPlayerIndex, dictionary, difficulty = 'medium', rng = Math.random) {
+  const rack = state.players[aiPlayerIndex]?.rack || [];
+  if (rack.length === 0) return { type: 'pass' };
+
+  const moves = generateAllLegalMoves(state.board, rack, dictionary);
+
+  if (moves.length > 0) {
+    // Sort ascending by tactical strength
+    moves.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      const leaveA = a.keptBlank * 6 + a.keptS * 3;
+      const leaveB = b.keptBlank * 6 + b.keptS * 3;
+      if (leaveA !== leaveB) return leaveA - leaveB;
+      return a.usedCount - b.usedCount;
+    });
+
+    if (difficulty === 'hard') {
+      const best = moves[moves.length - 1];
+      // If stuck with a terrible <=5pt play and plenty of tiles in bag, swap bad tiles
+      if (best.score <= 5 && state.bag.length >= MIN_BAG_FOR_SWAP && rack.length >= 5) {
+        const swapIds = pickTilesToSwap(rack);
+        if (swapIds.length > 0) return { type: 'swap', tileIds: swapIds };
+      }
+      return { type: 'play', ...best };
+    }
+
+    if (difficulty === 'easy') {
+      // Friendly casual bot: prefers 2-5 letter words in the lower-mid scoring band
+      const gentle = moves.filter((m) => m.score <= 22 && m.word.length <= 6);
+      const pool = gentle.length > 0 ? gentle : moves.slice(0, Math.max(1, Math.ceil(moves.length * 0.45)));
+      const lo = Math.floor(pool.length * 0.25);
+      const hi = Math.max(lo + 1, Math.floor(pool.length * 0.85));
+      const pick = pool[lo + Math.floor(rng() * (hi - lo))];
+      return { type: 'play', ...pick };
+    }
+
+    // Medium: solid competitive play around 65th–88th percentile
+    const lo = Math.floor(moves.length * 0.65);
+    const hi = Math.max(lo + 1, Math.floor(moves.length * 0.9));
+    const pick = moves[lo + Math.floor(rng() * (hi - lo))];
+    return { type: 'play', ...pick };
+  }
+
+  // No legal play -> swap if allowed, otherwise pass
+  if (state.bag.length >= MIN_BAG_FOR_SWAP) {
+    const swapIds = pickTilesToSwap(rack);
+    if (swapIds.length > 0) return { type: 'swap', tileIds: swapIds };
+  }
+  return { type: 'pass' };
+}
+
+function pickTilesToSwap(rack) {
+  // Keep blanks and flexible letters (S, E, R, T, A, N, I); swap clunky letters first
+  const KEEP = new Set(['S', 'E', 'R', 'T', 'A', 'N', 'I']);
+  const scored = rack.map((t) => ({
+    id: t.id,
+    keepScore: t.isBlank ? 100 : KEEP.has(t.letter) ? 10 : t.points >= 4 ? 2 : 5,
+  }));
+  scored.sort((a, b) => a.keepScore - b.keepScore);
+  const swapCount = Math.min(4, Math.max(1, scored.filter((s) => s.keepScore < 100).length));
+  return scored.slice(0, swapCount).map((s) => s.id);
+}

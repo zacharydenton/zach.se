@@ -35,6 +35,10 @@ import {
   normalizeRoomCode,
   buildRoomUrl,
 } from '../../static/scrabble/js/room-code.js';
+import {
+  generateAllLegalMoves,
+  chooseAiAction,
+} from '../../static/scrabble/js/ai.js';
 import { generateQrMatrix, renderQrSvg } from '../../static/scrabble/js/qr.js';
 import { extractWordsAtCell } from '../../static/scrabble/js/definitions.js';
 import {
@@ -564,6 +568,52 @@ test('Push directory & new-game pings: upsert, privacy, rate limiting, and serve
   assert.equal(inv.url, 'https://zach.se/scrabble/#room=ABCD-1234');
   const remPay = buildPingPayload({ fromName: 'Zach', roomId: 'ABCD-1234', kind: 'rematch' });
   assert.equal(remPay.title, 'Zach wants a rematch');
+});
+
+test('AI player: generates valid SOWPODS moves across difficulties, handles blanks, and plays clean multi-turn games', () => {
+  const rng = makeRng(777);
+  let state = createGame({
+    roomId: 'AI-TEST',
+    hostName: 'AI-Hard',
+    guestName: 'AI-Easy',
+    mode: 'auto',
+    startingPlayer: 0,
+    rng,
+  });
+
+  // Ensure a blank tile is tested on opening move
+  state.players[0].rack[0] = makeTile(900, '_');
+  const easyOpen = chooseAiAction(state, 0, loadedDict, 'easy', rng);
+  const hardOpen = chooseAiAction(state, 0, loadedDict, 'hard', rng);
+  assert.equal(easyOpen.type, 'play');
+  assert.equal(hardOpen.type, 'play');
+  assert.ok(hardOpen.score >= easyOpen.score, `Expected hard (${hardOpen.score}) >= easy (${easyOpen.score})`);
+
+  // Play 8 full AI vs AI turns (hard vs medium) and assert every single move is legal
+  for (let i = 0; i < 8 && state.status === 'playing'; i++) {
+    const idx = state.turn;
+    const diff = idx === 0 ? 'hard' : 'medium';
+    const act = chooseAiAction(state, idx, loadedDict, diff, rng);
+    let res;
+    if (act.type === 'play') {
+      res = applyPlay(state, idx, act.placements, loadedDict, rng);
+    } else if (act.type === 'swap') {
+      res = applySwap(state, idx, act.tileIds, rng);
+    } else {
+      res = applyPass(state, idx);
+    }
+    assert.equal(res.ok, true, `AI move failed on turn ${i}: ${res.error}`);
+    state = res.state;
+  }
+  assert.ok(state.players[0].score + state.players[1].score > 0);
+
+  // When rack cannot form any word and bag is empty, AI passes cleanly
+  const stuck = createGame({ startingPlayer: 0, rng });
+  stuck.bag = [];
+  stuck.players[0].rack = [makeTile(950, 'V'), makeTile(951, 'V'), makeTile(952, 'Q')];
+  assert.equal(generateAllLegalMoves(stuck.board, stuck.players[0].rack, loadedDict).length, 0);
+  const passAct = chooseAiAction(stuck, 0, loadedDict, 'hard', rng);
+  assert.equal(passAct.type, 'pass');
 });
 
 test('QR generator: produces valid square matrix and SVG for room URL', () => {

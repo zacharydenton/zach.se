@@ -298,6 +298,20 @@ input, button { font-family: inherit; }
 
 .danger-icon { color: var(--danger); }
 
+.ai-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.btn-ai {
+  padding: 9px 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.btn-ai:active { color: var(--text); }
+
 .join-row {
   display: flex;
   gap: 8px;

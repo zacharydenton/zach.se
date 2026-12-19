@@ -9,7 +9,7 @@
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=20">
+  <link rel="stylesheet" href="css/style.css?v=21">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -55,6 +55,12 @@
           </div>
 
           <button id="create-room-btn" class="btn btn-primary" type="button">New Game</button>
+
+          <div class="ai-row" role="group" aria-label="Play vs AI">
+            <button type="button" class="btn btn-secondary btn-ai" data-ai="easy">vs Easy</button>
+            <button type="button" class="btn btn-secondary btn-ai" data-ai="medium">vs Med</button>
+            <button type="button" class="btn btn-secondary btn-ai" data-ai="hard">vs Hard</button>
+          </div>
 
           <form id="join-code-form" class="join-row">
             <input
@@ -380,6 +386,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=20"></script>
+  <script type="module" src="js/app.js?v=21"></script>
 </body>
 </html>
