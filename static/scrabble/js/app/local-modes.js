@@ -3,7 +3,9 @@
 import { getDictionary } from '../dictionary.js';
 import { lexiconOf } from '../lexicons.js';
 import { createGame, applyPlay, applySwap, applyPass, applyChallenge, acceptPendingEndGame, serializeForPlayer } from '../game.js';
-import { AI_DIFFICULTIES, chooseAiAction } from '../ai.js';
+import { AI_DIFFICULTIES, DEFAULT_TARGET_PER_TURN, chooseAiAction } from '../ai.js';
+import { listArchivedGames } from '../archive.js';
+import { playerLevel } from '../analysis.js';
 
 export class LocalModes {
   _clearAiTimer() {
@@ -17,6 +19,8 @@ export class LocalModes {
     this._enterMode('ai', 'ai');
     this.aiDifficulty = AI_DIFFICULTIES[difficulty] ? difficulty : 'medium';
     const aiCfg = AI_DIFFICULTIES[this.aiDifficulty];
+    this.matchTarget = null;
+    if (this.aiDifficulty === 'matched') this._loadPlayerLevel();
 
     this.myIndex = 0;
     this.myName = name || 'P1';
@@ -39,6 +43,15 @@ export class LocalModes {
         { guestJoined: true }
       );
     this._commitLocalState(state);
+  }
+
+  // The matched AI aims at the player's average points per turn over their last 10 AI games
+  async _loadPlayerLevel() {
+    try {
+      this.matchTarget = playerLevel(await listArchivedGames(50));
+    } catch {
+      this.matchTarget = null;
+    }
   }
 
   _startPassPlay({ names, mode = 'auto', resumeState = null, resumeSeries = null }) {
@@ -167,7 +180,9 @@ export class LocalModes {
     }
 
     const aiName = state.players[1]?.name || 'AI';
-    const act = chooseAiAction(state, 1, dict, this.aiDifficulty);
+    const act = chooseAiAction(state, 1, dict, this.aiDifficulty, Math.random, {
+      targetPerTurn: this.matchTarget ?? DEFAULT_TARGET_PER_TURN,
+    });
     let res;
     if (act.type === 'play') {
       res = applyPlay(state, 1, act.placements, dict);

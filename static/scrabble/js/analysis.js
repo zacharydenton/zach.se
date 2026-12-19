@@ -144,3 +144,31 @@ export function summarizeReview(turns, playerIndex) {
     bingosFound,
   };
 }
+
+/**
+ * A player's points per turn in one game (their scored plays ÷ their turns, swaps and passes included).
+ * Returns null when they had no turns.
+ */
+export function pointsPerTurn(history, playerIndex) {
+  let points = 0, turns = 0;
+  for (const h of history || []) {
+    if (h.playerIndex !== playerIndex || !['play', 'swap', 'pass'].includes(h.type)) continue;
+    turns++;
+    if (h.type === 'play') points += h.score || 0;
+  }
+  return turns ? points / turns : null;
+}
+
+/**
+ * The player's level for the matched AI: average points per turn over their last `limit` finished
+ * AI games (archive entries, newest first). Returns null with no history.
+ */
+export function playerLevel(archiveEntries, limit = 10) {
+  const rates = archiveEntries
+    .filter((e) => e.role === 'ai' && e.state?.status === 'finished')
+    .slice(0, limit)
+    .map((e) => pointsPerTurn(e.state.history, e.myIndex ?? 0))
+    .filter((r) => r !== null);
+  if (!rates.length) return null;
+  return rates.reduce((a, b) => a + b, 0) / rates.length;
+}

@@ -308,3 +308,52 @@ test('puzzles: stars, share text, attempts and streaks', () => {
   assert.equal(streak(prog, '2027-01-03'), 2); // today not played yet: streak still alive
   assert.equal(streak(prog, '2027-01-04'), 0);
 });
+
+// ---------- Matched AI ----------
+import { matchedTarget, DEFAULT_TARGET_PER_TURN } from '../../static/scrabble/js/ai.js';
+import { pointsPerTurn, playerLevel } from '../../static/scrabble/js/analysis.js';
+
+test('matched AI: scores close to the target level; target adapts to the score gap', () => {
+  const st = (a, b) => ({ players: [{ score: a }, { score: b }] });
+  assert.equal(matchedTarget(st(0, 0), 1, 20, () => 0.5), 20);
+  assert.ok(matchedTarget(st(100, 0), 1, 20, () => 0.5) > 20); // AI trailing by 100 aims higher
+  assert.ok(matchedTarget(st(0, 100), 1, 20, () => 0.5) < 20); // AI leading by 100 aims lower
+  assert.equal(matchedTarget(st(0, 0), 1, 0, () => 0.5), DEFAULT_TARGET_PER_TURN);
+
+  for (const target of [12, 24]) {
+    let points = 0, turns = 0;
+    for (let g = 0; g < 3; g++) {
+      let x = g + target;
+      const rng = () => ((x = (x * 1664525 + 1013904223) % 4294967296) / 4294967296);
+      let s = Object.assign(createGame({ roomId: 'ABCD-EFGH', rng }), { guestJoined: true });
+      for (let i = 0; i < 50 && s.status === 'playing'; i++) {
+        const a = chooseAiAction(s, s.turn, collins, 'matched', rng, { targetPerTurn: target });
+        const action = a.type === 'play' ? { type: 'PLAY', playerIndex: s.turn, placements: a.placements }
+          : a.type === 'swap' ? { type: 'SWAP', playerIndex: s.turn, tileIds: a.tileIds } : { type: 'PASS', playerIndex: s.turn };
+        s = applyAction(s, action, { dictionary: collins }).state;
+      }
+      for (const p of [0, 1]) {
+        const r = pointsPerTurn(s.history, p);
+        const n = s.history.filter((h) => h.playerIndex === p && ['play', 'swap', 'pass'].includes(h.type)).length;
+        points += r * n;
+        turns += n;
+      }
+    }
+    const avg = points / turns;
+    assert.ok(Math.abs(avg - target) <= target * 0.3, `target ${target}: averaged ${avg.toFixed(1)}`);
+  }
+});
+
+test('matched AI: player level is the average points per turn over recent finished AI games', () => {
+  const hist = [
+    { type: 'play', playerIndex: 0, score: 30 },
+    { type: 'play', playerIndex: 1, score: 99 },
+    { type: 'pass', playerIndex: 0 },
+  ];
+  assert.equal(pointsPerTurn(hist, 0), 15);
+  assert.equal(pointsPerTurn([], 0), null);
+  const entry = (role, h, status = 'finished') => ({ role, myIndex: 0, state: { status, history: h } });
+  assert.equal(playerLevel([]), null);
+  assert.equal(playerLevel([entry('ai', hist), entry('host', [{ type: 'play', playerIndex: 0, score: 90 }])]), 15);
+  assert.equal(playerLevel([entry('ai', hist), entry('ai', [{ type: 'play', playerIndex: 0, score: 25 }])]), 20);
+});

@@ -3,6 +3,7 @@
 import { MIN_BAG_FOR_SWAP } from '../constants.js';
 import { lexiconOf, lexiconLabel } from '../lexicons.js';
 import { AI_DIFFICULTIES } from '../ai.js';
+import { pointsPerTurn } from '../analysis.js';
 import { extractWordsAtCell, fetchDefinition } from '../definitions.js';
 import { fetchPushPlayers, fetchGlobalHiscores } from '../cloud-room.js';
 import { h } from './util.js';
@@ -190,6 +191,15 @@ export class Modals {
       scoreEl.style.cssText = 'font-size:22px;font-variant-numeric:tabular-nums';
       row.append(h('span', '', h('strong', '', p.name)), scoreEl);
       this.gameoverScores.appendChild(row);
+    }
+
+    if (this.isAiGame && this.aiDifficulty === 'matched') {
+      const rate = pointsPerTurn(view.history, view.myIndex);
+      if (rate !== null) {
+        const avg = this.matchTarget;
+        this.gameoverScores.appendChild(h('div', 'gameover-level',
+          `You: ${rate.toFixed(1)} pts/turn this game` + (avg ? ` · ${avg.toFixed(1)} average` : '')));
+      }
     }
 
     this._renderSeriesUi();

@@ -300,7 +300,7 @@ input, button { font-family: inherit; }
 
 .ai-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
 }
 
@@ -1873,3 +1873,4 @@ button.bag-chip::after { content: ' ›'; }
 .puzzle-actions { flex-wrap: wrap; }
 .puzzle-answers { display: flex; flex-direction: column; gap: 8px; }
 .review-row.puzzle-answer { grid-template-columns: 1fr 44px; }
+.gameover-level { text-align: center; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }

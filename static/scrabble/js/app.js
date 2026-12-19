@@ -827,7 +827,9 @@ class ScrabbleApp {
       lexicon: lexiconOf(state),
       finishedAt: Date.now(),
       hintsUsed: this.hintsUsed.get(view.gameId) || 0,
-    }).catch(() => {});
+    })
+      .then(() => this.aiDifficulty === 'matched' && this._loadPlayerLevel())
+      .catch(() => {});
   }
 
   _updateChallengePill() {

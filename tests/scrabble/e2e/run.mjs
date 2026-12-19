@@ -263,6 +263,20 @@ try {
     await D.p.waitForSelector('#puzzle-modal:not(.hidden)', { timeout: 5000 }).catch(() => {});
     await D.p.screenshot({ path: `${process.env.SHOTS}/puzzle.png` });
   }
+
+  // ---------- K. Matched AI plays at the player's level ----------
+  const M = await ctx();
+  await waitDict(M.p);
+  await M.p.click('.btn-ai[data-ai="matched"]');
+  await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  for (let i = 0; i < 3; i++) {
+    await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState.turn === 0, null, { timeout: 15000 });
+    await playTurn(M.p);
+  }
+  await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState.turn === 0, null, { timeout: 15000 });
+  const aiTurns = await app(M.p, () => window.__scrabbleApp.canonicalState.history.filter((h) => h.playerIndex === 1).length);
+  const label = await M.p.textContent('#hud-p1-name');
+  ok('K1 matched AI game plays', aiTurns >= 3 && label === 'AI · Match', `${aiTurns} AI turns, ${label}`);
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
 } finally {

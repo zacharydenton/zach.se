@@ -12,7 +12,22 @@ export const AI_DIFFICULTIES = Object.freeze({
   easy: { id: 'easy', name: 'AI · Easy', label: 'Easy' },
   medium: { id: 'medium', name: 'AI · Med', label: 'Med' },
   hard: { id: 'hard', name: 'AI · Hard', label: 'Hard' },
+  matched: { id: 'matched', name: 'AI · Match', label: 'Match' },
 });
+
+export const DEFAULT_TARGET_PER_TURN = 18;
+
+/**
+ * Points per turn the matched AI aims for: the player's level, nudged up when the AI trails by more
+ * than 40 and down when it leads by more than 40, with ±20% randomness so it isn't predictable.
+ */
+export function matchedTarget(state, aiPlayerIndex, targetPerTurn = DEFAULT_TARGET_PER_TURN, rng = Math.random) {
+  const lead = state.players[aiPlayerIndex].score - state.players[1 - aiPlayerIndex].score;
+  let target = targetPerTurn > 0 ? targetPerTurn : DEFAULT_TARGET_PER_TURN;
+  if (lead < -40) target *= 1.15;
+  else if (lead > 40) target *= 0.85;
+  return target * (0.8 + 0.4 * rng());
+}
 
 function wordBitmask(word) {
   let mask = 0;
@@ -374,7 +389,7 @@ export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = Infi
  * Choose an AI action ({ type: 'play', placements, word, score } | { type: 'swap', tileIds } | { type: 'pass' })
  * tailored to difficulty ('easy' | 'medium' | 'hard').
  */
-export function chooseAiAction(state, aiPlayerIndex, dictionary, difficulty = 'medium', rng = Math.random) {
+export function chooseAiAction(state, aiPlayerIndex, dictionary, difficulty = 'medium', rng = Math.random, options = {}) {
   const rack = state.players[aiPlayerIndex]?.rack || [];
   if (rack.length === 0) return { type: 'pass' };
 
@@ -398,6 +413,21 @@ export function chooseAiAction(state, aiPlayerIndex, dictionary, difficulty = 'm
         if (swapIds.length > 0) return { type: 'swap', tileIds: swapIds };
       }
       return { type: 'play', ...best };
+    }
+
+    if (difficulty === 'matched') {
+      const best = moves[moves.length - 1];
+      if (best.score <= 5 && state.bag.length >= MIN_BAG_FOR_SWAP && rack.length >= 5) {
+        const swapIds = pickTilesToSwap(rack);
+        if (swapIds.length > 0) return { type: 'swap', tileIds: swapIds };
+      }
+      const target = matchedTarget(state, aiPlayerIndex, options.targetPerTurn, rng);
+      // Closest score to the target; among equals, the later (stronger-leave) move in the sorted list
+      let pick = moves[0];
+      for (const m of moves) {
+        if (Math.abs(m.score - target) <= Math.abs(pick.score - target)) pick = m;
+      }
+      return { type: 'play', ...pick };
     }
 
     if (difficulty === 'easy') {
