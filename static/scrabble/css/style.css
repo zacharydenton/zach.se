@@ -1684,3 +1684,154 @@ input, button { font-family: inherit; }
 @media (min-width: 640px) {
   .modal-backdrop { align-items: center; }
 }
+
+/* ==================== TILE TRACKER ==================== */
+button.bag-chip {
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+button.bag-chip::after { content: ' ›'; }
+
+.tracker-body { display: flex; flex-direction: column; gap: 12px; }
+.tracker-summary { display: flex; flex-wrap: wrap; gap: 6px; }
+.tracker-chip {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.tracker-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+}
+.tracker-tile {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 5px;
+  background: var(--tile-bg);
+  border: 1px solid var(--tile-border);
+  box-shadow: inset 0 -2px 0 var(--tile-edge);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tile-ink);
+}
+.tracker-letter { font-weight: 700; font-size: 17px; }
+.tracker-count {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.tracker-tile.gone { opacity: 0.28; box-shadow: none; }
+
+/* ==================== MINI BOARD (review / replay / puzzle) ==================== */
+.mb-grid {
+  display: grid;
+  grid-template-columns: repeat(15, 1fr);
+  gap: 1px;
+  padding: 2px;
+  background: var(--board-frame);
+  border-radius: 6px;
+  aspect-ratio: 1;
+  width: 100%;
+}
+.mb-cell {
+  position: relative;
+  background: var(--cell-empty);
+  border-radius: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-sans);
+}
+.mb-cell.prem-TW { background: var(--cell-tw); color: rgba(255, 255, 255, 0.9); }
+.mb-cell.prem-DW { background: var(--cell-dw); color: #6e2b27; }
+.mb-cell.prem-TL { background: var(--cell-tl); color: rgba(255, 255, 255, 0.9); }
+.mb-cell.prem-DL { background: var(--cell-dl); color: #264761; }
+.mb-cell.prem-CENTER { background: var(--cell-center); color: #6e2b27; }
+.mb-label { font-size: 6px; font-weight: 600; line-height: 1; }
+.mb-cell.has-tile .mb-label { visibility: hidden; }
+.mb-tile {
+  position: absolute;
+  inset: 0;
+  border-radius: 1.5px;
+  background: var(--tile-bg);
+  border: 1px solid var(--tile-border);
+  color: var(--tile-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: clamp(8px, 2.4vw, 13px);
+  line-height: 1;
+}
+.mb-tile.is-blank { color: var(--tile-blank); }
+.mb-pts { position: absolute; right: 1px; bottom: 0; font-size: 5px; font-weight: 600; }
+.mb-tile.mb-played { background: #fff3c4; border-color: var(--amber); }
+.mb-tile.mb-best { background: #dcefe4; border: 1.5px dashed var(--accent); color: var(--accent); }
+.mb-cell.mb-hl .mb-tile { border-color: var(--amber); }
+.mb-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+.mb-swatch.mb-played { background: #fff3c4; border: 1px solid var(--amber); }
+.mb-swatch.mb-best { background: #dcefe4; border: 1.5px dashed var(--accent); }
+
+/* ==================== REVIEW ==================== */
+.review-sheet { max-height: 92dvh; gap: 10px; }
+.review-tabs { flex: 1; margin-right: 8px; }
+.review-summary { display: flex; gap: 6px; }
+.review-stat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 4px;
+  border-radius: 8px;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+.review-stat strong { font-size: 17px; }
+.review-stat span { font-size: 11px; color: var(--muted); }
+.review-show .seg-btn { padding: 6px; font-size: 13px; }
+.review-show .seg-btn:disabled { opacity: 0.4; }
+.review-list { display: flex; flex-direction: column; gap: 4px; }
+.review-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 1fr 34px;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--surface);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.review-row.selected { border-color: var(--accent); background: var(--card); }
+.review-rack { font-family: ui-monospace, monospace; font-size: 12px; letter-spacing: 0.04em; color: var(--muted); }
+.review-played, .review-best { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-best { color: var(--accent); }
+.review-row.perfect .review-best { color: var(--muted); }
+.review-lost { text-align: right; font-weight: 700; color: #b64640; font-variant-numeric: tabular-nums; }
+.review-bingo { margin-left: 4px; color: var(--amber); }
+.review-bingo.missed { color: var(--accent); }
+.review-progress { height: 6px; border-radius: 3px; background: var(--surface); overflow: hidden; }
+.review-progress-bar { height: 100%; width: 0; background: var(--accent); transition: width 0.2s ease; }
+.muted { color: var(--muted); font-size: 13px; }

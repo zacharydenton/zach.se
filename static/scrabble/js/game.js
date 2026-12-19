@@ -66,6 +66,21 @@ function cloneTile(tile) {
   return { ...tile };
 }
 
+// Compact, public record of a rack: letters in rack order, '_' for blanks (e.g. "AEIRST_").
+export function rackLetters(rack) {
+  return rack.map((t) => (t.isBlank ? '_' : t.letter)).join('');
+}
+
+// Compact record of placed tiles for history: the letter shown on the board (assigned letter for blanks).
+export function compactPlacements(placements) {
+  return placements.map(({ row, col, tile }) => ({
+    row,
+    col,
+    letter: tile.isBlank ? tile.assignedLetter : tile.letter,
+    isBlank: Boolean(tile.isBlank),
+  }));
+}
+
 export function createGame({
   roomId = '',
   hostName = 'Player 1',
@@ -201,6 +216,8 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary) {
     words: wordNames,
     score: moveResult.totalScore,
     isBingo: moveResult.isBingo,
+    placements: compactPlacements(placements),
+    rackBefore: rackLetters(player.rack),
   });
 
   next.seq += 1;
@@ -311,6 +328,8 @@ export function applyChallenge(state, challengerIndex, dictionary, rng = rngFor(
       playerIndex: challengerIndex,
       playerName: challenger.name,
       invalidWords,
+      targetIndex: offenderIndex,
+      removed: compactPlacements(state.lastMove.placements),
     });
     next.seq += 1;
     // Turn stays with challenger (unless 6 consecutive scoreless turns reached)
@@ -417,6 +436,7 @@ export function applySwap(state, playerIndex, tileIds, rng = rngFor(state, 'swap
     playerIndex,
     playerName: player.name,
     count: toReturn.length,
+    rackBefore: rackLetters(state.players[playerIndex].rack),
   });
 
   next.seq += 1;
@@ -457,6 +477,7 @@ export function applyPass(state, playerIndex) {
     type: 'pass',
     playerIndex,
     playerName: player.name,
+    rackBefore: rackLetters(player.rack),
   });
 
   next.seq += 1;
@@ -526,7 +547,14 @@ export function serializeForPlayer(state, playerIndex) {
           drawnTileIds: undefined,
         }
       : null,
-    history: state.history,
+    // Opponent's pre-move racks stay private until the game is over (racks are revealed then anyway)
+    history: isFinished
+      ? state.history
+      : state.history.map((h) => {
+          if (h.playerIndex === playerIndex || h.rackBefore === undefined) return h;
+          const { rackBefore, ...rest } = h;
+          return rest;
+        }),
     endSummary: state.endSummary,
     myIndex: playerIndex,
     myRack: state.players[playerIndex].rack,

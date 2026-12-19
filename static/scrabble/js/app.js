@@ -11,15 +11,20 @@ import { applyAction } from './replay.js';
 import { validateGameState } from './state-schema.js';
 import { STORAGE_KEY, mixin } from './app/util.js';
 import { SoundFX } from './app/sound.js';
+import { archiveGame } from './archive.js';
+import { lexiconOf } from './lexicons.js';
 import { PushUi } from './app/push-ui.js';
 import { Modals } from './app/modals.js';
 import { LocalModes } from './app/local-modes.js';
 import { LanMode } from './app/lan-mode.js';
 import { OnlineMode } from './app/online-mode.js';
+import { Insights } from './app/insights.js';
 
 class ScrabbleApp {
   constructor() {
     this.sound = new SoundFX();
+    this.archivedGameIds = new Set();
+    this.hintsUsed = new Map(); // gameId -> hints used in this session
     this.room = null;
     this.role = null; // 'host' | 'guest' | 'ai' | 'passplay' | 'lan-host' | 'lan-guest'
     this.localKind = null; // null = online room; see isLocalGame
@@ -119,6 +124,15 @@ class ScrabbleApp {
     this.btnRecall = document.getElementById('btn-recall');
     this.btnPlay = document.getElementById('btn-play');
     this.btnShuffle = document.getElementById('btn-shuffle');
+    this.hintBtn = document.getElementById('btn-hint');
+    this.trackerModal = document.getElementById('tracker-modal');
+    this.trackerBody = document.getElementById('tracker-body');
+    this.reviewModal = document.getElementById('review-modal');
+    this.reviewTabs = document.getElementById('review-tabs');
+    this.reviewSummary = document.getElementById('review-summary');
+    this.reviewBoardWrap = document.getElementById('review-board');
+    this.reviewLegend = document.getElementById('review-legend');
+    this.reviewList = document.getElementById('review-list');
 
     this.toastEl = document.getElementById('toast');
 
@@ -224,6 +238,19 @@ class ScrabbleApp {
   }
 
   _bindGameButtons() {
+    this.hintBtn.addEventListener('click', () => this._useHint());
+    this.infoBagCount.addEventListener('click', () => this._openTracker());
+    document.getElementById('tracker-close-btn').addEventListener('click', () => this.trackerModal.classList.add('hidden'));
+    document.getElementById('review-btn').addEventListener('click', () => this._openReview());
+    document.getElementById('review-close-btn').addEventListener('click', () => this._closeReview());
+    for (const modal of [this.trackerModal, this.reviewModal]) {
+      modal.addEventListener('click', (e) => {
+        if (e.target !== modal) return;
+        if (modal === this.reviewModal) this._closeReview();
+        else modal.classList.add('hidden');
+      });
+    }
+
     this.btnShuffle.addEventListener('click', () => {
       this.boardUI.shuffleRack();
       this.sound.play('select');
@@ -749,16 +776,34 @@ class ScrabbleApp {
 
     this._updateChallengePill();
     this._updateMovePill(this.boardUI.getPendingPlacements());
+    this._updateHintButton();
 
     if (isNewTurnForMe) {
       this.sound.play('turn');
     }
 
     if (view.status === 'finished') {
+      this._archiveFinished(view);
       this._showGameOverModal(view);
     } else {
       this.gameoverModal.classList.add('hidden');
     }
+  }
+
+  // Keep every finished game locally for review, replays and study (idempotent per gameId).
+  _archiveFinished(view) {
+    if (!view?.gameId || this.archivedGameIds.has(view.gameId)) return;
+    this.archivedGameIds.add(view.gameId);
+    const state = this.canonicalState?.gameId === view.gameId ? this.canonicalState : view;
+    archiveGame({
+      gameId: view.gameId,
+      state: structuredClone(state),
+      role: this.role,
+      myIndex: view.myIndex,
+      lexicon: lexiconOf(state),
+      finishedAt: Date.now(),
+      hintsUsed: this.hintsUsed.get(view.gameId) || 0,
+    }).catch(() => {});
   }
 
   _updateChallengePill() {
@@ -868,7 +913,7 @@ class ScrabbleApp {
   }
 }
 
-mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode);
+mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights);
 
 window.addEventListener('DOMContentLoaded', () => {
   window.__scrabbleApp = new ScrabbleApp();

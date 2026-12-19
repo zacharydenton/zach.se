@@ -163,6 +163,49 @@ try {
   if (t0 === 0) await playTurn(A.p);
   await A.p.waitForFunction(() => window.__scrabbleApp.canonicalState.turn === 0 && window.__scrabbleApp.canonicalState.seq > 1, null, { timeout: 10000 });
   ok('G2 AI hard moves offline', true);
+
+  // ---------- H. Tile tracker, hint, post-game review (AI game) ----------
+  const R = await ctx();
+  await waitDict(R.p);
+  await R.p.click('.btn-ai[data-ai="easy"]');
+  await R.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  await R.p.waitForFunction(() => window.__scrabbleApp.view?.turn === window.__scrabbleApp.view?.myIndex, null, { timeout: 15000 });
+  ok('H1 hint button shown on my turn vs AI', await R.p.isVisible('#btn-hint'));
+  await R.p.click('#btn-hint');
+  await R.p.waitForFunction(() => /Best play: \d+ pts/.test(document.getElementById('toast').textContent), null, { timeout: 10000 });
+  await R.p.click('#btn-hint');
+  await R.p.waitForFunction(() => /(row|column) /.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
+  ok('H2 hint gives score then location', true, await R.p.textContent('#toast'));
+  await R.p.click('#menu-btn');
+  await R.p.click('#info-bag-count');
+  const tracker = await app(R.p, () => {
+    const v = window.__scrabbleApp.view;
+    const shown = Number(document.querySelector('.tracker-chip').textContent.split(' ')[0]);
+    return { shown, expected: v.bagCount + v.opponentRackCount };
+  });
+  ok('H3 tile tracker unseen = bag + opponent rack', tracker.shown === tracker.expected, JSON.stringify(tracker));
+  await R.p.screenshot({ path: process.env.SHOTS ? `${process.env.SHOTS}/tracker.png` : '/dev/null' });
+  await R.p.click('#tracker-close-btn');
+  await R.p.click('#menu-close-btn');
+  // Play a few turns, then pass out the game
+  // Play the game out (my moves via the medium AI picker)
+  for (let i = 0; i < 80 && (await app(R.p, () => window.__scrabbleApp.canonicalState.status)) === 'playing'; i++) {
+    await R.p.waitForFunction(() => {
+      const st = window.__scrabbleApp.canonicalState;
+      return st.status !== 'playing' || (st.turn === 0 && !st.pendingEndGame);
+    }, null, { timeout: 20000 });
+    if ((await app(R.p, () => window.__scrabbleApp.canonicalState.status)) !== 'playing') break;
+    await playTurn(R.p);
+  }
+  await R.p.waitForSelector('#gameover-modal:not(.hidden)', { timeout: 15000 });
+  await R.p.click('#review-btn');
+  await R.p.waitForSelector('.review-row', { timeout: 30000 });
+  const rows = await R.p.$$eval('.review-row', (els) => els.length);
+  await R.p.click('.review-row');
+  const overlay = await R.p.$$eval('.mb-tile.mb-played, .mb-tile.mb-best', (els) => els.length);
+  await R.p.screenshot({ path: process.env.SHOTS ? `${process.env.SHOTS}/review.png` : '/dev/null' });
+  const archived = await R.p.evaluate(async () => (await (await import('./js/archive.js')).listArchivedGames()).length);
+  ok('H4 review lists my turns, shows moves on board, game archived', rows >= 4 && overlay > 0 && archived >= 1, `rows=${rows} overlay=${overlay} archived=${archived}`);
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
 } finally {

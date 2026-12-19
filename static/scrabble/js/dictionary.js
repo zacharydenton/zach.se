@@ -1,3 +1,5 @@
+import { lexiconFile } from './lexicons.js';
+
 // Async loader & decoder for front-coded, gzip-compressed SOWPODS dictionary (data/words.gz)
 
 const PREFIX_MAP = new Map([
@@ -109,3 +111,22 @@ export class Dictionary {
 }
 
 export const defaultDictionary = new Dictionary();
+
+const byFile = new Map([['words.gz', defaultDictionary]]);
+
+/** Load (once) and return the Dictionary for a lexicon id; unknown ids fall back to Collins. */
+export async function getDictionary(lexicon) {
+  const file = lexiconFile(lexicon);
+  let dict = byFile.get(file);
+  if (!dict) {
+    dict = new Dictionary();
+    byFile.set(file, dict);
+  }
+  return dict.load(`data/${file}`);
+}
+
+/** The Dictionary for a lexicon if it is already loaded, else null (synchronous). */
+export function getLoadedDictionary(lexicon) {
+  const dict = byFile.get(lexiconFile(lexicon));
+  return dict?.isLoaded() ? dict : null;
+}

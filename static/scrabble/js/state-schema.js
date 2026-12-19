@@ -58,6 +58,18 @@ function isValidHistoryEntry(h) {
   if (h.count !== undefined && !isInt(h.count)) return false;
   if (h.words !== undefined && !(Array.isArray(h.words) && h.words.every(isWord))) return false;
   if (h.invalidWords !== undefined && !(Array.isArray(h.invalidWords) && h.invalidWords.every(isWord))) return false;
+  if (h.isBingo !== undefined && typeof h.isBingo !== 'boolean') return false;
+  if (h.rackBefore !== undefined && !(typeof h.rackBefore === 'string' && /^[A-Z_]{0,7}$/.test(h.rackBefore))) return false;
+  if (h.targetIndex !== undefined && !isIdx(h.targetIndex)) return false;
+  for (const key of ['placements', 'removed']) {
+    if (h[key] === undefined) continue;
+    const list = h[key];
+    if (!Array.isArray(list) || list.length < 1 || list.length > RACK_SIZE) return false;
+    for (const p of list) {
+      if (!p || typeof p !== 'object' || !isCell(p.row) || !isCell(p.col)) return false;
+      if (typeof p.letter !== 'string' || !/^[A-Z]$/.test(p.letter) || typeof p.isBlank !== 'boolean') return false;
+    }
+  }
   return true;
 }
 
