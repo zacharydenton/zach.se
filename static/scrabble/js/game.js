@@ -1,0 +1,512 @@
+// Host-authoritative 1v1 Scrabble state machine
+
+import {
+  RACK_SIZE,
+  MAX_SCORELESS_TURNS,
+  MIN_BAG_FOR_SWAP,
+  createTileBag,
+  createEmptyBoard,
+} from './constants.js';
+import { validateAndScoreMove, findInvalidWords } from './rules.js';
+
+export function shuffle(arr, rng = Math.random) {
+  const copy = arr.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function drawTiles(bag, count) {
+  const n = Math.min(count, bag.length);
+  return bag.splice(0, n);
+}
+
+function rackPointSum(rack) {
+  return rack.reduce((sum, t) => sum + (t.isBlank ? 0 : t.points), 0);
+}
+
+function cloneTile(tile) {
+  return { ...tile };
+}
+
+export function createGame({
+  roomId = '',
+  hostName = 'Player 1',
+  guestName = 'Player 2',
+  mode = 'auto', // 'auto' | 'challenge'
+  startingPlayer = null,
+  rng = Math.random,
+} = {}) {
+  const bag = shuffle(createTileBag(), rng);
+  const hostRack = drawTiles(bag, RACK_SIZE);
+  const guestRack = drawTiles(bag, RACK_SIZE);
+  const firstTurn = startingPlayer === 0 || startingPlayer === 1
+    ? startingPlayer
+    : (rng() < 0.5 ? 0 : 1);
+
+  return {
+    gameId: `${Date.now().toString(36)}-${Math.floor(rng() * 1e6).toString(36)}`,
+    roomId,
+    mode: mode === 'challenge' ? 'challenge' : 'auto',
+    seq: 1,
+    board: createEmptyBoard(),
+    bag,
+    players: [
+      { index: 0, name: hostName || 'Player 1', score: 0, rack: hostRack },
+      { index: 1, name: guestName || 'Player 2', score: 0, rack: guestRack },
+    ],
+    turn: firstTurn,
+    status: 'playing', // 'playing' | 'finished'
+    consecutiveScorelessTurns: 0,
+    lastMove: null,
+    pendingEndGame: false, // True in challenge mode when a player went out and opponent hasn't accepted/challenged yet
+    history: [],
+    endSummary: null,
+  };
+}
+
+/**
+ * Apply a tile placement move by playerIndex (0 = host, 1 = guest).
+ * Mutates nothing on error; returns { ok, error?, state, moveResult? }.
+ */
+export function applyPlay(state, playerIndex, rawPlacements, dictionary, rng = Math.random) {
+  if (state.status !== 'playing') {
+    return { ok: false, error: 'Game is already over.' };
+  }
+  if (state.pendingEndGame) {
+    return { ok: false, error: 'Accept or challenge the final move first.' };
+  }
+  if (state.turn !== playerIndex) {
+    return { ok: false, error: 'It is not your turn.' };
+  }
+
+  const player = state.players[playerIndex];
+  const rackById = new Map(player.rack.map((t) => [t.id, t]));
+  const usedIds = new Set();
+  const placements = [];
+
+  for (const p of rawPlacements) {
+    const tileId = p.tileId ?? p.tile?.id;
+    const rackTile = rackById.get(tileId);
+    if (!rackTile) {
+      return { ok: false, error: 'Tile is not in your rack.' };
+    }
+    if (usedIds.has(tileId)) {
+      return { ok: false, error: 'Duplicate tile in move.' };
+    }
+    usedIds.add(tileId);
+    const placedTile = cloneTile(rackTile);
+    if (placedTile.isBlank) {
+      placedTile.assignedLetter = (p.assignedLetter ?? p.tile?.assignedLetter ?? '').toUpperCase();
+    }
+    placements.push({ row: p.row, col: p.col, tile: placedTile });
+  }
+
+  const moveResult = validateAndScoreMove(state.board, placements);
+  if (!moveResult.valid) {
+    return { ok: false, error: moveResult.error };
+  }
+
+  if (state.mode === 'auto') {
+    if (!dictionary || !dictionary.isLoaded()) {
+      return { ok: false, error: 'Dictionary is still loading. Try again in a moment.' };
+    }
+    const invalidWords = findInvalidWords(moveResult.words, dictionary);
+    if (invalidWords.length > 0) {
+      return {
+        ok: false,
+        error: `Not in dictionary: ${invalidWords.join(', ')}`,
+        invalidWords,
+      };
+    }
+  }
+
+  // Commit move onto a cloned state
+  const next = structuredClone(state);
+  const nextPlayer = next.players[playerIndex];
+
+  for (const { row, col, tile } of placements) {
+    next.board[row][col] = tile;
+  }
+
+  // Remove played tiles from rack & draw replacements
+  nextPlayer.rack = nextPlayer.rack.filter((t) => !usedIds.has(t.id));
+  const drawnTiles = drawTiles(next.bag, usedIds.size);
+  nextPlayer.rack.push(...drawnTiles);
+  nextPlayer.score += moveResult.totalScore;
+
+  const prevScorelessTurns = next.consecutiveScorelessTurns;
+  next.consecutiveScorelessTurns = 0;
+
+  const wordNames = moveResult.words.map((w) => w.word);
+  next.lastMove = {
+    type: 'play',
+    playerIndex,
+    playerName: nextPlayer.name,
+    placements: placements.map(({ row, col, tile }) => ({ row, col, tile })),
+    drawnTileIds: drawnTiles.map((t) => t.id),
+    words: wordNames,
+    score: moveResult.totalScore,
+    isBingo: moveResult.isBingo,
+    challengeable: next.mode === 'challenge',
+    prevScorelessTurns,
+  };
+
+  next.history.push({
+    seq: next.seq,
+    type: 'play',
+    playerIndex,
+    playerName: nextPlayer.name,
+    words: wordNames,
+    score: moveResult.totalScore,
+    isBingo: moveResult.isBingo,
+  });
+
+  next.seq += 1;
+  next.turn = 1 - playerIndex;
+
+  // Check if player emptied rack with empty bag
+  const wentOut = nextPlayer.rack.length === 0 && next.bag.length === 0;
+  if (wentOut) {
+    if (next.mode === 'challenge') {
+      // Allow opponent to challenge or accept the game-ending play
+      next.pendingEndGame = true;
+    } else {
+      finalizeGame(next, 'went_out', playerIndex);
+    }
+  }
+
+  return { ok: true, state: next, moveResult };
+}
+
+/**
+ * Accept a pending game-ending play in challenge mode without challenging.
+ */
+export function acceptPendingEndGame(state, playerIndex) {
+  if (state.status !== 'playing' || !state.pendingEndGame) {
+    return { ok: false, error: 'No pending game end to accept.' };
+  }
+  if (state.turn !== playerIndex) {
+    return { ok: false, error: 'Only the opponent can accept or challenge.' };
+  }
+  const next = structuredClone(state);
+  next.pendingEndGame = false;
+  if (next.lastMove) next.lastMove.challengeable = false;
+  finalizeGame(next, 'went_out', next.lastMove.playerIndex);
+  next.seq += 1;
+  return { ok: true, state: next };
+}
+
+/**
+ * Tournament Challenge in 'challenge' mode.
+ * Checks lastMove.words against dictionary:
+ * - If any word is invalid: challenge SUCCEEDS (revert move, challenger keeps turn).
+ * - If all words are valid: challenge FAILS (challenger loses turn).
+ */
+export function applyChallenge(state, challengerIndex, dictionary, rng = Math.random) {
+  if (state.status !== 'playing') {
+    return { ok: false, error: 'Game is already over.' };
+  }
+  if (state.mode !== 'challenge') {
+    return { ok: false, error: 'Challenges are only enabled in Challenge Mode.' };
+  }
+  if (state.turn !== challengerIndex) {
+    return { ok: false, error: 'You can only challenge on your turn.' };
+  }
+  if (!state.lastMove || !state.lastMove.challengeable || state.lastMove.type !== 'play') {
+    return { ok: false, error: 'There is no move to challenge.' };
+  }
+  if (!dictionary || !dictionary.isLoaded()) {
+    return { ok: false, error: 'Dictionary is still loading.' };
+  }
+
+  const invalidWords = state.lastMove.words.filter((w) => !dictionary.isValidWord(w));
+  const next = structuredClone(state);
+  const challenger = next.players[challengerIndex];
+  const offenderIndex = next.lastMove.playerIndex;
+  const offender = next.players[offenderIndex];
+
+  if (invalidWords.length > 0) {
+    // Challenge SUCCEEDS: revert placements, return drawn tiles to bag, restore played tiles to rack
+    for (const { row, col } of next.lastMove.placements) {
+      next.board[row][col] = null;
+    }
+
+    const drawnIdSet = new Set(next.lastMove.drawnTileIds);
+    const returnedToBag = [];
+    offender.rack = offender.rack.filter((t) => {
+      if (drawnIdSet.has(t.id)) {
+        returnedToBag.push(t);
+        return false;
+      }
+      return true;
+    });
+
+    // Restore original tiles (resetting assignedLetter on blanks)
+    for (const { tile } of next.lastMove.placements) {
+      const restored = cloneTile(tile);
+      if (restored.isBlank) delete restored.assignedLetter;
+      offender.rack.push(restored);
+    }
+
+    next.bag.push(...returnedToBag);
+    next.bag = shuffle(next.bag, rng);
+    offender.score -= next.lastMove.score;
+
+    next.pendingEndGame = false;
+    next.consecutiveScorelessTurns = (next.lastMove.prevScorelessTurns || 0) + 1;
+    next.lastMove = {
+      type: 'challenge_success',
+      playerIndex: challengerIndex,
+      playerName: challenger.name,
+      targetName: offender.name,
+      invalidWords,
+      revertedScore: next.lastMove.score,
+      challengeable: false,
+    };
+    next.history.push({
+      seq: next.seq,
+      type: 'challenge_success',
+      playerIndex: challengerIndex,
+      playerName: challenger.name,
+      invalidWords,
+    });
+    next.seq += 1;
+    // Turn stays with challenger (unless 6 consecutive scoreless turns reached)
+    if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS) {
+      finalizeGame(next, 'scoreless_turns', null);
+    }
+    return { ok: true, succeeded: true, invalidWords, state: next };
+  } else {
+    // Challenge FAILS: all words valid -> challenger loses turn
+    next.lastMove.challengeable = false;
+    next.consecutiveScorelessTurns += 1;
+
+    next.history.push({
+      seq: next.seq,
+      type: 'challenge_fail',
+      playerIndex: challengerIndex,
+      playerName: challenger.name,
+      words: next.lastMove.words,
+    });
+
+    const wasPendingEnd = next.pendingEndGame;
+    next.pendingEndGame = false;
+    const prevMove = next.lastMove;
+    next.lastMove = {
+      type: 'challenge_fail',
+      playerIndex: challengerIndex,
+      playerName: challenger.name,
+      words: prevMove.words,
+      challengeable: false,
+    };
+
+    next.seq += 1;
+    if (wasPendingEnd) {
+      finalizeGame(next, 'went_out', offenderIndex);
+    } else if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS) {
+      finalizeGame(next, 'scoreless_turns', null);
+    } else {
+      next.turn = 1 - challengerIndex;
+    }
+
+    return { ok: true, succeeded: false, invalidWords: [], state: next };
+  }
+}
+
+/**
+ * Swap 1-7 tiles with the bag (requires bag.length >= 7).
+ */
+export function applySwap(state, playerIndex, tileIds, rng = Math.random) {
+  if (state.status !== 'playing') {
+    return { ok: false, error: 'Game is already over.' };
+  }
+  if (state.pendingEndGame) {
+    return { ok: false, error: 'Accept or challenge the final move first.' };
+  }
+  if (state.turn !== playerIndex) {
+    return { ok: false, error: 'It is not your turn.' };
+  }
+  if (state.bag.length < MIN_BAG_FOR_SWAP) {
+    return { ok: false, error: `Cannot swap when fewer than ${MIN_BAG_FOR_SWAP} tiles remain in the bag.` };
+  }
+  if (!Array.isArray(tileIds) || tileIds.length < 1 || tileIds.length > RACK_SIZE) {
+    return { ok: false, error: 'Select between 1 and 7 tiles to swap.' };
+  }
+
+  const next = structuredClone(state);
+  const player = next.players[playerIndex];
+  const uniqueIds = new Set(tileIds);
+  if (uniqueIds.size !== tileIds.length) {
+    return { ok: false, error: 'Duplicate tiles in swap request.' };
+  }
+
+  const toReturn = [];
+  const remaining = [];
+  for (const t of player.rack) {
+    if (uniqueIds.has(t.id)) {
+      const cleaned = cloneTile(t);
+      if (cleaned.isBlank) delete cleaned.assignedLetter;
+      toReturn.push(cleaned);
+    } else {
+      remaining.push(t);
+    }
+  }
+  if (toReturn.length !== uniqueIds.size) {
+    return { ok: false, error: 'Selected tile not in rack.' };
+  }
+
+  // Draw replacements BEFORE putting returned tiles back in bag
+  const drawn = drawTiles(next.bag, toReturn.length);
+  next.bag.push(...toReturn);
+  next.bag = shuffle(next.bag, rng);
+  player.rack = [...remaining, ...drawn];
+
+  next.consecutiveScorelessTurns += 1;
+  next.lastMove = {
+    type: 'swap',
+    playerIndex,
+    playerName: player.name,
+    count: toReturn.length,
+    challengeable: false,
+  };
+  next.history.push({
+    seq: next.seq,
+    type: 'swap',
+    playerIndex,
+    playerName: player.name,
+    count: toReturn.length,
+  });
+
+  next.seq += 1;
+  next.turn = 1 - playerIndex;
+
+  if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS) {
+    finalizeGame(next, 'scoreless_turns', null);
+  }
+
+  return { ok: true, state: next };
+}
+
+/**
+ * Pass turn.
+ */
+export function applyPass(state, playerIndex) {
+  if (state.status !== 'playing') {
+    return { ok: false, error: 'Game is already over.' };
+  }
+  if (state.pendingEndGame) {
+    return acceptPendingEndGame(state, playerIndex);
+  }
+  if (state.turn !== playerIndex) {
+    return { ok: false, error: 'It is not your turn.' };
+  }
+
+  const next = structuredClone(state);
+  const player = next.players[playerIndex];
+  next.consecutiveScorelessTurns += 1;
+  next.lastMove = {
+    type: 'pass',
+    playerIndex,
+    playerName: player.name,
+    challengeable: false,
+  };
+  next.history.push({
+    seq: next.seq,
+    type: 'pass',
+    playerIndex,
+    playerName: player.name,
+  });
+
+  next.seq += 1;
+  next.turn = 1 - playerIndex;
+
+  if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS) {
+    finalizeGame(next, 'scoreless_turns', null);
+  }
+
+  return { ok: true, state: next };
+}
+
+function finalizeGame(state, reason, wentOutIndex) {
+  state.status = 'finished';
+  const adjustments = [0, 0];
+
+  if (reason === 'went_out' && (wentOutIndex === 0 || wentOutIndex === 1)) {
+    const otherIndex = 1 - wentOutIndex;
+    const remainingPts = rackPointSum(state.players[otherIndex].rack);
+    state.players[wentOutIndex].score += remainingPts;
+    state.players[otherIndex].score -= remainingPts;
+    adjustments[wentOutIndex] = remainingPts;
+    adjustments[otherIndex] = -remainingPts;
+  } else {
+    for (let i = 0; i < 2; i++) {
+      const remainingPts = rackPointSum(state.players[i].rack);
+      state.players[i].score -= remainingPts;
+      adjustments[i] = -remainingPts;
+    }
+  }
+
+  const s0 = state.players[0].score;
+  const s1 = state.players[1].score;
+  const winnerIndex = s0 > s1 ? 0 : s1 > s0 ? 1 : null;
+
+  state.endSummary = {
+    reason,
+    wentOutIndex,
+    adjustments,
+    winnerIndex,
+    finalScores: [s0, s1],
+  };
+}
+
+/**
+ * Sanitize state for Guest (player 1) so Host's rack and bag contents are never leaked.
+ */
+export function serializeForPlayer(state, playerIndex) {
+  const otherIndex = 1 - playerIndex;
+  const isFinished = state.status === 'finished';
+
+  return {
+    gameId: state.gameId,
+    roomId: state.roomId,
+    mode: state.mode,
+    seq: state.seq,
+    board: state.board,
+    bagCount: state.bag.length,
+    turn: state.turn,
+    status: state.status,
+    consecutiveScorelessTurns: state.consecutiveScorelessTurns,
+    pendingEndGame: state.pendingEndGame,
+    lastMove: state.lastMove
+      ? {
+          ...state.lastMove,
+          // Never reveal drawnTileIds to opponent
+          drawnTileIds: undefined,
+        }
+      : null,
+    history: state.history,
+    endSummary: state.endSummary,
+    myIndex: playerIndex,
+    myRack: state.players[playerIndex].rack,
+    players: [
+      {
+        index: 0,
+        name: state.players[0].name,
+        score: state.players[0].score,
+        rackCount: state.players[0].rack.length,
+        rack: isFinished ? state.players[0].rack : undefined,
+      },
+      {
+        index: 1,
+        name: state.players[1].name,
+        score: state.players[1].score,
+        rackCount: state.players[1].rack.length,
+        rack: isFinished ? state.players[1].rack : undefined,
+      },
+    ],
+    opponentRackCount: state.players[otherIndex].rack.length,
+  };
+}

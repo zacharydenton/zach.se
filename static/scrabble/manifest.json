@@ -1,0 +1,9 @@
+{
+  "name": "Scrabble",
+  "short_name": "Scrabble",
+  "description": "1v1 P2P Scrabble",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f3ec",
+  "theme_color": "#f6f3ec"
+}

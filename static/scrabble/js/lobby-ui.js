@@ -1,0 +1,211 @@
+// Minimal Lobby UI
+
+import { buildRoomUrl, normalizeRoomCode } from './signaling.js?v=5';
+import { renderQrSvg } from './qr.js';
+
+export class LobbyUI {
+  constructor({
+    onCreateRoom,
+    onJoinRoom,
+    onCancelRoom,
+    onResumeSaved,
+    onDiscardSaved,
+    onToast,
+  }) {
+    this.onCreateRoom = onCreateRoom;
+    this.onJoinRoom = onJoinRoom;
+    this.onCancelRoom = onCancelRoom;
+    this.onResumeSaved = onResumeSaved;
+    this.onDiscardSaved = onDiscardSaved;
+    this.onToast = onToast;
+
+    this.selectedMode = 'auto';
+    this.activeRoomId = null;
+    this.inviteRoomId = null;
+
+    this.screenEl = document.getElementById('lobby-screen');
+    this.homeEl = document.getElementById('lobby-home');
+    this.waitingEl = document.getElementById('lobby-waiting');
+    this.inviteEl = document.getElementById('lobby-join-invite');
+
+    this.nameInput = document.getElementById('player-name-input');
+    this.guestNameInput = document.getElementById('guest-name-input');
+    this.roomCodeInput = document.getElementById('room-code-input');
+    this.modeButtons = [...document.querySelectorAll('.seg-btn')];
+
+    this.createBtn = document.getElementById('create-room-btn');
+    this.joinForm = document.getElementById('join-code-form');
+
+    this.resumeBox = document.getElementById('resume-box');
+    this.resumeDesc = document.getElementById('resume-desc');
+    this.resumeBtn = document.getElementById('resume-btn');
+    this.discardResumeBtn = document.getElementById('discard-resume-btn');
+
+    this.relayDot = document.getElementById('relay-dot');
+    this.displayRoomCode = document.getElementById('display-room-code');
+    this.qrSvgWrap = document.getElementById('qr-svg-wrap');
+    this.shareLinkBtn = document.getElementById('share-link-btn');
+    this.copyLinkBtn = document.getElementById('copy-link-btn');
+    this.cancelRoomBtn = document.getElementById('cancel-room-btn');
+
+    this.inviteRoomCode = document.getElementById('invite-room-code');
+    this.confirmJoinBtn = document.getElementById('confirm-join-btn');
+    this.guestConnectingBox = document.getElementById('guest-connecting-box');
+    this.leaveInviteBtn = document.getElementById('leave-invite-btn');
+
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    for (const btn of this.modeButtons) {
+      btn.addEventListener('click', () => {
+        this.selectedMode = btn.dataset.mode === 'challenge' ? 'challenge' : 'auto';
+        for (const b of this.modeButtons) {
+          const active = b === btn;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-checked', String(active));
+        }
+      });
+    }
+
+    this.createBtn.addEventListener('click', () => {
+      const name = this._getStoredOrInputName(this.nameInput, 'P1');
+      this.onCreateRoom?.({ name, mode: this.selectedMode });
+    });
+
+    this.joinForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const code = normalizeRoomCode(this.roomCodeInput.value);
+      if (!code) return;
+      const name = this._getStoredOrInputName(this.nameInput, 'P2');
+      this.roomCodeInput.value = '';
+      this.onJoinRoom?.({ roomId: code, name });
+    });
+
+    this.shareLinkBtn.addEventListener('click', () => this.shareRoomLink(this.activeRoomId));
+    this.copyLinkBtn.addEventListener('click', () => this.copyRoomLink(this.activeRoomId));
+    this.cancelRoomBtn.addEventListener('click', () => this.onCancelRoom?.());
+    this.leaveInviteBtn.addEventListener('click', () => this.onCancelRoom?.());
+
+    this.confirmJoinBtn.addEventListener('click', () => {
+      if (!this.inviteRoomId) return;
+      const name = this._getStoredOrInputName(this.guestNameInput, 'P2');
+      this.setGuestConnecting(true);
+      this.onJoinRoom?.({ roomId: this.inviteRoomId, name });
+    });
+
+    this.resumeBtn.addEventListener('click', () => this.onResumeSaved?.());
+    this.discardResumeBtn.addEventListener('click', () => this.onDiscardSaved?.());
+  }
+
+  _getStoredOrInputName(inputEl, fallback) {
+    const val = (inputEl.value || '').trim();
+    if (val) {
+      try { localStorage.setItem('zach_scrabble_player_name', val); } catch { /* ignore */ }
+      return val;
+    }
+    return fallback;
+  }
+
+  hydrateSavedName() {
+    try {
+      const saved = localStorage.getItem('zach_scrabble_player_name');
+      if (saved) {
+        this.nameInput.value = saved;
+        this.guestNameInput.value = saved;
+      }
+    } catch { /* ignore */ }
+  }
+
+  show() { this.screenEl.classList.remove('hidden'); }
+  hide() { this.screenEl.classList.add('hidden'); }
+
+  showHome() {
+    this.activeRoomId = null;
+    this.inviteRoomId = null;
+    this.homeEl.classList.remove('hidden');
+    this.waitingEl.classList.add('hidden');
+    this.inviteEl.classList.add('hidden');
+  }
+
+  showHostWaiting({ roomId }) {
+    this.activeRoomId = roomId;
+    this.homeEl.classList.add('hidden');
+    this.inviteEl.classList.add('hidden');
+    this.waitingEl.classList.remove('hidden');
+
+    this.displayRoomCode.textContent = roomId;
+    this.relayDot.classList.remove('online');
+
+    try {
+      this.qrSvgWrap.innerHTML = renderQrSvg(buildRoomUrl(roomId), { size: 176 });
+    } catch {
+      this.qrSvgWrap.textContent = '';
+    }
+  }
+
+  showGuestInvite(roomId, autoConnecting = false) {
+    this.inviteRoomId = roomId;
+    this.homeEl.classList.add('hidden');
+    this.waitingEl.classList.add('hidden');
+    this.inviteEl.classList.remove('hidden');
+    this.inviteRoomCode.textContent = roomId;
+    this.setGuestConnecting(autoConnecting);
+  }
+
+  setGuestConnecting(connecting) {
+    this.confirmJoinBtn.classList.toggle('hidden', connecting);
+    this.guestNameInput.disabled = connecting;
+    this.guestConnectingBox.classList.toggle('hidden', !connecting);
+  }
+
+  setRelayStatus({ connectedBrokers }) {
+    this.relayDot?.classList.toggle('online', connectedBrokers > 0);
+  }
+
+  setPeerStatus() {
+    // Minimal UI: pulsing dot indicates connection progress
+  }
+
+  setResumeInfo(saved) {
+    if (!saved) {
+      this.resumeBox.classList.add('hidden');
+      return;
+    }
+    this.resumeBox.classList.remove('hidden');
+    this.resumeDesc.textContent = saved.summary || saved.roomId;
+  }
+
+  async shareRoomLink(roomId) {
+    if (!roomId) return;
+    const url = buildRoomUrl(roomId);
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Scrabble', url });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    await this.copyRoomLink(roomId);
+  }
+
+  async copyRoomLink(roomId) {
+    if (!roomId) return;
+    const url = buildRoomUrl(roomId);
+    try {
+      await navigator.clipboard.writeText(url);
+      this.onToast?.('Copied');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      this.onToast?.('Copied');
+    }
+  }
+}

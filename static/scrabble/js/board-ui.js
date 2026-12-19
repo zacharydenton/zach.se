@@ -1,0 +1,1110 @@
+// World-class mobile Scrabble Board & Rack UI
+// Features:
+// - Always-available animated 1x <-> 2x smart zoom toggle + pinch-zoom + momentum pan
+// - Pointer-captured GPU-composited tile dragging (translate3d) with smooth thumb-lift offset,
+//   subtle velocity tilt, live snapped cell preview, edge auto-pan while zoomed,
+//   real-time rack reordering, and smooth spring fly-back on cancel
+// - Tap-to-place + directional cursor typing (→ / ↓)
+
+import { BOARD_SIZE, CENTER, PREMIUM, getPremium } from './constants.js';
+
+const PREMIUM_LABELS = {
+  [PREMIUM.TW]: 'TW',
+  [PREMIUM.DW]: 'DW',
+  [PREMIUM.TL]: 'TL',
+  [PREMIUM.DL]: 'DL',
+  [PREMIUM.CENTER]: '★',
+};
+
+const MIN_SCALE = 1;
+const MAX_SCALE = 2.6;
+const ZOOM_2X = 2.0;
+const EDGE_PAN_ZONE = 34;
+const EDGE_PAN_MAX_SPEED = 6.5;
+
+export class BoardUI {
+  constructor({
+    viewportEl,
+    canvasEl,
+    gridEl,
+    rackEl,
+    ghostEl,
+    zoomToggleBtn,
+    onPendingChange,
+    onRequestBlankLetter,
+    onRackReorder,
+    onTileSound,
+    onInspectCell,
+  }) {
+    this.viewportEl = viewportEl;
+    this.canvasEl = canvasEl;
+    this.gridEl = gridEl;
+    this.rackEl = rackEl;
+    this.ghostEl = ghostEl;
+    this.zoomToggleBtn = zoomToggleBtn;
+
+    this.onPendingChange = onPendingChange;
+    this.onRequestBlankLetter = onRequestBlankLetter;
+    this.onRackReorder = onRackReorder;
+    this.onTileSound = onTileSound;
+    this.onInspectCell = onInspectCell;
+
+    // View state
+    this.board = null;
+    this.lastMoveCells = new Set();
+    this.inspectedCells = new Set();
+    this.lastMoveFocus = null;
+    this.myRack = [];
+    this.pending = []; // [{ row, col, tile }]
+    this.selectedRackTileId = null;
+    this.cursor = null; // { row, col, dir: 'H' | 'V' }
+
+    // Board geometry & transform
+    this.boardSize = 360;
+    this.scale = 1;
+    this.tx = 0;
+    this.ty = 0;
+    this.momentumRaf = null;
+    this.animTimer = null;
+
+    // Gesture & drag state
+    this.pointers = new Map();
+    this.pinchStart = null;
+    this.pan = null;
+    this.lastTap = { time: 0, x: 0, y: 0 };
+    this.drag = null;
+    this.dragRaf = null;
+    this.hoverPreview = null; // { row, col, el }
+
+    this.cellEls = [];
+    this._buildGrid();
+    this._bindEvents();
+    this._setupResizeObserver();
+  }
+
+  _buildGrid() {
+    this.gridEl.innerHTML = '';
+    this.cellEls = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE));
+
+    const frag = document.createDocumentFragment();
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        const cell = document.createElement('div');
+        cell.className = 'cell';
+        cell.dataset.row = r;
+        cell.dataset.col = c;
+        cell.setAttribute('role', 'gridcell');
+
+        const prem = getPremium(r, c);
+        if (prem) {
+          cell.classList.add(`prem-${prem}`);
+          const lbl = document.createElement('span');
+          lbl.className = 'cell-label';
+          lbl.textContent = PREMIUM_LABELS[prem];
+          cell.appendChild(lbl);
+        }
+
+        this.cellEls[r][c] = cell;
+        frag.appendChild(cell);
+      }
+    }
+    this.gridEl.appendChild(frag);
+  }
+
+  _setupResizeObserver() {
+    const updateSize = () => {
+      const rect = this.viewportEl.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      this.boardSize = Math.floor(Math.min(rect.width, rect.height));
+      this.gridEl.style.width = `${this.boardSize}px`;
+      this.gridEl.style.height = `${this.boardSize}px`;
+      this._clampTransform();
+      this._applyTransform(false);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(updateSize).observe(this.viewportEl);
+    } else {
+      window.addEventListener('resize', updateSize);
+    }
+    requestAnimationFrame(updateSize);
+  }
+
+  _stopMomentum() {
+    if (this.momentumRaf) {
+      cancelAnimationFrame(this.momentumRaf);
+      this.momentumRaf = null;
+    }
+  }
+
+  _clampTransform() {
+    const rect = this.viewportEl.getBoundingClientRect();
+    const vw = rect.width || this.boardSize;
+    const vh = rect.height || this.boardSize;
+    const scaled = this.boardSize * this.scale;
+
+    const zoomFactor = Math.min(1, Math.max(0, (this.scale - 1) / 0.35));
+    const marginX = Math.round(24 * zoomFactor);
+    const marginTop = Math.round(24 * zoomFactor);
+    const marginBottom = Math.round(72 * zoomFactor);
+
+    if (scaled + marginX * 2 <= vw) {
+      this.tx = (vw - scaled) / 2;
+    } else {
+      const minTx = vw - scaled - marginX;
+      const maxTx = marginX;
+      this.tx = Math.min(maxTx, Math.max(minTx, this.tx));
+    }
+
+    if (scaled + marginTop + marginBottom <= vh) {
+      this.ty = (vh - scaled) / 2;
+    } else {
+      const minTy = vh - scaled - marginBottom;
+      const maxTy = marginTop;
+      this.ty = Math.min(maxTy, Math.max(minTy, this.ty));
+    }
+  }
+
+  _applyTransform(animate = false) {
+    if (animate) {
+      this.canvasEl.classList.add('animating');
+      clearTimeout(this.animTimer);
+      this.animTimer = setTimeout(() => {
+        this.canvasEl.classList.remove('animating');
+      }, 240);
+    } else {
+      this.canvasEl.classList.remove('animating');
+    }
+
+    this.canvasEl.style.transform = `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
+
+    if (this.zoomToggleBtn) {
+      const isZoomed = this.scale >= 1.35;
+      this.zoomToggleBtn.textContent = isZoomed ? '2×' : '1×';
+      this.zoomToggleBtn.classList.toggle('zoomed', isZoomed);
+    }
+  }
+
+  resetZoom(animate = true) {
+    this._stopMomentum();
+    this.scale = 1;
+    this._clampTransform();
+    this._applyTransform(animate);
+  }
+
+  /**
+   * Toggle cleanly between 1x full-board view and 2x zoomed view centered on the active region.
+   */
+  toggleZoom() {
+    this._stopMomentum();
+    if (this.scale >= 1.35) {
+      this.resetZoom(true);
+      return;
+    }
+
+    // Pick smart focus cell: pending tile -> cursor -> last move -> center star
+    let focusR = CENTER;
+    let focusC = CENTER;
+    if (this.pending.length > 0) {
+      const last = this.pending[this.pending.length - 1];
+      focusR = last.row;
+      focusC = last.col;
+    } else if (this.cursor) {
+      focusR = this.cursor.row;
+      focusC = this.cursor.col;
+    } else if (this.lastMoveFocus) {
+      focusR = this.lastMoveFocus.row;
+      focusC = this.lastMoveFocus.col;
+    }
+
+    const rect = this.viewportEl.getBoundingClientRect();
+    const vw = rect.width || this.boardSize;
+    const vh = rect.height || this.boardSize;
+    const cellSize = this.boardSize / BOARD_SIZE;
+
+    const fx = (focusC + 0.5) * cellSize;
+    const fy = (focusR + 0.5) * cellSize;
+
+    this.scale = ZOOM_2X;
+    this.tx = vw / 2 - fx * this.scale;
+    this.ty = vh / 2 - fy * this.scale;
+    this._clampTransform();
+    this._applyTransform(true);
+  }
+
+  _zoomAt(newScale, clientX, clientY, animate = false) {
+    this._stopMomentum();
+    const rect = this.viewportEl.getBoundingClientRect();
+    const vx = clientX - rect.left;
+    const vy = clientY - rect.top;
+
+    const clampedScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, newScale));
+    const ratio = clampedScale / this.scale;
+    this.tx = vx - (vx - this.tx) * ratio;
+    this.ty = vy - (vy - this.ty) * ratio;
+    this.scale = clampedScale;
+    this._clampTransform();
+    this._applyTransform(animate);
+  }
+
+  setGameState(view) {
+    this.board = view.board;
+    this.lastMoveCells = new Set();
+    this.lastMoveFocus = null;
+    if (view.lastMove?.type === 'play' && Array.isArray(view.lastMove.placements) && view.lastMove.placements.length > 0) {
+      for (const p of view.lastMove.placements) {
+        this.lastMoveCells.add(`${p.row},${p.col}`);
+      }
+      const mid = view.lastMove.placements[Math.floor(view.lastMove.placements.length / 2)];
+      this.lastMoveFocus = { row: mid.row, col: mid.col };
+    }
+
+    const incomingById = new Map(view.myRack.map((t) => [t.id, t]));
+    const kept = [];
+    for (const old of this.myRack) {
+      if (incomingById.has(old.id)) {
+        kept.push(incomingById.get(old.id));
+        incomingById.delete(old.id);
+      }
+    }
+    for (const added of incomingById.values()) {
+      kept.push(added);
+    }
+    this.myRack = kept;
+
+    const rackIds = new Set(this.myRack.map((t) => t.id));
+    this.pending = this.pending.filter(
+      (p) => rackIds.has(p.tile.id) && this.board[p.row][p.col] === null
+    );
+    if (this.selectedRackTileId !== null && !rackIds.has(this.selectedRackTileId)) {
+      this.selectedRackTileId = null;
+    }
+
+    this.renderBoard();
+    this.renderRack();
+    this.onPendingChange?.(this.pending);
+  }
+
+  clearPending() {
+    this.pending = [];
+    this.selectedRackTileId = null;
+    this.cursor = null;
+    this.renderBoard();
+    this.renderRack();
+    this.onPendingChange?.(this.pending);
+  }
+
+  getPendingPlacements() {
+    return this.pending.slice();
+  }
+
+  shuffleRack() {
+    const copy = this.myRack.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    this.myRack = copy;
+    this.selectedRackTileId = null;
+    this.renderRack(true);
+    this.onRackReorder?.(this.myRack);
+  }
+
+  setInspectedCells(cells = []) {
+    this.inspectedCells = new Set(cells.map((c) => `${c.row},${c.col}`));
+    this.renderBoard();
+  }
+
+  /**
+   * Animate a floating +score burst above the played word and settle-pop newly committed tiles.
+   */
+  animatePlayFeedback({ placements = [], score = 0, isBingo = false, isMine = true } = {}) {
+    if (!score || !Array.isArray(placements) || placements.length === 0) return;
+
+    const vpRect = this.viewportEl.getBoundingClientRect();
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+
+    for (const p of placements) {
+      const cellEl = this.cellEls[p.row]?.[p.col];
+      if (!cellEl) continue;
+      const tileEl = cellEl.querySelector('.board-tile');
+      if (tileEl) {
+        tileEl.classList.remove('just-committed');
+        void tileEl.offsetWidth;
+        tileEl.classList.add('just-committed');
+      }
+      const r = cellEl.getBoundingClientRect();
+      minX = Math.min(minX, r.left);
+      maxX = Math.max(maxX, r.right);
+      minY = Math.min(minY, r.top);
+      maxY = Math.max(maxY, r.bottom);
+    }
+
+    if (!Number.isFinite(minX)) return;
+
+    // Position burst centered above the word, clamped safely inside viewport
+    let cx = (minX + maxX) / 2 - vpRect.left;
+    let cy = minY - vpRect.top;
+    cx = Math.max(44, Math.min(vpRect.width - 44, cx));
+    cy = Math.max(46, Math.min(vpRect.height - 44, cy));
+
+    const el = document.createElement('div');
+    el.className = 'score-burst' + (isMine ? '' : ' opponent') + (isBingo ? ' bingo' : '');
+    el.textContent = isBingo ? `+${score} ★` : `+${score}`;
+    el.style.left = `${cx}px`;
+    el.style.top = `${cy}px`;
+    this.viewportEl.appendChild(el);
+    setTimeout(() => el.remove(), 1200);
+  }
+
+  _pendingAt(row, col) {
+    return this.pending.find((p) => p.row === row && p.col === col) || null;
+  }
+
+  _isOccupied(row, col, ignorePos = null) {
+    if (ignorePos && ignorePos.row === row && ignorePos.col === col) return false;
+    return (this.board && this.board[row][col] !== null) || this._pendingAt(row, col) !== null;
+  }
+
+  renderBoard() {
+    if (!this.board) return;
+
+    const pendingMap = new Map();
+    for (const p of this.pending) {
+      pendingMap.set(`${p.row},${p.col}`, p.tile);
+    }
+    const draggingBoardKey =
+      this.drag?.active && this.drag.source === 'board'
+        ? `${this.drag.fromRow},${this.drag.fromCol}`
+        : null;
+
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        const cell = this.cellEls[r][c];
+        const key = `${r},${c}`;
+        const existingTileEl = cell.querySelector('.board-tile');
+        const committed = this.board[r][c];
+        const pendingTile = pendingMap.get(key);
+        const tile = committed || pendingTile;
+
+        const isCursor =
+          !tile && this.cursor && this.cursor.row === r && this.cursor.col === c;
+        cell.classList.toggle('cursor-active', Boolean(isCursor));
+        if (isCursor) {
+          cell.dataset.cursorArrow = this.cursor.dir === 'H' ? '→' : '↓';
+        } else {
+          delete cell.dataset.cursorArrow;
+        }
+
+        if (!tile) {
+          if (existingTileEl) existingTileEl.remove();
+          continue;
+        }
+
+        const displayLetter = tile.isBlank ? (tile.assignedLetter || '?') : tile.letter;
+        const ptsText = tile.isBlank ? '' : String(tile.points);
+        const isPending = Boolean(pendingTile);
+        const isLastMove = !isPending && this.lastMoveCells.has(key);
+        const isInspected = !isPending && this.inspectedCells.has(key);
+        const isDraggingSrc = isPending && key === draggingBoardKey;
+
+        let tileEl = existingTileEl;
+        if (!tileEl) {
+          tileEl = document.createElement('div');
+          tileEl.className = 'board-tile';
+          cell.appendChild(tileEl);
+        }
+
+        tileEl.className =
+          'board-tile' +
+          (tile.isBlank ? ' is-blank' : '') +
+          (isPending ? ' is-pending' : '') +
+          (isLastMove ? ' is-last-move' : '') +
+          (isInspected ? ' is-inspected' : '') +
+          (isDraggingSrc ? ' dragging-source' : '');
+        tileEl.dataset.tileId = tile.id;
+        tileEl.innerHTML = `${displayLetter}${ptsText ? `<span class="tile-pts">${ptsText}</span>` : ''}`;
+      }
+    }
+  }
+
+  renderRack(animatePop = false) {
+    const pendingIds = new Set(this.pending.map((p) => p.tile.id));
+    const available = this.myRack.filter((t) => !pendingIds.has(t.id));
+    const draggingRackId =
+      this.drag?.active && this.drag.source === 'rack' ? this.drag.tile.id : null;
+
+    this.rackEl.innerHTML = '';
+    if (available.length === 0) return;
+
+    const frag = document.createDocumentFragment();
+    for (const tile of available) {
+      const el = document.createElement('div');
+      el.className =
+        'rack-tile' +
+        (tile.isBlank ? ' is-blank-tile' : '') +
+        (this.selectedRackTileId === tile.id ? ' selected' : '') +
+        (draggingRackId === tile.id ? ' dragging-source' : '') +
+        (animatePop ? ' shuffle-pop' : '');
+      el.dataset.tileId = tile.id;
+      const letter = tile.isBlank ? '?' : tile.letter;
+      const pts = tile.isBlank ? '' : `<span class="rack-pts">${tile.points}</span>`;
+      el.innerHTML = `${letter}${pts}`;
+      frag.appendChild(el);
+    }
+    this.rackEl.appendChild(frag);
+  }
+
+  _bindEvents() {
+    this.zoomToggleBtn?.addEventListener('click', () => this.toggleZoom());
+
+    this.viewportEl.addEventListener('pointerdown', (e) => this._onBoardPointerDown(e));
+    this.rackEl.addEventListener('pointerdown', (e) => this._onRackPointerDown(e));
+
+    window.addEventListener('pointermove', (e) => this._onGlobalPointerMove(e), { passive: false });
+    window.addEventListener('pointerup', (e) => this._onGlobalPointerUp(e));
+    window.addEventListener('pointercancel', (e) => this._onGlobalPointerUp(e));
+
+    // Wheel zoom for desktop
+    this.viewportEl.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        this._zoomAt(this.scale * factor, e.clientX, e.clientY, false);
+      },
+      { passive: false }
+    );
+  }
+
+  _cellFromClientPoint(clientX, clientY) {
+    const rect = this.gridEl.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return null;
+    }
+    const col = Math.floor(((clientX - rect.left) / rect.width) * BOARD_SIZE);
+    const row = Math.floor(((clientY - rect.top) / rect.height) * BOARD_SIZE);
+    if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return null;
+    return { row, col };
+  }
+
+  // ==================== POINTER HANDLERS ====================
+
+  _onBoardPointerDown(e) {
+    if (e.button && e.button !== 0) return;
+    if (e.target.closest('button, .move-pill, .challenge-pill, .incoming-call-pill, .call-pip, .zoom-toggle-btn')) {
+      return;
+    }
+    this._stopMomentum();
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Pinch-zoom start
+    if (this.pointers.size === 2) {
+      this._cancelDrag();
+      const [p1, p2] = [...this.pointers.values()];
+      this.pinchStart = {
+        dist: Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1,
+        midX: (p1.x + p2.x) / 2,
+        midY: (p1.y + p2.y) / 2,
+        scale: this.scale,
+        tx: this.tx,
+        ty: this.ty,
+      };
+      this.pan = null;
+      return;
+    }
+
+    if (this.pointers.size > 2) return;
+
+    const hit = this._cellFromClientPoint(e.clientX, e.clientY);
+    const pendingItem = hit ? this._pendingAt(hit.row, hit.col) : null;
+
+    if (pendingItem) {
+      e.preventDefault();
+      try { this.viewportEl.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+      const cellRect = this.cellEls[pendingItem.row][pendingItem.col].getBoundingClientRect();
+      this._beginPotentialDrag({
+        source: 'board',
+        originX: cellRect.left + cellRect.width / 2,
+        originY: cellRect.top + cellRect.height / 2,
+        tile: pendingItem.tile,
+        fromRow: pendingItem.row,
+        fromCol: pendingItem.col,
+        pointerId: e.pointerId,
+        isTouch: e.pointerType === 'touch',
+        x: e.clientX,
+        y: e.clientY,
+      });
+      return;
+    }
+
+    this.pan = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      lastTime: performance.now(),
+      vx: 0,
+      vy: 0,
+      tx: this.tx,
+      ty: this.ty,
+      moved: false,
+      cell: hit,
+    };
+  }
+
+  _onRackPointerDown(e) {
+    if (e.button && e.button !== 0) return;
+    const tileEl = e.target.closest('.rack-tile');
+    if (!tileEl) return;
+
+    const tileId = Number(tileEl.dataset.tileId);
+    const tile = this.myRack.find((t) => t.id === tileId);
+    if (!tile) return;
+
+    e.preventDefault();
+    try { this.rackEl.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    tileEl.classList.add('pressed');
+    navigator.vibrate?.(6);
+
+    const rect = tileEl.getBoundingClientRect();
+    this._beginPotentialDrag({
+      source: 'rack',
+      sourceEl: tileEl,
+      originX: rect.left + rect.width / 2,
+      originY: rect.top + rect.height / 2,
+      tile,
+      pointerId: e.pointerId,
+      isTouch: e.pointerType === 'touch',
+      x: e.clientX,
+      y: e.clientY,
+    });
+  }
+
+  _beginPotentialDrag({ source, sourceEl, originX, originY, tile, fromRow, fromCol, pointerId, isTouch, x, y }) {
+    const ox = originX ?? x;
+    const oy = originY ?? y;
+    const drag = {
+      source,
+      sourceEl,
+      originX: ox,
+      originY: oy,
+      grabDx: ox - x,
+      grabDy: oy - y,
+      tile,
+      fromRow,
+      fromCol,
+      pointerId,
+      isTouch,
+      startX: x,
+      startY: y,
+      curX: x,
+      curY: y,
+      active: false,
+      hoverCell: null,
+      holdTimer: null,
+    };
+
+    // Short press-and-hold (135ms) also lifts the tile cleanly for tactile feedback
+    drag.holdTimer = setTimeout(() => {
+      if (this.drag === drag && !drag.active) {
+        this._activateDrag(drag);
+      }
+    }, 135);
+
+    this.drag = drag;
+  }
+
+  _activateDrag(drag) {
+    if (drag.active) return;
+    if (drag.holdTimer) {
+      clearTimeout(drag.holdTimer);
+      drag.holdTimer = null;
+    }
+    drag.active = true;
+    drag.startedAt = performance.now();
+    this.selectedRackTileId = null;
+
+    if (drag.source === 'rack') {
+      drag.sourceEl?.classList.remove('pressed');
+      drag.sourceEl?.classList.add('dragging-source');
+    } else if (drag.source === 'board') {
+      this.renderBoard();
+    }
+
+    const letter = drag.tile.isBlank ? (drag.tile.assignedLetter || '?') : drag.tile.letter;
+    const pts = drag.tile.isBlank ? '' : `<span class="rack-pts">${drag.tile.points}</span>`;
+    this.ghostEl.innerHTML = `${letter}${pts}`;
+    this.ghostEl.classList.remove('hidden', 'returning', 'over-valid');
+
+    this._startDragLoop();
+  }
+
+  _startDragLoop() {
+    if (this.dragRaf) cancelAnimationFrame(this.dragRaf);
+    const tick = () => {
+      if (!this.drag || !this.drag.active) {
+        this.dragRaf = null;
+        return;
+      }
+      const d = this.drag;
+
+      // Exact 1:1 tracking welded to finger (preserves initial grab offset, zero jump)
+      const gx = d.curX + d.grabDx;
+      const gy = d.curY + d.grabDy;
+
+      // Edge auto-pan when board is zoomed in and dragging near outer viewport edge
+      if (this.scale > 1.05) {
+        const vp = this.viewportEl.getBoundingClientRect();
+        if (gx >= vp.left && gx <= vp.right && gy >= vp.top && gy <= vp.bottom) {
+          let panDx = 0;
+          let panDy = 0;
+          if (gx - vp.left < EDGE_PAN_ZONE) {
+            panDx = ((EDGE_PAN_ZONE - (gx - vp.left)) / EDGE_PAN_ZONE) * EDGE_PAN_MAX_SPEED;
+          } else if (vp.right - gx < EDGE_PAN_ZONE) {
+            panDx = -((EDGE_PAN_ZONE - (vp.right - gx)) / EDGE_PAN_ZONE) * EDGE_PAN_MAX_SPEED;
+          }
+          if (gy - vp.top < EDGE_PAN_ZONE) {
+            panDy = ((EDGE_PAN_ZONE - (gy - vp.top)) / EDGE_PAN_ZONE) * EDGE_PAN_MAX_SPEED;
+          } else if (vp.bottom - gy < EDGE_PAN_ZONE) {
+            panDy = -((EDGE_PAN_ZONE - (vp.bottom - gy)) / EDGE_PAN_ZONE) * EDGE_PAN_MAX_SPEED;
+          }
+          if (panDx !== 0 || panDy !== 0) {
+            this.tx += panDx;
+            this.ty += panDy;
+            this._clampTransform();
+            this._applyTransform(false);
+          }
+        }
+      }
+
+      // Target cell directly under tile center
+      const cell = this._cellFromClientPoint(gx, gy);
+      const ignorePos = d.source === 'board' ? { row: d.fromRow, col: d.fromCol } : null;
+      const isValidCell = Boolean(cell && !this._isOccupied(cell.row, cell.col, ignorePos));
+
+      if (isValidCell) {
+        this._setHoverPreview(cell.row, cell.col, d.tile);
+      } else {
+        this._clearHoverPreview();
+      }
+
+      // Position ghost 1:1 on GPU compositor
+      const scale = isValidCell ? 1.02 : 1.06;
+      this.ghostEl.classList.toggle('over-valid', isValidCell);
+      this.ghostEl.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(${scale})`;
+
+      // Live rack reordering while dragging horizontally inside rack area
+      if (d.source === 'rack' && !cell) {
+        const rackRect = this.rackEl.getBoundingClientRect();
+        if (d.curY >= rackRect.top - 14 && d.curY <= rackRect.bottom + 24) {
+          this._liveReorderRack(d.tile.id, d.curX);
+        }
+      }
+
+      this.dragRaf = requestAnimationFrame(tick);
+    };
+    this.dragRaf = requestAnimationFrame(tick);
+  }
+
+  _setHoverPreview(row, col, tile) {
+    if (this.hoverPreview && this.hoverPreview.row === row && this.hoverPreview.col === col) {
+      return;
+    }
+    this._clearHoverPreview();
+    const cellEl = this.cellEls[row][col];
+    cellEl.classList.add('drop-target');
+
+    const prevEl = document.createElement('div');
+    prevEl.className = 'drop-preview-tile';
+    prevEl.textContent = tile.isBlank ? (tile.assignedLetter || '?') : tile.letter;
+    cellEl.appendChild(prevEl);
+
+    this.hoverPreview = { row, col, el: prevEl };
+    if (this.drag) this.drag.hoverCell = { row, col };
+    navigator.vibrate?.(4);
+  }
+
+  _clearHoverPreview() {
+    if (this.hoverPreview) {
+      const { row, col, el } = this.hoverPreview;
+      this.cellEls[row][col].classList.remove('drop-target');
+      el.remove();
+      this.hoverPreview = null;
+    }
+    if (this.drag) this.drag.hoverCell = null;
+  }
+
+  _onGlobalPointerMove(e) {
+    if (this.pointers.has(e.pointerId)) {
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // 1. Pinch-zoom
+    if (this.pointers.size === 2 && this.pinchStart) {
+      e.preventDefault();
+      const [p1, p2] = [...this.pointers.values()];
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+
+      const rect = this.viewportEl.getBoundingClientRect();
+      const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, this.pinchStart.scale * (dist / this.pinchStart.dist)));
+      const ratio = newScale / this.pinchStart.scale;
+
+      const startMidX = this.pinchStart.midX - rect.left;
+      const startMidY = this.pinchStart.midY - rect.top;
+      const curMidX = midX - rect.left;
+      const curMidY = midY - rect.top;
+
+      this.scale = newScale;
+      this.tx = curMidX - (startMidX - this.pinchStart.tx) * ratio;
+      this.ty = curMidY - (startMidY - this.pinchStart.ty) * ratio;
+      this._clampTransform();
+      this._applyTransform(false);
+      return;
+    }
+
+    // 2. Active/potential tile drag
+    if (this.drag && this.drag.pointerId === e.pointerId) {
+      e.preventDefault();
+      this.drag.curX = e.clientX;
+      this.drag.curY = e.clientY;
+      if (!this.drag.active && Math.hypot(e.clientX - this.drag.startX, e.clientY - this.drag.startY) > 4) {
+        this._activateDrag(this.drag);
+      }
+      return;
+    }
+
+    // 3. One-finger pan when zoomed
+    if (this.pan && this.pan.pointerId === e.pointerId) {
+      const dx = e.clientX - this.pan.startX;
+      const dy = e.clientY - this.pan.startY;
+      if (Math.hypot(dx, dy) > 5) {
+        this.pan.moved = true;
+      }
+      if (this.pan.moved && this.scale > 1.02) {
+        e.preventDefault();
+        const now = performance.now();
+        const dt = Math.max(8, now - this.pan.lastTime);
+        this.pan.vx = ((e.clientX - this.pan.lastX) / dt) * 16;
+        this.pan.vy = ((e.clientY - this.pan.lastY) / dt) * 16;
+        this.pan.lastX = e.clientX;
+        this.pan.lastY = e.clientY;
+        this.pan.lastTime = now;
+
+        this.tx = this.pan.tx + dx;
+        this.ty = this.pan.ty + dy;
+        this._clampTransform();
+        this._applyTransform(false);
+      }
+    }
+  }
+
+  _onGlobalPointerUp(e) {
+    this.pointers.delete(e.pointerId);
+    if (this.pointers.size < 2) this.pinchStart = null;
+
+    // 1. Finish tile drag or tap
+    if (this.drag && this.drag.pointerId === e.pointerId) {
+      const drag = this.drag;
+      if (drag.holdTimer) clearTimeout(drag.holdTimer);
+      if (this.dragRaf) {
+        cancelAnimationFrame(this.dragRaf);
+        this.dragRaf = null;
+      }
+      drag.sourceEl?.classList.remove('pressed', 'dragging-source');
+      const targetCell = drag.hoverCell ? { ...drag.hoverCell } : null;
+      this._clearHoverPreview();
+      this.drag = null;
+
+      if (drag.active) {
+        this._finishTileDrop(drag, targetCell, e.clientX, e.clientY);
+      } else if (drag.source === 'rack') {
+        this._handleRackTileTap(drag.tile);
+      } else if (drag.source === 'board') {
+        this._handlePendingBoardTileTap(drag.tile, drag.fromRow, drag.fromCol);
+      }
+      return;
+    }
+
+    // 2. Finish board pan (with smooth momentum glide) or tap
+    if (this.pan && this.pan.pointerId === e.pointerId) {
+      const pan = this.pan;
+      this.pan = null;
+      if (pan.moved && this.scale > 1.02) {
+        const speed = Math.hypot(pan.vx, pan.vy);
+        if (speed > 1.5 && performance.now() - pan.lastTime < 80) {
+          this._startMomentum(pan.vx, pan.vy);
+        }
+      } else if (!pan.moved && pan.cell) {
+        this._handleBoardCellTap(pan.cell.row, pan.cell.col, e.clientX, e.clientY);
+      }
+    }
+  }
+
+  _startMomentum(vx, vy) {
+    this._stopMomentum();
+    const step = () => {
+      vx *= 0.91;
+      vy *= 0.91;
+      if (Math.hypot(vx, vy) < 0.35) {
+        this.momentumRaf = null;
+        return;
+      }
+      this.tx += vx;
+      this.ty += vy;
+      this._clampTransform();
+      this._applyTransform(false);
+      this.momentumRaf = requestAnimationFrame(step);
+    };
+    this.momentumRaf = requestAnimationFrame(step);
+  }
+
+  _cancelDrag() {
+    if (!this.drag) return;
+    if (this.drag.holdTimer) clearTimeout(this.drag.holdTimer);
+    if (this.dragRaf) {
+      cancelAnimationFrame(this.dragRaf);
+      this.dragRaf = null;
+    }
+    this.drag.sourceEl?.classList.remove('pressed', 'dragging-source');
+    this._clearHoverPreview();
+    this._hideGhostImmediate();
+    this.drag = null;
+    this.renderBoard();
+    this.renderRack();
+  }
+
+  _hideGhostImmediate() {
+    this.ghostEl.classList.add('hidden');
+    this.ghostEl.classList.remove('returning', 'over-valid');
+  }
+
+  _animateGhostBack(toX, toY) {
+    this.ghostEl.classList.add('returning');
+    this.ghostEl.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(0.85)`;
+    setTimeout(() => {
+      if (!this.drag?.active) {
+        this._hideGhostImmediate();
+      }
+    }, 155);
+  }
+
+  _finishTileDrop(drag, targetCell, clientX, clientY) {
+    const rackRect = this.rackEl.getBoundingClientRect();
+    const droppedOnRack = clientY >= rackRect.top - 28;
+
+    // 1. Valid board cell drop
+    if (targetCell) {
+      this._hideGhostImmediate();
+      if (drag.source === 'board') {
+        if (targetCell.row === drag.fromRow && targetCell.col === drag.fromCol) {
+          this.renderBoard();
+          return;
+        }
+        this.pending = this.pending.filter(
+          (p) => !(p.row === drag.fromRow && p.col === drag.fromCol)
+        );
+      }
+      this._placeTileAt(drag.tile, targetCell.row, targetCell.col, false);
+      return;
+    }
+
+    // 2. Pending board tile dragged back down to rack
+    if (drag.source === 'board' && droppedOnRack) {
+      this._hideGhostImmediate();
+      this._removePendingTile(drag.fromRow, drag.fromCol, clientX);
+      return;
+    }
+
+    // 3. Invalid drop -> spring fly-back animation
+    if (drag.source === 'rack') {
+      const el = this.rackEl.querySelector(`.rack-tile[data-tile-id="${drag.tile.id}"]`);
+      const r = el?.getBoundingClientRect();
+      this._animateGhostBack(
+        r ? r.left + r.width / 2 : drag.originX,
+        r ? r.top + r.height / 2 : drag.originY
+      );
+      this.renderRack();
+    } else {
+      const cellRect = this.cellEls[drag.fromRow][drag.fromCol].getBoundingClientRect();
+      this._animateGhostBack(
+        cellRect.left + cellRect.width / 2,
+        cellRect.top + cellRect.height / 2
+      );
+      this.renderBoard();
+    }
+  }
+
+  _liveReorderRack(tileId, clientX) {
+    const els = [...this.rackEl.querySelectorAll('.rack-tile')];
+    if (els.length < 2) return;
+
+    const pendingIds = new Set(this.pending.map((p) => p.tile.id));
+    const visibleTiles = this.myRack.filter((t) => !pendingIds.has(t.id));
+    const fromIdx = visibleTiles.findIndex((t) => t.id === tileId);
+    if (fromIdx === -1) return;
+
+    let targetIdx = visibleTiles.length - 1;
+    for (let i = 0; i < els.length; i++) {
+      const r = els[i].getBoundingClientRect();
+      if (clientX < r.left + r.width / 2) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx === fromIdx) return;
+
+    const [moved] = visibleTiles.splice(fromIdx, 1);
+    visibleTiles.splice(targetIdx, 0, moved);
+    const placedTiles = this.myRack.filter((t) => pendingIds.has(t.id));
+    this.myRack = [...visibleTiles, ...placedTiles];
+    this.renderRack();
+    this.onRackReorder?.(this.myRack);
+  }
+
+  // ==================== TAP INTERACTIONS ====================
+
+  _handleRackTileTap(tile) {
+    if (this.cursor && !this._isOccupied(this.cursor.row, this.cursor.col)) {
+      this._placeTileAt(tile, this.cursor.row, this.cursor.col, true);
+      return;
+    }
+
+    if (this.selectedRackTileId === tile.id) {
+      this.selectedRackTileId = null;
+    } else {
+      this.selectedRackTileId = tile.id;
+      this.onTileSound?.('select');
+    }
+    this.renderRack();
+  }
+
+  _handlePendingBoardTileTap(tile, row, col) {
+    if (tile.isBlank) {
+      this.onRequestBlankLetter?.(tile, {
+        canReturn: true,
+        onPick: (letter) => {
+          const item = this._pendingAt(row, col);
+          if (item) {
+            item.tile = { ...item.tile, assignedLetter: letter };
+            this.renderBoard();
+            this.onPendingChange?.(this.pending);
+          }
+        },
+        onReturn: () => this._removePendingTile(row, col),
+      });
+      return;
+    }
+    this._removePendingTile(row, col);
+  }
+
+  _handleBoardCellTap(row, col, clientX, clientY) {
+    if (this.selectedRackTileId !== null && !this._isOccupied(row, col)) {
+      const tile = this.myRack.find((t) => t.id === this.selectedRackTileId);
+      if (tile) {
+        this.selectedRackTileId = null;
+        this._placeTileAt(tile, row, col, false);
+        return;
+      }
+    }
+
+    const now = Date.now();
+    const isDoubleTap =
+      now - this.lastTap.time < 270 &&
+      Math.hypot(clientX - this.lastTap.x, clientY - this.lastTap.y) < 30;
+    this.lastTap = { time: now, x: clientX, y: clientY };
+
+    if (isDoubleTap) {
+      this.lastTap.time = 0;
+      if (this.scale >= 1.35) {
+        this.resetZoom(true);
+      } else {
+        this._zoomAt(ZOOM_2X, clientX, clientY, true);
+      }
+      return;
+    }
+
+    if (!this._isOccupied(row, col)) {
+      if (this.cursor && this.cursor.row === row && this.cursor.col === col) {
+        if (this.cursor.dir === 'H') {
+          this.cursor = { row, col, dir: 'V' };
+        } else {
+          this.cursor = null;
+        }
+      } else {
+        this.cursor = { row, col, dir: 'H' };
+      }
+      this.renderBoard();
+    } else {
+      this.cursor = null;
+      this.renderBoard();
+      if (this.board && this.board[row][col] !== null) {
+        this.onInspectCell?.(row, col);
+      }
+    }
+  }
+
+  _advanceCursor(fromRow, fromCol, dir) {
+    let r = fromRow;
+    let c = fromCol;
+    while (true) {
+      if (dir === 'H') c++;
+      else r++;
+      if (r >= BOARD_SIZE || c >= BOARD_SIZE) {
+        this.cursor = null;
+        return;
+      }
+      if (!this._isOccupied(r, c)) {
+        this.cursor = { row: r, col: c, dir };
+        return;
+      }
+    }
+  }
+
+  _placeTileAt(tile, row, col, advanceCursor) {
+    const commit = (placedTile) => {
+      this.pending.push({ row, col, tile: placedTile });
+      if (advanceCursor && this.cursor) {
+        this._advanceCursor(row, col, this.cursor.dir);
+      }
+      this.onTileSound?.('place');
+      this.renderBoard();
+      this.renderRack();
+      this.onPendingChange?.(this.pending);
+    };
+
+    if (tile.isBlank && !tile.assignedLetter) {
+      this.onRequestBlankLetter?.(tile, {
+        canReturn: false,
+        onPick: (letter) => commit({ ...tile, assignedLetter: letter }),
+        onCancel: () => {
+          this.renderBoard();
+          this.renderRack();
+        },
+      });
+    } else {
+      commit({ ...tile });
+    }
+  }
+
+  _removePendingTile(row, col, dropClientX = null) {
+    const idx = this.pending.findIndex((p) => p.row === row && p.col === col);
+    if (idx === -1) return;
+    const removed = this.pending.splice(idx, 1)[0];
+    this.onTileSound?.('remove');
+    this.renderBoard();
+    this.renderRack();
+    if (dropClientX !== null) {
+      this._liveReorderRack(removed.tile.id, dropClientX);
+    }
+    this.onPendingChange?.(this.pending);
+  }
+}
