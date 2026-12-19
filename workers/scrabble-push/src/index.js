@@ -12,8 +12,14 @@ import {
   isValidGameState,
   evaluateSyncConflict,
   buildNotificationPayload,
+  updateRoomSeries,
+  formatPublicRoomSeries,
+  extractHiscoreEvent,
+  recordGlobalHiscores,
+  formatPublicHiscores,
 } from './room-logic.js';
 
+const GLOBAL_HISCORES_DO_NAME = '__GLOBAL_HISCORES__';
 const MAX_SYNC_BODY_BYTES = 64 * 1024;
 const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -57,6 +63,15 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/health') {
       return jsonResponse({ ok: true, vapidPublicKey: env.VAPID_PUBLIC_KEY }, 200, cors);
+    }
+
+    if (url.pathname === '/hiscores' && request.method === 'GET') {
+      const id = env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME);
+      const stub = env.SCRABBLE_ROOMS.get(id);
+      const doRes = await stub.fetch(new Request('https://internal/__hiscores', { method: 'GET' }));
+      const merged = new Headers(doRes.headers);
+      for (const [k, v] of Object.entries(cors)) merged.set(k, v);
+      return new Response(doRes.body, { status: doRes.status, headers: merged });
     }
 
     // Routes: /room/:roomId/{ws,state,sync,push-sub}
@@ -181,6 +196,23 @@ export class ScrabbleRoom extends DurableObject {
 
   async fetch(request) {
     const url = new URL(request.url);
+
+    // Internal singleton routes for global ongoing scoreboard & high scores
+    if (url.pathname === '/__hiscores' && request.method === 'GET') {
+      const board = await this.ctx.storage.get('globalHiscores');
+      return jsonResponse(formatPublicHiscores(board), 200);
+    }
+    if (url.pathname === '/__hiscores/record' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, 8 * 1024);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const current = await this.ctx.storage.get('globalHiscores');
+      const { board, changed } = recordGlobalHiscores(current, parsed.data);
+      if (changed) {
+        await this.ctx.storage.put('globalHiscores', board);
+      }
+      return jsonResponse({ ok: true }, 200);
+    }
+
     const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,32})\/(ws|state|sync|push-sub)$/);
     if (!match) return jsonResponse({ error: 'Not found' }, 404);
     const [, roomId, action] = match;
@@ -198,13 +230,17 @@ export class ScrabbleRoom extends DurableObject {
       this.ctx.acceptWebSocket(server);
       server.serializeAttachment({ playerIndex, present });
 
-      // Send current room state & presence to the newly joined socket immediately
-      const gameState = await this.ctx.storage.get('gameState');
+      // Send current room state, ongoing series, & presence to the newly joined socket immediately
+      const [gameState, roomSeries] = await Promise.all([
+        this.ctx.storage.get('gameState'),
+        this.ctx.storage.get('roomSeries'),
+      ]);
       const presence = this._getPresenceMap();
       try {
         server.send(JSON.stringify({
           type: 'ROOM_INIT',
           gameState: gameState || null,
+          series: formatPublicRoomSeries(roomSeries),
           presence,
         }));
       } catch { /* ignore */ }
@@ -213,11 +249,15 @@ export class ScrabbleRoom extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // 2. GET latest durable room state
+    // 2. GET latest durable room state + series
     if (action === 'state' && request.method === 'GET') {
-      const gameState = await this.ctx.storage.get('gameState');
+      const [gameState, roomSeries] = await Promise.all([
+        this.ctx.storage.get('gameState'),
+        this.ctx.storage.get('roomSeries'),
+      ]);
       return jsonResponse({
         gameState: gameState || null,
+        series: formatPublicRoomSeries(roomSeries),
         presence: this._getPresenceMap(),
       }, 200);
     }
@@ -275,8 +315,39 @@ export class ScrabbleRoom extends DurableObject {
       }
 
       await this.ctx.storage.put('gameState', nextState);
+
+      // Update per-room ongoing series scoreboard
+      const existingSeries = await this.ctx.storage.get('roomSeries');
+      const { series, changed: seriesChanged } = updateRoomSeries(existingSeries, nextState);
+      if (seriesChanged) {
+        await this.ctx.storage.put('roomSeries', series);
+      }
+      const publicSeries = formatPublicRoomSeries(series);
+
       await this._touchTtl();
-      this._broadcast({ type: 'STATE_SYNC', gameState: nextState }, null, 1 - byPlayer);
+      this._broadcast(
+        { type: 'STATE_SYNC', gameState: nextState, series: publicSeries },
+        null,
+        1 - byPlayer
+      );
+
+      // Forward qualifying plays & finished games to the global hiscores Durable Object
+      const hiscoreEvent = extractHiscoreEvent(nextState);
+      if (hiscoreEvent) {
+        const globalId = this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME);
+        const globalStub = this.env.SCRABBLE_ROOMS.get(globalId);
+        this.ctx.waitUntil(
+          globalStub
+            .fetch(
+              new Request('https://internal/__hiscores/record', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(hiscoreEvent),
+              })
+            )
+            .catch(() => {})
+        );
+      }
 
       let pushResult = { pushed: false, reason: 'no_notify' };
       if (body?.notify) {
@@ -286,6 +357,7 @@ export class ScrabbleRoom extends DurableObject {
       return jsonResponse({
         ok: true,
         seq: nextState.seq,
+        series: publicSeries,
         presence: this._getPresenceMap(),
         push: pushResult,
       }, 200);

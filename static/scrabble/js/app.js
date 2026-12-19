@@ -1,8 +1,8 @@
 // Main Application Controller for Mobile-First Async + Real-Time Scrabble
 // Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
-import { MIN_BAG_FOR_SWAP } from './constants.js?v=18';
-import { defaultDictionary } from './dictionary.js?v=18';
+import { MIN_BAG_FOR_SWAP } from './constants.js?v=19';
+import { defaultDictionary } from './dictionary.js?v=19';
 import {
   createGame,
   applyPlay,
@@ -11,19 +11,20 @@ import {
   applyChallenge,
   acceptPendingEndGame,
   serializeForPlayer,
-} from './game.js?v=18';
-import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=18';
-import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=18';
-import { BoardUI } from './board-ui.js?v=18';
-import { LobbyUI } from './lobby-ui.js?v=18';
-import { MediaCallManager } from './call.js?v=18';
+} from './game.js?v=19';
+import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=19';
+import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=19';
+import { BoardUI } from './board-ui.js?v=19';
+import { LobbyUI } from './lobby-ui.js?v=19';
+import { MediaCallManager } from './call.js?v=19';
 import {
   CloudRoomSession,
   enableRoomWebPush,
   disableRoomWebPush,
+  fetchGlobalHiscores,
   isPushSupported,
   isIosNonStandalone,
-} from './cloud-room.js?v=18';
+} from './cloud-room.js?v=19';
 
 const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 const MUTE_KEY = 'zach_scrabble_muted';
@@ -124,8 +125,11 @@ class ScrabbleApp {
     this.rematchRequested = false;
 
     this.opponentPresence = 'offline';
+    this.roomSeries = null;
     this.pushEnabled = false;
     this.defRequestId = 0;
+    this.hiscoresTab = 'players';
+    this.hiscoresData = null;
 
     // Offline / transient sync retry queue
     this.pendingSync = null; // { state, notify, prevGameId }
@@ -215,11 +219,20 @@ class ScrabbleApp {
     this.menuSwapBtn = document.getElementById('menu-swap-btn');
     this.menuPassBtn = document.getElementById('menu-pass-btn');
     this.shareInGameBtn = document.getElementById('share-in-game-btn');
+    this.menuHiscoresBtn = document.getElementById('menu-hiscores-btn');
+    this.menuSeriesStrip = document.getElementById('menu-series-strip');
     this.notifyToggleBtn = document.getElementById('notify-toggle-btn');
     this.muteToggleBtn = document.getElementById('mute-toggle-btn');
     this.soundIcon = document.getElementById('sound-icon');
     this.historyList = document.getElementById('history-list');
     this.leaveGameBtn = document.getElementById('leave-game-btn');
+
+    // Scoreboard / High Scores Modal
+    this.lobbyHiscoresBtn = document.getElementById('lobby-hiscores-btn');
+    this.hiscoresModal = document.getElementById('hiscores-modal');
+    this.hiscoresTabs = [...document.querySelectorAll('.hiscore-tab')];
+    this.hiscoresBody = document.getElementById('hiscores-body');
+    this.hiscoresCloseBtn = document.getElementById('hiscores-close-btn');
 
     // Definition Sheet
     this.defModal = document.getElementById('def-modal');
@@ -230,6 +243,7 @@ class ScrabbleApp {
     // Game Over Modal
     this.gameoverModal = document.getElementById('gameover-modal');
     this.gameoverScores = document.getElementById('gameover-scores');
+    this.gameoverSeries = document.getElementById('gameover-series');
     this.rematchBtn = document.getElementById('rematch-btn');
     this.gameoverLobbyBtn = document.getElementById('gameover-lobby-btn');
     this.gameoverCloseBtn = document.getElementById('gameover-close-btn');
@@ -347,6 +361,26 @@ class ScrabbleApp {
     });
 
     this.shareInGameBtn.addEventListener('click', () => this.lobbyUI.copyRoomLink(this.roomId));
+    this.lobbyHiscoresBtn?.addEventListener('click', () => this._openHiscoresModal());
+    this.menuHiscoresBtn?.addEventListener('click', () => {
+      this.menuModal.classList.add('hidden');
+      this._openHiscoresModal();
+    });
+    this.hiscoresCloseBtn?.addEventListener('click', () => this.hiscoresModal.classList.add('hidden'));
+    this.hiscoresModal?.addEventListener('click', (e) => {
+      if (e.target === this.hiscoresModal) this.hiscoresModal.classList.add('hidden');
+    });
+    for (const tabBtn of this.hiscoresTabs) {
+      tabBtn.addEventListener('click', () => {
+        this.hiscoresTab = tabBtn.dataset.tab || 'players';
+        for (const b of this.hiscoresTabs) {
+          const active = b === tabBtn;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-selected', String(active));
+        }
+        this._renderHiscoresBody();
+      });
+    }
     this.notifyToggleBtn.addEventListener('click', () => this._toggleWebPush());
 
     this.muteToggleBtn.addEventListener('click', () => {
@@ -755,6 +789,7 @@ class ScrabbleApp {
     this.canonicalState = null;
     this.view = null;
     this.opponentPresence = 'offline';
+    this.roomSeries = null;
     this.pushEnabled = false;
     this.rematchRequested = false;
     this._setUrlRoom(null);
@@ -795,6 +830,10 @@ class ScrabbleApp {
       },
       onPresence: (presence) => {
         this.opponentPresence = presence?.[1 - this.myIndex] || 'offline';
+      },
+      onSeries: (series) => {
+        this.roomSeries = series;
+        this._renderSeriesUi();
       },
       onInit: (serverState) => this._handleRoomInit(serverState, pushInitialHostState),
       onStateSync: (serverState, opts) => this._handleIncomingState(serverState, opts),
@@ -1229,6 +1268,8 @@ class ScrabbleApp {
     this.menuSwapBtn.disabled = !myTurn || this.view.bagCount < MIN_BAG_FOR_SWAP;
     this.menuPassBtn.disabled = !myTurn;
 
+    this._renderSeriesUi();
+
     this.historyList.innerHTML = '';
     const reversed = (this.view.history || []).slice().reverse();
     for (const h of reversed) {
@@ -1264,8 +1305,134 @@ class ScrabbleApp {
       this.gameoverScores.appendChild(row);
     }
 
+    this._renderSeriesUi();
     this.rematchBtn.disabled = this.rematchRequested;
     this.gameoverModal.classList.remove('hidden');
+  }
+
+  // ==================== SERIES SCOREBOARD & GLOBAL HIGH SCORES ====================
+
+  _renderSeriesUi() {
+    const s = this.roomSeries;
+    const hasStats = Boolean(s && (s.gamesPlayed > 0 || s.bestWord));
+
+    if (this.menuSeriesStrip) {
+      if (!hasStats) {
+        this.menuSeriesStrip.classList.add('hidden');
+      } else {
+        const n0 = this.view?.players?.[0]?.name || s.names?.[0] || 'P1';
+        const n1 = this.view?.players?.[1]?.name || s.names?.[1] || 'P2';
+        const recText =
+          s.gamesPlayed > 0
+            ? `${this._escape(n0)} ${s.wins[0]} – ${s.wins[1]} ${this._escape(n1)}${s.draws ? ` (${s.draws}T)` : ''}`
+            : 'Room best';
+        const bestText = s.bestWord
+          ? `Best: <strong>${this._escape(s.bestWord.word)}</strong> +${s.bestWord.score}`
+          : s.bestGame
+            ? `High: <strong>${s.bestGame.score}</strong>`
+            : '';
+        this.menuSeriesStrip.innerHTML = `<span class="series-record">${recText}</span><span class="series-best">${bestText}</span>`;
+        this.menuSeriesStrip.classList.remove('hidden');
+      }
+    }
+
+    if (this.gameoverSeries) {
+      if (!s || s.gamesPlayed <= 0) {
+        this.gameoverSeries.classList.add('hidden');
+      } else {
+        const n0 = this.view?.players?.[0]?.name || s.names?.[0] || 'P1';
+        const n1 = this.view?.players?.[1]?.name || s.names?.[1] || 'P2';
+        this.gameoverSeries.textContent =
+          `Series · ${n0} ${s.wins[0]} – ${s.wins[1]} ${n1}${s.draws ? ` (${s.draws} tied)` : ''}`;
+        this.gameoverSeries.classList.remove('hidden');
+      }
+    }
+  }
+
+  async _openHiscoresModal() {
+    this.hiscoresBody.innerHTML = '<span class="def-muted">…</span>';
+    this.hiscoresModal.classList.remove('hidden');
+    try {
+      this.hiscoresData = await fetchGlobalHiscores();
+      if (
+        this.hiscoresTab === 'players' &&
+        (this.hiscoresData.players?.length || 0) === 0 &&
+        (this.hiscoresData.topWords?.length || 0) > 0
+      ) {
+        this.hiscoresTab = 'words';
+        for (const b of this.hiscoresTabs) {
+          const active = b.dataset.tab === 'words';
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-selected', String(active));
+        }
+      }
+      this._renderHiscoresBody();
+    } catch {
+      this.hiscoresBody.innerHTML = '<span class="def-muted">Unable to load scores.</span>';
+    }
+  }
+
+  _renderHiscoresBody() {
+    const data = this.hiscoresData;
+    if (!data) return;
+
+    this.hiscoresBody.innerHTML = '';
+    const tab = this.hiscoresTab;
+
+    if (tab === 'players') {
+      const list = data.players || [];
+      if (list.length === 0) {
+        this.hiscoresBody.innerHTML = '<span class="def-muted">No completed matches yet.</span>';
+        return;
+      }
+      list.forEach((p, idx) => {
+        const row = document.createElement('div');
+        row.className = 'hiscore-row' + (idx < 3 ? ' top-rank' : '');
+        const record = `${p.wins}W–${p.losses}L${p.draws ? `–${p.draws}T` : ''}`;
+        row.innerHTML =
+          `<span class="hiscore-rank">${idx + 1}</span>` +
+          `<div class="hiscore-main"><span class="hiscore-title">${this._escape(p.name)}</span>` +
+          `<span class="hiscore-sub">Best ${p.bestScore} · Avg ${p.avgScore}</span></div>` +
+          `<span class="hiscore-val">${record}</span>`;
+        this.hiscoresBody.appendChild(row);
+      });
+      return;
+    }
+
+    if (tab === 'words') {
+      const list = data.topWords || [];
+      if (list.length === 0) {
+        this.hiscoresBody.innerHTML = '<span class="def-muted">No words scored yet.</span>';
+        return;
+      }
+      list.forEach((w, idx) => {
+        const row = document.createElement('div');
+        row.className = 'hiscore-row' + (idx < 3 ? ' top-rank' : '');
+        row.innerHTML =
+          `<span class="hiscore-rank">${idx + 1}</span>` +
+          `<div class="hiscore-main"><span class="hiscore-title">${this._escape(w.word)}</span>` +
+          `<span class="hiscore-sub">${this._escape(w.playerName)}</span></div>` +
+          `<span class="hiscore-val">+${w.score}</span>`;
+        this.hiscoresBody.appendChild(row);
+      });
+      return;
+    }
+
+    const list = data.topGames || [];
+    if (list.length === 0) {
+      this.hiscoresBody.innerHTML = '<span class="def-muted">No completed games yet.</span>';
+      return;
+    }
+    list.forEach((g, idx) => {
+      const row = document.createElement('div');
+      row.className = 'hiscore-row' + (idx < 3 ? ' top-rank' : '');
+      row.innerHTML =
+        `<span class="hiscore-rank">${idx + 1}</span>` +
+        `<div class="hiscore-main"><span class="hiscore-title">${this._escape(g.playerName)}</span>` +
+        `<span class="hiscore-sub">vs ${this._escape(g.opponentName)} (${g.opponentScore})</span></div>` +
+        `<span class="hiscore-val">${g.score}</span>`;
+      this.hiscoresBody.appendChild(row);
+    });
   }
 
   // ==================== PERSISTENCE & UTILS ====================

@@ -79,10 +79,33 @@ input, button { font-family: inherit; }
 
 /* ==================== LOBBY ==================== */
 .lobby-screen {
+  position: relative;
   align-items: center;
   justify-content: center;
   padding: calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom));
   overflow-y: auto;
+}
+
+.lobby-hiscores-btn {
+  position: fixed;
+  top: calc(14px + var(--safe-top));
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.12s ease, transform 0.08s ease;
+}
+
+.lobby-hiscores-btn:active {
+  transform: scale(0.94);
+  color: var(--text);
 }
 
 .lobby-card {
@@ -1339,6 +1362,132 @@ input, button { font-family: inherit; }
 .def-muted {
   color: var(--muted);
   font-style: italic;
+}
+
+/* ==================== SERIES SCOREBOARD & HIGH SCORES ==================== */
+.series-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.series-record {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.series-best {
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.series-best strong {
+  color: var(--accent);
+}
+
+.gameover-series {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-top: -4px;
+}
+
+.hiscores-tabs {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.hiscore-tab {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hiscore-tab.active {
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(34, 28, 20, 0.08);
+}
+
+.hiscore-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 52dvh;
+  overflow-y: auto;
+}
+
+.hiscore-row {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.hiscore-rank {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.hiscore-row.top-rank .hiscore-rank {
+  color: var(--accent);
+}
+
+.hiscore-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.hiscore-title {
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hiscore-sub {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hiscore-val {
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
 }
 
 @media (min-width: 640px) {

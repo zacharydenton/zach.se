@@ -50,6 +50,10 @@ import {
   isValidGameState,
   evaluateSyncConflict,
   buildNotificationPayload,
+  updateRoomSeries,
+  extractHiscoreEvent,
+  recordGlobalHiscores,
+  formatPublicHiscores,
 } from '../../workers/scrabble-push/src/room-logic.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -447,6 +451,67 @@ test('Worker sync logic: schema validation, duplicate seq rejection, and rematch
   assert.equal(evaluateSyncConflict(g1, g2, null).conflict, true);
   assert.equal(evaluateSyncConflict(g1, g2, 'wrong-id').conflict, true);
   assert.equal(evaluateSyncConflict(g1, g2, g1.gameId).conflict, false);
+});
+
+test('Scoreboard & Hiscores: per-room series tracking, global top words/games, and idempotency', () => {
+  const g1 = createGame({ roomId: 'SCORE-01', hostName: 'Zach', guestName: 'Bot', mode: 'auto' });
+  g1.seq = 2;
+  g1.lastMove = { type: 'play', playerIndex: 0, playerName: 'Zach', words: ['QUARTZ'], score: 62 };
+
+  // Room series records best word
+  let r = updateRoomSeries(null, g1);
+  assert.equal(r.changed, true);
+  assert.equal(r.series.bestWord.word, 'QUARTZ');
+  assert.equal(r.series.bestWord.score, 62);
+  assert.equal(r.series.gamesPlayed, 0);
+
+  // Global hiscores records top word and deduplicates by gameId:seq
+  let gBoard = null;
+  const ev1 = extractHiscoreEvent(g1);
+  let gRes = recordGlobalHiscores(gBoard, ev1, 1000);
+  gBoard = gRes.board;
+  assert.equal(gBoard.topWords.length, 1);
+  assert.equal(gBoard.topWords[0].word, 'QUARTZ');
+
+  // Replaying same move doesn't duplicate
+  gRes = recordGlobalHiscores(gBoard, ev1, 1001);
+  assert.equal(gRes.board.topWords.length, 1);
+
+  // Challenge-mode unverified word plays do not enter global topWords
+  const chal = createGame({ roomId: 'CHAL-01', hostName: 'Bluffer', guestName: 'Bot', mode: 'challenge' });
+  chal.seq = 2;
+  chal.lastMove = { type: 'play', playerIndex: 0, playerName: 'Bluffer', words: ['ZZZZZ'], score: 120 };
+  assert.equal(extractHiscoreEvent(chal), null);
+
+  // Finish game 1 -> counted once in both room series and global standings/topGames
+  g1.seq = 30;
+  g1.status = 'finished';
+  g1.players[0].score = 342;
+  g1.players[1].score = 298;
+  r = updateRoomSeries(r.series, g1);
+  assert.deepEqual(r.series.wins, [1, 0]);
+  assert.equal(r.series.gamesPlayed, 1);
+  assert.equal(r.series.bestGame.score, 342);
+
+  // Duplicate finish sync does NOT double-count game 1
+  const rDup = updateRoomSeries(r.series, g1);
+  assert.deepEqual(rDup.series.wins, [1, 0]);
+  assert.equal(rDup.series.gamesPlayed, 1);
+
+  const finEv = extractHiscoreEvent(g1);
+  gBoard = recordGlobalHiscores(gBoard, finEv, 2000).board;
+  gBoard = recordGlobalHiscores(gBoard, finEv, 2001).board; // idempotent
+
+  const pub = formatPublicHiscores(gBoard);
+  assert.equal(pub.topGames.length, 2);
+  assert.equal(pub.topGames[0].score, 342);
+  assert.equal(pub.topGames[0].playerName, 'Zach');
+  assert.equal(pub.players[0].name, 'Zach');
+  assert.equal(pub.players[0].wins, 1);
+  assert.equal(pub.players[0].losses, 0);
+  assert.equal(pub.players[0].bestScore, 342);
+  assert.equal(pub.players[1].name, 'Bot');
+  assert.equal(pub.players[1].losses, 1);
 });
 
 test('QR generator: produces valid square matrix and SVG for room URL', () => {

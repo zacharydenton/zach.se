@@ -79,6 +79,12 @@ export async function disableRoomWebPush(roomId, playerIndex) {
   } catch { /* ignore */ }
 }
 
+export async function fetchGlobalHiscores() {
+  const res = await fetch(`${WORKER_ORIGIN}/hiscores`);
+  if (!res.ok) throw new Error(`Hiscores failed (${res.status})`);
+  return res.json();
+}
+
 /**
  * Durable room connection (WebSocket for live presence + instant sync + WebRTC call signaling,
  * plus HTTP POST for guaranteed async offline turn commits and Web Push delivery).
@@ -90,6 +96,7 @@ export class CloudRoomSession {
     isPresent,
     onInit,
     onStateSync,
+    onSeries,
     onPresence,
     onRelay,
     onConnectionChange,
@@ -99,6 +106,7 @@ export class CloudRoomSession {
     this.isPresentFn = isPresent;
     this.onInit = onInit;
     this.onStateSync = onStateSync;
+    this.onSeries = onSeries;
     this.onPresence = onPresence;
     this.onRelay = onRelay;
     this.onConnectionChange = onConnectionChange;
@@ -179,9 +187,11 @@ export class CloudRoomSession {
       }
 
       if (msg.type === 'ROOM_INIT') {
+        if (msg.series) this.onSeries?.(msg.series);
         this.onPresence?.(msg.presence);
         this.onInit?.(msg.gameState, msg.presence);
       } else if (msg.type === 'STATE_SYNC') {
+        if (msg.series) this.onSeries?.(msg.series);
         this.onStateSync?.(msg.gameState, { force: false });
       } else if (msg.type === 'ROOM_PRESENCE') {
         this.onPresence?.(msg.presence);
@@ -291,6 +301,9 @@ export class CloudRoomSession {
     }
     if (!res.ok) {
       throw new Error(data?.error || `Sync failed (${res.status})`);
+    }
+    if (data?.series) {
+      this.onSeries?.(data.series);
     }
     return data || { ok: true };
   }
