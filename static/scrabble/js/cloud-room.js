@@ -469,3 +469,15 @@ export class CloudRoomSession {
     this._setState('closed');
   }
 }
+
+/** A finished game from a room's archive (for replays). Resolves the state or null. */
+export async function fetchArchivedGame(roomId, gameId) {
+  try {
+    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/game/${encodeURIComponent(gameId)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.gameState || null;
+  } catch {
+    return null;
+  }
+}

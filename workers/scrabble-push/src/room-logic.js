@@ -540,3 +540,20 @@ export async function unregisterPushPlayer(existing, { name: rawName, ownerKey, 
   const { dir, changed } = removePushPlayer(existing, name);
   return { ok: true, changed, dir };
 }
+
+// ==================== FINISHED-GAME ARCHIVE (replays) ====================
+
+export const MAX_ARCHIVED_GAMES = 20;
+export const GAME_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Add a finished game to a room's archive index (oldest first). Returns the new index and the gameIds
+ * whose stored states should be deleted to stay within `max`.
+ */
+export function nextArchiveIndex(ids, gameId, max = MAX_ARCHIVED_GAMES) {
+  const list = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+  if (list.includes(gameId)) return { ids: list, evict: [] };
+  list.push(gameId);
+  const evict = list.length > max ? list.splice(0, list.length - max) : [];
+  return { ids: list, evict };
+}

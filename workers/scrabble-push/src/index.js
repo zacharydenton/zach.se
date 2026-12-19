@@ -28,11 +28,13 @@ import {
   buildPingPayload,
   ROOM_ID_PATTERN,
   ROOM_ID_RE,
+  nextArchiveIndex,
+  GAME_ID_RE,
 } from './room-logic.js';
 
 const GLOBAL_HISCORES_DO_NAME = '__GLOBAL_HISCORES__';
 const GLOBAL_PUSH_DIR_DO_NAME = '__PUSH_DIRECTORY__';
-const ROOM_ROUTE_RE = new RegExp(`^/room/(${ROOM_ID_PATTERN})/(ws|state|sync|move|push-sub|ping|invite)$`);
+const ROOM_ROUTE_RE = new RegExp(`^/room/(${ROOM_ID_PATTERN})/(ws|state|sync|move|push-sub|ping|invite|game/[A-Za-z0-9_-]{1,64})$`);
 const MAX_SYNC_BODY_BYTES = 64 * 1024;
 const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -232,6 +234,7 @@ export class ScrabbleRoom extends DurableObject {
   // Store a verified state, update series/hiscores, broadcast it, and push the opponent if away.
   async _commitState(roomId, nextState, byPlayer, notify, { recordHiscores }) {
     await this.ctx.storage.put('gameState', nextState);
+    if (nextState.status === 'finished') await this._archiveGame(nextState);
 
     const existingSeries = await this.ctx.storage.get('roomSeries');
     const { series, changed: seriesChanged } = updateRoomSeries(existingSeries, nextState);
@@ -264,6 +267,14 @@ export class ScrabbleRoom extends DurableObject {
       push = await this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, notify);
     }
     return { publicSeries, push };
+  }
+
+  // Keep finished games (last 20) for shareable replays; deleted with the room when it expires
+  async _archiveGame(state) {
+    const { ids, evict } = nextArchiveIndex(await this.ctx.storage.get('archiveIds'), state.gameId);
+    await this.ctx.storage.put(`archive:${state.gameId}`, state);
+    await this.ctx.storage.put('archiveIds', ids);
+    if (evict.length) await this.ctx.storage.delete(evict.map((id) => `archive:${id}`));
   }
 
   _directoryStub() {
@@ -427,6 +438,19 @@ export class ScrabbleRoom extends DurableObject {
     }
 
     // 2. GET latest durable room state + series
+    // Finished game for replays (public once the game is over: racks are revealed at the end anyway)
+    if (action.startsWith('game/') && request.method === 'GET') {
+      const gameId = action.slice(5);
+      const archived = GAME_ID_RE.test(gameId) ? await this.ctx.storage.get(`archive:${gameId}`) : null;
+      if (archived) return jsonResponse({ ok: true, gameState: archived }, 200);
+      // Rooms that finished a game before archiving existed still hold it as the current state
+      const current = await this.ctx.storage.get('gameState');
+      if (current?.gameId === gameId && current.status === 'finished') {
+        return jsonResponse({ ok: true, gameState: current }, 200);
+      }
+      return jsonResponse({ ok: false, error: 'Game not found' }, 404);
+    }
+
     if (action === 'state' && request.method === 'GET') {
       const [gameState, roomSeries] = await Promise.all([
         this.ctx.storage.get('gameState'),

@@ -26,18 +26,26 @@ async function ctx() {
   return { c, p };
 }
 const app = (p, fn, arg) => p.evaluate(fn, arg);
-const waitDict = (p) => p.waitForFunction(async () => (await import('./js/dictionary.js')).defaultDictionary.isLoaded(), null, { timeout: 15000 });
+// Wait until the word list for new games (the player's preferred lexicon) is loaded
+const waitDict = (p) => p.waitForFunction(async () => {
+  const { dictionaryFor } = await import('./js/dictionary.js');
+  const { getPreferredLexicon } = await import('./js/lexicons.js');
+  return dictionaryFor(getPreferredLexicon()).isLoaded();
+}, null, { timeout: 15000 });
 // Play the AI's chosen move for whoever's turn it is on this page (falls back to pass)
 const playTurn = (p) => p.evaluate(async () => {
   const a = window.__scrabbleApp;
   const { chooseAiAction } = await import('./js/ai.js');
-  const { defaultDictionary } = await import('./js/dictionary.js');
+  const { getDictionary } = await import('./js/dictionary.js');
+  const { lexiconOf } = await import('./js/lexicons.js');
   const st = a.canonicalState;
-  const act = chooseAiAction(st, st.turn, defaultDictionary, 'medium');
+  const dict = await getDictionary(lexiconOf(st));
+  const act = chooseAiAction(st, st.turn, dict, 'medium');
   const res = act.type === 'play'
     ? a._applyLocalAction('ACTION_PLAY', { placements: act.placements })
     : a._applyLocalAction('ACTION_PASS', {});
-  return { ok: res?.ok, seq: a.canonicalState.seq };
+  if (!res?.ok) throw new Error(`move rejected: ${res?.error}`);
+  return { ok: res.ok, type: act.type, seq: a.canonicalState.seq };
 });
 const seq = (p) => app(p, () => window.__scrabbleApp.view?.seq ?? -1);
 
@@ -277,6 +285,44 @@ try {
   const aiTurns = await app(M.p, () => window.__scrabbleApp.canonicalState.history.filter((h) => h.playerIndex === 1).length);
   const label = await M.p.textContent('#hud-p1-name');
   ok('K1 matched AI game plays', aiTurns >= 3 && label === 'AI · Match', `${aiTurns} AI turns, ${label}`);
+
+  // ---------- L. Replays: from game over, and a shared link opened on another device ----------
+  {
+    const RH = await ctx(), RG = await ctx();
+    await waitDict(RH.p); await waitDict(RG.p);
+    await RH.p.fill('#player-name-input', 'Ann');
+    await RH.p.click('#create-room-btn');
+    await RH.p.waitForFunction(() => window.__scrabbleApp.roomId && !window.__scrabbleApp.outbox, null, { timeout: 10000 });
+    const rid = await app(RH.p, () => window.__scrabbleApp.roomId);
+    await RG.p.goto(BASE + '#room=' + rid); await RG.p.reload(); await RG.p.waitForFunction(() => window.__scrabbleApp);
+    await waitDict(RG.p);
+    await RG.p.fill('#guest-name-input', 'Bob');
+    await RG.p.click('#confirm-join-btn');
+    await RH.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.guestJoined === true, null, { timeout: 10000 });
+    const step = async (fn) => {
+      const t = await app(RH.p, () => window.__scrabbleApp.canonicalState.turn);
+      const m = t === 0 ? RH.p : RG.p, o = t === 0 ? RG.p : RH.p;
+      await m.waitForFunction(() => !window.__scrabbleApp.outbox, null, { timeout: 10000 });
+      const r = await fn(m);
+      await o.waitForFunction((x) => window.__scrabbleApp.view?.seq === x, r.seq ?? r, { timeout: 10000 });
+    };
+    for (let i = 0; i < 3; i++) await step(playTurn);
+    for (let i = 0; i < 6; i++) await step((m) => app(m, () => { window.__scrabbleApp._applyLocalAction('ACTION_PASS', {}); return window.__scrabbleApp.canonicalState.seq; }));
+    await RH.p.waitForSelector('#gameover-modal:not(.hidden)', { timeout: 10000 });
+    await RH.p.waitForFunction(() => !window.__scrabbleApp.outbox, null, { timeout: 10000 });
+    await RH.p.click('#replay-btn');
+    await RH.p.waitForSelector('#replay-modal:not(.hidden)');
+    const shareVisible = await RH.p.isVisible('#replay-share-btn');
+    const gid = await app(RH.p, () => window.__scrabbleApp.replay.state.gameId);
+    const V = await ctx();
+    await V.p.goto(`${BASE}#replay=${rid}/${gid}`); await V.p.reload(); await V.p.waitForFunction(() => window.__scrabbleApp);
+    await V.p.waitForSelector('#replay-modal:not(.hidden)', { timeout: 10000 });
+    await V.p.click('[data-step="last"]');
+    const caption = await V.p.textContent('#replay-caption');
+    if (process.env.SHOTS) await V.p.screenshot({ path: `${process.env.SHOTS}/replay.png` });
+    const total = await app(RH.p, () => window.__scrabbleApp.canonicalState.history.length);
+    ok('L1 replay from game over + shared link on another device', shareVisible && total >= 9 && caption.startsWith(`${total}/${total} · `) && /(wins|draw)$/.test(caption), caption);
+  }
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
 } finally {

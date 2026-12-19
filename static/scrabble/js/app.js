@@ -2,7 +2,7 @@
 // Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
 import { dictionaryFor, getDictionary } from './dictionary.js';
-import { getRoomFromLocation } from './room-code.js';
+import { getRoomFromLocation, getReplayFromLocation } from './room-code.js';
 import { BoardUI } from './board-ui.js';
 import { LobbyUI } from './lobby-ui.js';
 import { MediaCallManager } from './call.js';
@@ -20,6 +20,7 @@ import { LanMode } from './app/lan-mode.js';
 import { OnlineMode } from './app/online-mode.js';
 import { Insights } from './app/insights.js';
 import { PuzzleMode } from './app/puzzle-mode.js';
+import { ReplayMode } from './app/replay-mode.js';
 
 class ScrabbleApp {
   constructor() {
@@ -160,6 +161,12 @@ class ScrabbleApp {
     this.infoBagCount = document.getElementById('info-bag-count');
     this.infoLexicon = document.getElementById('info-lexicon');
     this.dailyBtn = document.getElementById('daily-btn');
+    this.replayModal = document.getElementById('replay-modal');
+    this.replayBoardWrap = document.getElementById('replay-board');
+    this.replayScores = document.getElementById('replay-scores');
+    this.replayCaption = document.getElementById('replay-caption');
+    this.replayControls = document.getElementById('replay-controls');
+    this.replayShareBtn = document.getElementById('replay-share-btn');
     this.dailyTitle = document.getElementById('daily-title');
     this.dailySub = document.getElementById('daily-sub');
     this.puzzleModal = document.getElementById('puzzle-modal');
@@ -248,6 +255,16 @@ class ScrabbleApp {
   _bindGameButtons() {
     this.hintBtn.addEventListener('click', () => this._useHint());
     this.dailyBtn.addEventListener('click', () => this._openDaily());
+    document.getElementById('replay-btn').addEventListener('click', () => this._openReplay({
+      gameId: this.view?.gameId,
+      roomId: this.isLocalGame ? null : this.roomId,
+      state: this.canonicalState?.gameId === this.view?.gameId ? this.canonicalState : this.view,
+    }));
+    this.replayShareBtn.addEventListener('click', () => this._shareReplay());
+    document.getElementById('replay-close-btn').addEventListener('click', () => {
+      this._closeReplay();
+      if (getReplayFromLocation()) history.replaceState(null, '', window.location.pathname + window.location.search);
+    });
     this.infoBagCount.addEventListener('click', () => this._openTracker());
     document.getElementById('tracker-close-btn').addEventListener('click', () => this.trackerModal.classList.add('hidden'));
     document.getElementById('review-btn').addEventListener('click', () => this._openReview());
@@ -568,6 +585,8 @@ class ScrabbleApp {
   _bootstrapFromUrlOrStorage() {
     const saved = this._loadSavedMatch();
     const urlRoom = getRoomFromLocation();
+    const replayLink = getReplayFromLocation();
+    if (replayLink) this._openReplay(replayLink);
 
     if (urlRoom) {
       if (saved && saved.roomId === urlRoom) {
@@ -939,7 +958,7 @@ class ScrabbleApp {
   }
 }
 
-mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode);
+mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode, ReplayMode);
 
 window.addEventListener('DOMContentLoaded', () => {
   window.__scrabbleApp = new ScrabbleApp();

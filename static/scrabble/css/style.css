@@ -1874,3 +1874,12 @@ button.bag-chip::after { content: ' ›'; }
 .puzzle-answers { display: flex; flex-direction: column; gap: 8px; }
 .review-row.puzzle-answer { grid-template-columns: 1fr 44px; }
 .gameover-level { text-align: center; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ==================== REPLAY ==================== */
+.replay-scores { display: flex; gap: 14px; align-items: center; font-size: 14px; }
+.replay-player { display: inline-flex; gap: 6px; align-items: baseline; color: var(--muted); }
+.replay-player strong { font-size: 18px; color: var(--text); font-variant-numeric: tabular-nums; }
+.replay-player.active { color: var(--text); font-weight: 600; }
+.replay-caption { text-align: center; font-size: 14px; min-height: 20px; }
+.replay-controls { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.replay-controls .btn { padding: 8px 0; font-size: 15px; }

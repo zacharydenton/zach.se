@@ -357,3 +357,41 @@ test('matched AI: player level is the average points per turn over recent finish
   assert.equal(playerLevel([entry('ai', hist), entry('host', [{ type: 'play', playerIndex: 0, score: 90 }])]), 15);
   assert.equal(playerLevel([entry('ai', hist), entry('ai', [{ type: 'play', playerIndex: 0, score: 25 }])]), 20);
 });
+
+// ---------- Replays ----------
+import { nextArchiveIndex, GAME_ID_RE } from '../../workers/scrabble-push/src/room-logic.js';
+import { getReplayFromLocation, buildReplayUrl } from '../../static/scrabble/js/room-code.js';
+import { runningScores } from '../../static/scrabble/js/app/replay-mode.js';
+
+test('replays: running scores end at the final scores; boards step through the game', () => {
+  const scores = runningScores(final);
+  assert.equal(scores.length, final.history.length + 1);
+  assert.deepEqual(scores[0], [0, 0]);
+  assert.deepEqual(scores.at(-1), final.endSummary.finalScores);
+  // Before end-of-game adjustments, running totals match the real game's scores at every step
+  for (let k = 1; k < final.history.length; k++) {
+    assert.deepEqual(scores[k], [game[k].players[0].score, game[k].players[1].score], `step ${k}`);
+  }
+});
+
+test('replays: room archive keeps the last 20 games; links parse strictly', () => {
+  let ids = [];
+  const evicted = [];
+  for (let i = 0; i < 25; i++) {
+    const r = nextArchiveIndex(ids, `g${i}`);
+    ids = r.ids;
+    evicted.push(...r.evict);
+  }
+  assert.equal(ids.length, 20);
+  assert.deepEqual(evicted, ['g0', 'g1', 'g2', 'g3', 'g4']);
+  assert.deepEqual(nextArchiveIndex(ids, 'g24').evict, []); // re-archiving is a no-op
+  assert.equal(GAME_ID_RE.test(final.gameId), true);
+  assert.equal(GAME_ID_RE.test('../x'), false);
+
+  const loc = (hash) => ({ hash, origin: 'https://zach.se', pathname: '/scrabble/' });
+  assert.deepEqual(getReplayFromLocation(loc('#replay=ab12-cd34/mk3-x9')), { roomId: 'AB12-CD34', gameId: 'mk3-x9' });
+  assert.equal(getReplayFromLocation(loc('#replay=__global_hiscores__/x')), null);
+  assert.equal(getReplayFromLocation(loc('#replay=ABCD/<img>')), null);
+  assert.equal(getReplayFromLocation(loc('#room=ABCD-EFGH')), null);
+  assert.equal(buildReplayUrl('ABCD-EFGH', 'g1', loc('')), 'https://zach.se/scrabble/#replay=ABCD-EFGH/g1');
+});
