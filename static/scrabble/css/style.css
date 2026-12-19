@@ -86,10 +86,15 @@ input, button { font-family: inherit; }
   overflow-y: auto;
 }
 
-.lobby-hiscores-btn {
+.lobby-top-actions {
   position: fixed;
   top: calc(14px + var(--safe-top));
   right: 14px;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.lobby-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -100,12 +105,49 @@ input, button { font-family: inherit; }
   background: var(--card);
   color: var(--muted);
   cursor: pointer;
-  transition: color 0.12s ease, transform 0.08s ease;
+  transition: color 0.12s ease, background 0.12s ease, transform 0.08s ease;
 }
 
-.lobby-hiscores-btn:active {
+.lobby-icon-btn:active {
   transform: scale(0.94);
   color: var(--text);
+}
+
+.lobby-icon-btn.active-icon {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.ping-players-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ping-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.08s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.ping-chip:active { transform: scale(0.95); }
+
+.ping-chip.pinged {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .lobby-card {
@@ -1489,6 +1531,28 @@ input, button { font-family: inherit; }
   text-align: right;
   white-space: nowrap;
 }
+
+.hiscore-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hiscore-ping-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.hiscore-ping-btn:active { transform: scale(0.92); }
 
 @media (min-width: 640px) {
   .modal-backdrop { align-items: center; }

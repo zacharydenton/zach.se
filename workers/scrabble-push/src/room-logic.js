@@ -364,3 +364,101 @@ export function formatPublicHiscores(board) {
     })),
   };
 }
+
+// ==================== GLOBAL PUSH DIRECTORY & NEW-GAME PINGS ====================
+
+const MAX_DIRECTORY_PLAYERS = 100;
+export const PING_COOLDOWN_MS = 60 * 1000;       // max 1 ping per target per 60s
+export const PING_HOURLY_LIMIT = 10;              // max 10 pings per target per hour
+const ONE_HOUR_MS = 60 * 60 * 1000;
+
+export function emptyPushDirectory() {
+  return { players: {} };
+}
+
+export function upsertPushPlayer(existing, rawName, subscription, now = Date.now()) {
+  const dir = existing ? structuredClone(existing) : emptyPushDirectory();
+  const name = cleanPlayerName(rawName, '');
+  if (!name) return { dir, ok: false };
+  const key = name.toLowerCase();
+  const prev = dir.players[key];
+  dir.players[key] = {
+    name,
+    subscription,
+    updatedAt: now,
+    lastPingAt: prev?.lastPingAt || 0,
+    pingTimestamps: Array.isArray(prev?.pingTimestamps) ? prev.pingTimestamps : [],
+  };
+
+  // Cap directory size cleanly
+  const keys = Object.keys(dir.players);
+  if (keys.length > MAX_DIRECTORY_PLAYERS) {
+    keys
+      .sort((a, b) => (dir.players[b].updatedAt || 0) - (dir.players[a].updatedAt || 0))
+      .slice(MAX_DIRECTORY_PLAYERS)
+      .forEach((k) => delete dir.players[k]);
+  }
+  return { dir, ok: true, key };
+}
+
+export function removePushPlayer(existing, rawName) {
+  const dir = existing ? structuredClone(existing) : emptyPushDirectory();
+  const name = cleanPlayerName(rawName, '');
+  if (!name) return { dir, changed: false };
+  const key = name.toLowerCase();
+  if (!(key in dir.players)) return { dir, changed: false };
+  delete dir.players[key];
+  return { dir, changed: true };
+}
+
+export function listPushPlayers(dir) {
+  if (!dir?.players) return [];
+  return Object.values(dir.players)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .map((p) => ({ name: p.name }));
+}
+
+export function checkPingRateLimit(record, now = Date.now()) {
+  if (!record) return { allowed: false, reason: 'not_found' };
+  const sinceLast = now - (record.lastPingAt || 0);
+  if (record.lastPingAt && sinceLast < PING_COOLDOWN_MS) {
+    return {
+      allowed: false,
+      reason: 'cooldown',
+      retryAfterSec: Math.ceil((PING_COOLDOWN_MS - sinceLast) / 1000),
+    };
+  }
+  const recent = (record.pingTimestamps || []).filter((ts) => now - ts < ONE_HOUR_MS);
+  if (recent.length >= PING_HOURLY_LIMIT) {
+    const oldest = recent[0];
+    return {
+      allowed: false,
+      reason: 'hourly_limit',
+      retryAfterSec: Math.ceil((ONE_HOUR_MS - (now - oldest)) / 1000),
+    };
+  }
+  return { allowed: true, recent };
+}
+
+export function buildPingPayload({ fromName, roomId, kind = 'invite' }) {
+  const sender = cleanPlayerName(fromName, 'Someone');
+  const safeRoom = String(roomId || '').trim().toUpperCase();
+  const encodedRoom = encodeURIComponent(safeRoom);
+
+  let title = `${sender} invited you to Scrabble`;
+  let body = `Tap to join room ${safeRoom}`;
+  if (kind === 'rematch') {
+    title = `${sender} wants a rematch`;
+    body = `Tap to start a new game`;
+  } else if (kind === 'nudge') {
+    title = `${sender} nudged you`;
+    body = `Your turn in Scrabble`;
+  }
+
+  return {
+    title,
+    body,
+    url: `${CANONICAL_APP_URL}#room=${encodedRoom}`,
+    roomId: safeRoom,
+  };
+}

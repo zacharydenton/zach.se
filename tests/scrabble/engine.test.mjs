@@ -54,6 +54,12 @@ import {
   extractHiscoreEvent,
   recordGlobalHiscores,
   formatPublicHiscores,
+  upsertPushPlayer,
+  removePushPlayer,
+  listPushPlayers,
+  checkPingRateLimit,
+  buildPingPayload,
+  PING_COOLDOWN_MS,
 } from '../../workers/scrabble-push/src/room-logic.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -512,6 +518,52 @@ test('Scoreboard & Hiscores: per-room series tracking, global top words/games, a
   assert.equal(pub.players[0].bestScore, 342);
   assert.equal(pub.players[1].name, 'Bot');
   assert.equal(pub.players[1].losses, 1);
+});
+
+test('Push directory & new-game pings: upsert, privacy, rate limiting, and server URLs', () => {
+  const fakeSub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' } };
+  let { dir } = upsertPushPlayer(null, 'Zach', fakeSub, 1000);
+  dir = upsertPushPlayer(dir, 'Alex', fakeSub, 2000).dir;
+
+  // listPushPlayers returns names only (never exposes endpoint/keys) and newest first
+  const list = listPushPlayers(dir);
+  assert.deepEqual(list, [{ name: 'Alex' }, { name: 'Zach' }]);
+  assert.equal(list[0].subscription, undefined);
+
+  // Rate limit: first ping allowed, immediate second blocked with cooldown
+  const rec = dir.players['alex'];
+  let rl = checkPingRateLimit(rec, 10_000);
+  assert.equal(rl.allowed, true);
+  rec.lastPingAt = 10_000;
+  rec.pingTimestamps = [10_000];
+
+  rl = checkPingRateLimit(rec, 15_000);
+  assert.equal(rl.allowed, false);
+  assert.equal(rl.reason, 'cooldown');
+  assert.ok(rl.retryAfterSec > 50);
+
+  // Allowed again after cooldown
+  rl = checkPingRateLimit(rec, 10_000 + PING_COOLDOWN_MS + 1);
+  assert.equal(rl.allowed, true);
+
+  // Hourly cap blocks 11th ping within 1 hour
+  rec.pingTimestamps = Array.from({ length: 10 }, (_, i) => 10_000 + i * (PING_COOLDOWN_MS + 1000));
+  rec.lastPingAt = rec.pingTimestamps[9];
+  rl = checkPingRateLimit(rec, rec.lastPingAt + PING_COOLDOWN_MS + 1000);
+  assert.equal(rl.allowed, false);
+  assert.equal(rl.reason, 'hourly_limit');
+
+  // Remove player cleanly
+  const rem = removePushPlayer(dir, 'alex');
+  assert.equal(rem.changed, true);
+  assert.deepEqual(listPushPlayers(rem.dir), [{ name: 'Zach' }]);
+
+  // Server-controlled ping payloads
+  const inv = buildPingPayload({ fromName: 'Zach', roomId: 'abcd-1234', kind: 'invite' });
+  assert.equal(inv.title, 'Zach invited you to Scrabble');
+  assert.equal(inv.url, 'https://zach.se/scrabble/#room=ABCD-1234');
+  const remPay = buildPingPayload({ fromName: 'Zach', roomId: 'ABCD-1234', kind: 'rematch' });
+  assert.equal(remPay.title, 'Zach wants a rematch');
 });
 
 test('QR generator: produces valid square matrix and SVG for room URL', () => {

@@ -1,8 +1,8 @@
 // Main Application Controller for Mobile-First Async + Real-Time Scrabble
 // Powered by Cloudflare Durable Object (presence, durable async state, Web Push) + WebRTC media calls.
 
-import { MIN_BAG_FOR_SWAP } from './constants.js?v=19';
-import { defaultDictionary } from './dictionary.js?v=19';
+import { MIN_BAG_FOR_SWAP } from './constants.js?v=20';
+import { defaultDictionary } from './dictionary.js?v=20';
 import {
   createGame,
   applyPlay,
@@ -11,20 +11,25 @@ import {
   applyChallenge,
   acceptPendingEndGame,
   serializeForPlayer,
-} from './game.js?v=19';
-import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=19';
-import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=19';
-import { BoardUI } from './board-ui.js?v=19';
-import { LobbyUI } from './lobby-ui.js?v=19';
-import { MediaCallManager } from './call.js?v=19';
+} from './game.js?v=20';
+import { extractWordsAtCell, fetchDefinition } from './definitions.js?v=20';
+import { generateRoomCode, getRoomFromLocation } from './room-code.js?v=20';
+import { BoardUI } from './board-ui.js?v=20';
+import { LobbyUI } from './lobby-ui.js?v=20';
+import { MediaCallManager } from './call.js?v=20';
 import {
   CloudRoomSession,
   enableRoomWebPush,
   disableRoomWebPush,
+  enableLobbyWebPush,
+  disableLobbyWebPush,
+  fetchPushPlayers,
+  pingPlayerForGame,
+  pingRoomOpponent,
   fetchGlobalHiscores,
   isPushSupported,
   isIosNonStandalone,
-} from './cloud-room.js?v=19';
+} from './cloud-room.js?v=20';
 
 const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 const MUTE_KEY = 'zach_scrabble_muted';
@@ -127,6 +132,8 @@ class ScrabbleApp {
     this.opponentPresence = 'offline';
     this.roomSeries = null;
     this.pushEnabled = false;
+    this.lobbyPushEnabled = false;
+    this.pushPlayers = [];
     this.defRequestId = 0;
     this.hiscoresTab = 'players';
     this.hiscoresData = null;
@@ -220,6 +227,7 @@ class ScrabbleApp {
     this.menuPassBtn = document.getElementById('menu-pass-btn');
     this.shareInGameBtn = document.getElementById('share-in-game-btn');
     this.menuHiscoresBtn = document.getElementById('menu-hiscores-btn');
+    this.menuPingBtn = document.getElementById('menu-ping-btn');
     this.menuSeriesStrip = document.getElementById('menu-series-strip');
     this.notifyToggleBtn = document.getElementById('notify-toggle-btn');
     this.muteToggleBtn = document.getElementById('mute-toggle-btn');
@@ -227,8 +235,10 @@ class ScrabbleApp {
     this.historyList = document.getElementById('history-list');
     this.leaveGameBtn = document.getElementById('leave-game-btn');
 
-    // Scoreboard / High Scores Modal
+    // Lobby Push & Scoreboard / High Scores Modal
+    this.lobbyNotifyBtn = document.getElementById('lobby-notify-btn');
     this.lobbyHiscoresBtn = document.getElementById('lobby-hiscores-btn');
+    this.waitingPingList = document.getElementById('waiting-ping-list');
     this.hiscoresModal = document.getElementById('hiscores-modal');
     this.hiscoresTabs = [...document.querySelectorAll('.hiscore-tab')];
     this.hiscoresBody = document.getElementById('hiscores-body');
@@ -245,6 +255,7 @@ class ScrabbleApp {
     this.gameoverScores = document.getElementById('gameover-scores');
     this.gameoverSeries = document.getElementById('gameover-series');
     this.rematchBtn = document.getElementById('rematch-btn');
+    this.gameoverPingBtn = document.getElementById('gameover-ping-btn');
     this.gameoverLobbyBtn = document.getElementById('gameover-lobby-btn');
     this.gameoverCloseBtn = document.getElementById('gameover-close-btn');
 
@@ -361,11 +372,14 @@ class ScrabbleApp {
     });
 
     this.shareInGameBtn.addEventListener('click', () => this.lobbyUI.copyRoomLink(this.roomId));
+    this.lobbyNotifyBtn?.addEventListener('click', () => this._toggleLobbyWebPush());
     this.lobbyHiscoresBtn?.addEventListener('click', () => this._openHiscoresModal());
     this.menuHiscoresBtn?.addEventListener('click', () => {
       this.menuModal.classList.add('hidden');
       this._openHiscoresModal();
     });
+    this.menuPingBtn?.addEventListener('click', () => this._pingCurrentOpponent('nudge'));
+    this.gameoverPingBtn?.addEventListener('click', () => this._pingCurrentOpponent('rematch'));
     this.hiscoresCloseBtn?.addEventListener('click', () => this.hiscoresModal.classList.add('hidden'));
     this.hiscoresModal?.addEventListener('click', (e) => {
       if (e.target === this.hiscoresModal) this.hiscoresModal.classList.add('hidden');
@@ -414,21 +428,78 @@ class ScrabbleApp {
 
   _renderNotifyButton() {
     this.notifyToggleBtn.classList.toggle('active-icon', this.pushEnabled);
+    this.lobbyNotifyBtn?.classList.toggle('active-icon', this.lobbyPushEnabled || this.pushEnabled);
+  }
+
+  _getCurrentPlayerName() {
+    const inputName = (this.lobbyUI?.nameInput?.value || '').trim();
+    if (inputName) return inputName;
+    if (this.myName && this.myName !== 'P1' && this.myName !== 'P2') return this.myName;
+    try {
+      return (localStorage.getItem('zach_scrabble_player_name') || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  async _syncLobbyPushSubscription() {
+    if (!isPushSupported() || Notification.permission !== 'granted') return;
+    const name = this._getCurrentPlayerName();
+    if (!name) return;
+    const res = await enableLobbyWebPush(name, { prompt: false });
+    this.lobbyPushEnabled = res.ok;
+    this._renderNotifyButton();
+  }
+
+  async _toggleLobbyWebPush() {
+    const name = this._getCurrentPlayerName();
+    if (this.lobbyPushEnabled) {
+      await disableLobbyWebPush(name);
+      this.lobbyPushEnabled = false;
+      this._renderNotifyButton();
+      this.showToast('Invite pings off');
+      return;
+    }
+    if (!name) {
+      this.showToast('Enter your name first');
+      this.lobbyUI?.nameInput?.focus();
+      return;
+    }
+    if (isIosNonStandalone()) {
+      this.showToast('Add to Home Screen for iOS push');
+      return;
+    }
+    try { localStorage.setItem('zach_scrabble_player_name', name); } catch { /* ignore */ }
+    const res = await enableLobbyWebPush(name, { prompt: true });
+    if (res.ok) {
+      this.lobbyPushEnabled = true;
+      this._renderNotifyButton();
+      this.showToast(`Ready for pings as ${name}`);
+    } else if (res.reason === 'denied') {
+      this.showToast('Notifications blocked in browser');
+    } else {
+      this.showToast('Push unavailable');
+    }
   }
 
   async _syncExistingPushSubscription() {
     if (!this.roomId || !isPushSupported()) return;
     if (Notification.permission !== 'granted') return;
-    const res = await enableRoomWebPush(this.roomId, this.myIndex, { prompt: false });
+    const res = await enableRoomWebPush(this.roomId, this.myIndex, {
+      prompt: false,
+      playerName: this.myName,
+    });
     this.pushEnabled = res.ok;
+    if (res.ok) this.lobbyPushEnabled = true;
     this._renderNotifyButton();
   }
 
   async _toggleWebPush() {
     if (!this.roomId) return;
     if (this.pushEnabled) {
-      await disableRoomWebPush(this.roomId, this.myIndex);
+      await disableRoomWebPush(this.roomId, this.myIndex, this.myName);
       this.pushEnabled = false;
+      this.lobbyPushEnabled = false;
       this._renderNotifyButton();
       this.showToast('Push off');
       return;
@@ -439,9 +510,13 @@ class ScrabbleApp {
       return;
     }
 
-    const res = await enableRoomWebPush(this.roomId, this.myIndex, { prompt: true });
+    const res = await enableRoomWebPush(this.roomId, this.myIndex, {
+      prompt: true,
+      playerName: this.myName,
+    });
     if (res.ok) {
       this.pushEnabled = true;
+      this.lobbyPushEnabled = true;
       this._renderNotifyButton();
       this.showToast('Push notifications on');
     } else if (res.reason === 'denied') {
@@ -449,6 +524,90 @@ class ScrabbleApp {
     } else {
       this.showToast('Push unavailable');
     }
+  }
+
+  _formatPingResultToast(res, targetName) {
+    if (res?.pushed) return `Pinged ${targetName}`;
+    if (res?.reason === 'cooldown' || res?.reason === 'hourly_limit') {
+      return `Wait ${res.retryAfterSec || 60}s before pinging again`;
+    }
+    if (res?.reason === 'not_subscribed' || res?.reason === 'no_subscription' || res?.reason === 'subscription_expired') {
+      return `${targetName} hasn't enabled notifications`;
+    }
+    return 'Could not send ping';
+  }
+
+  async _refreshWaitingPingList() {
+    if (!this.waitingPingList || !this.roomId) return;
+    this.waitingPingList.innerHTML = '';
+    this.waitingPingList.classList.add('hidden');
+    try {
+      const players = await fetchPushPlayers();
+      this.pushPlayers = players;
+      const myLower = (this.myName || '').trim().toLowerCase();
+      const others = players.filter((n) => n.toLowerCase() !== myLower);
+      if (others.length === 0) return;
+
+      for (const targetName of others.slice(0, 8)) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'ping-chip';
+        chip.innerHTML =
+          `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>` +
+          `<span>Ping ${this._escape(targetName)}</span>`;
+        chip.addEventListener('click', async () => {
+          chip.disabled = true;
+          const res = await pingPlayerForGame({
+            toName: targetName,
+            fromName: this.myName,
+            roomId: this.roomId,
+            kind: 'invite',
+          });
+          this.showToast(this._formatPingResultToast(res, targetName));
+          if (res?.pushed) {
+            chip.classList.add('pinged');
+          } else {
+            chip.disabled = false;
+          }
+        });
+        this.waitingPingList.appendChild(chip);
+      }
+      this.waitingPingList.classList.remove('hidden');
+    } catch { /* ignore */ }
+  }
+
+  async _startGameAndPingPlayer(targetName) {
+    this.hiscoresModal.classList.add('hidden');
+    const myName = this._getCurrentPlayerName() || 'P1';
+    const mode = this.lobbyUI?.selectedMode || 'auto';
+    this._startAsHost({ name: myName, mode });
+    const res = await pingPlayerForGame({
+      toName: targetName,
+      fromName: myName,
+      roomId: this.roomId,
+      kind: 'invite',
+    });
+    this.showToast(this._formatPingResultToast(res, targetName));
+  }
+
+  async _pingCurrentOpponent(kind = 'nudge') {
+    if (!this.roomId) return;
+    const oppName = this.view?.players?.[1 - this.myIndex]?.name || 'Opponent';
+    let res = await pingRoomOpponent(this.roomId, {
+      byPlayer: this.myIndex,
+      fromName: this.myName,
+      kind,
+    });
+    // Fallback to global push directory if opponent enabled push from the lobby
+    if (!res?.pushed && res?.reason === 'no_subscription' && oppName && oppName !== 'P1' && oppName !== 'P2') {
+      res = await pingPlayerForGame({
+        toName: oppName,
+        fromName: this.myName,
+        roomId: this.roomId,
+        kind,
+      });
+    }
+    this.showToast(this._formatPingResultToast(res, oppName));
   }
 
   // ==================== WORD DEFINITION INSPECTION ====================
@@ -676,6 +835,7 @@ class ScrabbleApp {
 
     if (saved) this.lobbyUI.setResumeInfo(saved);
     this.lobbyUI.showHome();
+    this._syncLobbyPushSubscription();
   }
 
   // ==================== ROOM LIFECYCLE ====================
@@ -711,6 +871,7 @@ class ScrabbleApp {
         this.lobbyUI.show();
         this.gameScreen.classList.add('hidden');
         this.lobbyUI.showHostWaiting({ roomId: this.roomId, mode: this.mode });
+        this._refreshWaitingPingList();
       }
     } else {
       // Seed canonical room state right away so Guest can join & play even if Host locks phone!
@@ -728,6 +889,7 @@ class ScrabbleApp {
       this.lobbyUI.show();
       this.gameScreen.classList.add('hidden');
       this.lobbyUI.showHostWaiting({ roomId: this.roomId, mode: this.mode });
+      this._refreshWaitingPingList();
     }
 
     this._connectRoom(true);
@@ -1353,7 +1515,12 @@ class ScrabbleApp {
     this.hiscoresBody.innerHTML = '<span class="def-muted">…</span>';
     this.hiscoresModal.classList.remove('hidden');
     try {
-      this.hiscoresData = await fetchGlobalHiscores();
+      const [scores, pushPlayers] = await Promise.all([
+        fetchGlobalHiscores(),
+        fetchPushPlayers().catch(() => []),
+      ]);
+      this.hiscoresData = scores;
+      this.pushPlayers = pushPlayers;
       if (
         this.hiscoresTab === 'players' &&
         (this.hiscoresData.players?.length || 0) === 0 &&
@@ -1385,15 +1552,33 @@ class ScrabbleApp {
         this.hiscoresBody.innerHTML = '<span class="def-muted">No completed matches yet.</span>';
         return;
       }
+      const reachable = new Set((this.pushPlayers || []).map((n) => n.toLowerCase()));
+      const myLower = this._getCurrentPlayerName().toLowerCase();
+
       list.forEach((p, idx) => {
         const row = document.createElement('div');
         row.className = 'hiscore-row' + (idx < 3 ? ' top-rank' : '');
         const record = `${p.wins}W–${p.losses}L${p.draws ? `–${p.draws}T` : ''}`;
+        const canPing = reachable.has(p.name.toLowerCase()) && p.name.toLowerCase() !== myLower;
+
         row.innerHTML =
           `<span class="hiscore-rank">${idx + 1}</span>` +
           `<div class="hiscore-main"><span class="hiscore-title">${this._escape(p.name)}</span>` +
           `<span class="hiscore-sub">Best ${p.bestScore} · Avg ${p.avgScore}</span></div>` +
-          `<span class="hiscore-val">${record}</span>`;
+          `<div class="hiscore-right"><span class="hiscore-val">${record}</span></div>`;
+
+        if (canPing) {
+          const pingBtn = document.createElement('button');
+          pingBtn.type = 'button';
+          pingBtn.className = 'hiscore-ping-btn';
+          pingBtn.setAttribute('aria-label', `Ping ${p.name} for a new game`);
+          pingBtn.title = `Ping ${p.name} for a new game`;
+          pingBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
+          pingBtn.addEventListener('click', () => this._startGameAndPingPlayer(p.name));
+          row.querySelector('.hiscore-right').appendChild(pingBtn);
+        }
+
         this.hiscoresBody.appendChild(row);
       });
       return;

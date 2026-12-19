@@ -32,10 +32,7 @@ export function isIosNonStandalone() {
   return isIos && !standalone;
 }
 
-/**
- * Subscribe this device to Web Push and register the subscription for (roomId, playerIndex).
- */
-export async function enableRoomWebPush(roomId, playerIndex, { prompt = true } = {}) {
+async function getOrCreatePushSubscription({ prompt = true } = {}) {
   if (!isPushSupported()) {
     return { ok: false, reason: isIosNonStandalone() ? 'ios_pwa_required' : 'unsupported' };
   }
@@ -58,25 +55,97 @@ export async function enableRoomWebPush(roomId, playerIndex, { prompt = true } =
       applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
     });
   }
+  return { ok: true, subscription: sub };
+}
+
+/**
+ * Subscribe this device to Web Push and register the subscription for (roomId, playerIndex).
+ * Also mirrors playerName to the global push directory so friends can ping them for new games.
+ */
+export async function enableRoomWebPush(roomId, playerIndex, { prompt = true, playerName = '' } = {}) {
+  const subRes = await getOrCreatePushSubscription({ prompt });
+  if (!subRes.ok) return subRes;
 
   const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ playerIndex, subscription: sub.toJSON() }),
+    body: JSON.stringify({
+      playerIndex,
+      playerName,
+      subscription: subRes.subscription.toJSON(),
+    }),
   });
 
   if (!res.ok) return { ok: false, reason: 'server_error' };
-  return { ok: true, subscription: sub };
+  return { ok: true, subscription: subRes.subscription };
 }
 
-export async function disableRoomWebPush(roomId, playerIndex) {
+export async function disableRoomWebPush(roomId, playerIndex, playerName = '') {
   try {
     await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playerIndex, subscription: null }),
+      body: JSON.stringify({ playerIndex, playerName, subscription: null }),
     });
   } catch { /* ignore */ }
+}
+
+/**
+ * Register or unregister this device in the global push directory from the lobby.
+ */
+export async function enableLobbyWebPush(playerName, { prompt = true } = {}) {
+  const name = String(playerName || '').trim();
+  if (!name) return { ok: false, reason: 'missing_name' };
+
+  const subRes = await getOrCreatePushSubscription({ prompt });
+  if (!subRes.ok) return subRes;
+
+  const res = await fetch(`${WORKER_ORIGIN}/push/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, subscription: subRes.subscription.toJSON() }),
+  });
+  if (!res.ok) return { ok: false, reason: 'server_error' };
+  return { ok: true, subscription: subRes.subscription };
+}
+
+export async function disableLobbyWebPush(playerName) {
+  const name = String(playerName || '').trim();
+  if (!name) return;
+  try {
+    await fetch(`${WORKER_ORIGIN}/push/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, subscription: null }),
+    });
+  } catch { /* ignore */ }
+}
+
+export async function fetchPushPlayers() {
+  const res = await fetch(`${WORKER_ORIGIN}/push/players`);
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data?.players) ? data.players.map((p) => p.name).filter(Boolean) : [];
+}
+
+export async function pingPlayerForGame({ toName, fromName, roomId, kind = 'invite' }) {
+  const res = await fetch(`${WORKER_ORIGIN}/push/ping`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ toName, fromName, roomId, kind }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, ...data };
+}
+
+export async function pingRoomOpponent(roomId, { byPlayer, fromName, kind = 'nudge' }) {
+  const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/ping`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ byPlayer, fromName, kind }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, ...data };
 }
 
 export async function fetchGlobalHiscores() {

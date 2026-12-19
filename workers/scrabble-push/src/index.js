@@ -17,9 +17,16 @@ import {
   extractHiscoreEvent,
   recordGlobalHiscores,
   formatPublicHiscores,
+  upsertPushPlayer,
+  removePushPlayer,
+  listPushPlayers,
+  checkPingRateLimit,
+  buildPingPayload,
 } from './room-logic.js';
 
 const GLOBAL_HISCORES_DO_NAME = '__GLOBAL_HISCORES__';
+const GLOBAL_PUSH_DIR_DO_NAME = '__PUSH_DIRECTORY__';
+const ROOM_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const MAX_SYNC_BODY_BYTES = 64 * 1024;
 const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -74,8 +81,22 @@ export default {
       return new Response(doRes.body, { status: doRes.status, headers: merged });
     }
 
-    // Routes: /room/:roomId/{ws,state,sync,push-sub}
-    const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,32})\/(ws|state|sync|push-sub)$/);
+    // Push directory & new-game ping routes: /push/{players,register,ping}
+    if (
+      (url.pathname === '/push/players' && request.method === 'GET') ||
+      (url.pathname === '/push/register' && request.method === 'POST') ||
+      (url.pathname === '/push/ping' && request.method === 'POST')
+    ) {
+      const id = env.SCRABBLE_ROOMS.idFromName(GLOBAL_PUSH_DIR_DO_NAME);
+      const stub = env.SCRABBLE_ROOMS.get(id);
+      const doRes = await stub.fetch(request);
+      const merged = new Headers(doRes.headers);
+      for (const [k, v] of Object.entries(cors)) merged.set(k, v);
+      return new Response(doRes.body, { status: doRes.status, headers: merged });
+    }
+
+    // Routes: /room/:roomId/{ws,state,sync,push-sub,ping}
+    const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,32})\/(ws|state|sync|push-sub|ping)$/);
     if (!match) {
       return jsonResponse({ error: 'Not found' }, 404, cors);
     }
@@ -213,7 +234,89 @@ export class ScrabbleRoom extends DurableObject {
       return jsonResponse({ ok: true }, 200);
     }
 
-    const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,32})\/(ws|state|sync|push-sub)$/);
+    // Global push directory routes (singleton DO __PUSH_DIRECTORY__)
+    if (url.pathname === '/push/players' && request.method === 'GET') {
+      const dir = await this.ctx.storage.get('pushDirectory');
+      return jsonResponse({ players: listPushPlayers(dir) }, 200);
+    }
+    if (url.pathname === '/push/register' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, MAX_PUSH_SUB_BODY_BYTES);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const body = parsed.data;
+      const current = await this.ctx.storage.get('pushDirectory');
+
+      if (body?.subscription === null) {
+        const { dir, changed } = removePushPlayer(current, body?.name);
+        if (changed) await this.ctx.storage.put('pushDirectory', dir);
+        return jsonResponse({ ok: true, subscribed: false }, 200);
+      }
+      if (!isValidPushSubscription(body?.subscription)) {
+        return jsonResponse({ error: 'Invalid or disallowed PushSubscription' }, 400);
+      }
+      const cleanSub = {
+        endpoint: body.subscription.endpoint,
+        keys: {
+          p256dh: body.subscription.keys.p256dh,
+          auth: body.subscription.keys.auth,
+        },
+      };
+      const { dir, ok } = upsertPushPlayer(current, body?.name, cleanSub);
+      if (!ok) return jsonResponse({ error: 'Invalid player name' }, 400);
+      await this.ctx.storage.put('pushDirectory', dir);
+      return jsonResponse({ ok: true, subscribed: true }, 200);
+    }
+    if (url.pathname === '/push/ping' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, 2048);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const { toName, fromName, roomId, kind } = parsed.data || {};
+      if (typeof roomId !== 'string' || !ROOM_ID_RE.test(roomId)) {
+        return jsonResponse({ error: 'Invalid roomId' }, 400);
+      }
+      const targetKey = typeof toName === 'string' ? toName.trim().toLowerCase() : '';
+      if (!targetKey) return jsonResponse({ error: 'Invalid target player' }, 400);
+
+      const dir = await this.ctx.storage.get('pushDirectory');
+      const rec = dir?.players?.[targetKey];
+      if (!rec || !isValidPushSubscription(rec.subscription)) {
+        return jsonResponse({ ok: false, pushed: false, reason: 'not_subscribed' }, 404);
+      }
+
+      const now = Date.now();
+      const rl = checkPingRateLimit(rec, now);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, pushed: false, reason: rl.reason, retryAfterSec: rl.retryAfterSec },
+          429
+        );
+      }
+      if (!this.env.VAPID_PRIVATE_JWK || !this.env.VAPID_PUBLIC_KEY) {
+        return jsonResponse({ ok: false, pushed: false, reason: 'vapid_unconfigured' }, 503);
+      }
+
+      const payload = buildPingPayload({ fromName, roomId, kind: kind || 'invite' });
+      try {
+        const result = await sendWebPush({
+          subscription: rec.subscription,
+          payload,
+          vapidPublicKey: this.env.VAPID_PUBLIC_KEY,
+          vapidPrivateJwk: this.env.VAPID_PRIVATE_JWK,
+          vapidSubject: this.env.VAPID_SUBJECT || 'mailto:z@chdenton.com',
+        });
+        if (result.expired) {
+          delete dir.players[targetKey];
+          await this.ctx.storage.put('pushDirectory', dir);
+          return jsonResponse({ ok: false, pushed: false, reason: 'subscription_expired' }, 410);
+        }
+        rec.lastPingAt = now;
+        rec.pingTimestamps = [...rl.recent, now];
+        await this.ctx.storage.put('pushDirectory', dir);
+        return jsonResponse({ ok: result.ok, pushed: result.ok, status: result.status }, result.ok ? 200 : 502);
+      } catch (err) {
+        return jsonResponse({ ok: false, pushed: false, error: err?.message || 'push_failed' }, 502);
+      }
+    }
+
+    const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,32})\/(ws|state|sync|push-sub|ping)$/);
     if (!match) return jsonResponse({ error: 'Not found' }, 404);
     const [, roomId, action] = match;
 
@@ -269,8 +372,28 @@ export class ScrabbleRoom extends DurableObject {
 
       const body = parsed.data;
       const playerIndex = body?.playerIndex === 1 ? 1 : 0;
+      const playerName = typeof body?.playerName === 'string' ? body.playerName.trim() : '';
+
+      const mirrorToDirectory = (subOrNull) => {
+        if (!playerName) return;
+        const dirId = this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_PUSH_DIR_DO_NAME);
+        const dirStub = this.env.SCRABBLE_ROOMS.get(dirId);
+        this.ctx.waitUntil(
+          dirStub
+            .fetch(
+              new Request('https://internal/push/register', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: playerName, subscription: subOrNull }),
+              })
+            )
+            .catch(() => {})
+        );
+      };
+
       if (body?.subscription === null) {
         await this.ctx.storage.delete(`sub:${playerIndex}`);
+        mirrorToDirectory(null);
         return jsonResponse({ ok: true, subscribed: false }, 200);
       }
       if (!isValidPushSubscription(body?.subscription)) {
@@ -285,7 +408,56 @@ export class ScrabbleRoom extends DurableObject {
       };
       await this.ctx.storage.put(`sub:${playerIndex}`, cleanSub);
       await this._touchTtl();
+      mirrorToDirectory(cleanSub);
       return jsonResponse({ ok: true, subscribed: true }, 200);
+    }
+
+    // 3b. POST ping opponent in this room (nudge / rematch ping with rate limit)
+    if (action === 'ping' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, 2048);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const byPlayer = parsed.data?.byPlayer === 1 ? 1 : 0;
+      const opponentIndex = 1 - byPlayer;
+      const fromName = parsed.data?.fromName;
+      const kind = parsed.data?.kind === 'rematch' ? 'rematch' : 'nudge';
+
+      const sub = await this.ctx.storage.get(`sub:${opponentIndex}`);
+      if (!sub || !isValidPushSubscription(sub)) {
+        return jsonResponse({ ok: false, pushed: false, reason: 'no_subscription' }, 404);
+      }
+
+      const now = Date.now();
+      const rlKey = `pingRl:${opponentIndex}`;
+      const rlRec = (await this.ctx.storage.get(rlKey)) || { lastPingAt: 0, pingTimestamps: [] };
+      const rl = checkPingRateLimit(rlRec, now);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, pushed: false, reason: rl.reason, retryAfterSec: rl.retryAfterSec },
+          429
+        );
+      }
+      if (!this.env.VAPID_PRIVATE_JWK || !this.env.VAPID_PUBLIC_KEY) {
+        return jsonResponse({ ok: false, pushed: false, reason: 'vapid_unconfigured' }, 503);
+      }
+
+      const payload = buildPingPayload({ fromName, roomId, kind });
+      try {
+        const result = await sendWebPush({
+          subscription: sub,
+          payload,
+          vapidPublicKey: this.env.VAPID_PUBLIC_KEY,
+          vapidPrivateJwk: this.env.VAPID_PRIVATE_JWK,
+          vapidSubject: this.env.VAPID_SUBJECT || 'mailto:z@chdenton.com',
+        });
+        if (result.expired) {
+          await this.ctx.storage.delete(`sub:${opponentIndex}`);
+          return jsonResponse({ ok: false, pushed: false, reason: 'subscription_expired' }, 410);
+        }
+        await this.ctx.storage.put(rlKey, { lastPingAt: now, pingTimestamps: [...rl.recent, now] });
+        return jsonResponse({ ok: result.ok, pushed: result.ok, status: result.status }, result.ok ? 200 : 502);
+      } catch (err) {
+        return jsonResponse({ ok: false, pushed: false, error: err?.message || 'push_failed' }, 502);
+      }
     }
 
     // 4. POST durable game state sync (from either player in async mode) + conditional Web Push
