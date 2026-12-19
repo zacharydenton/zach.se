@@ -19,6 +19,7 @@ import { LocalModes } from './app/local-modes.js';
 import { LanMode } from './app/lan-mode.js';
 import { OnlineMode } from './app/online-mode.js';
 import { Insights } from './app/insights.js';
+import { PuzzleMode } from './app/puzzle-mode.js';
 
 class ScrabbleApp {
   constructor() {
@@ -70,6 +71,7 @@ class ScrabbleApp {
     this._registerServiceWorker();
     this._loadDictionary();
     this._bootstrapFromUrlOrStorage();
+    this._renderDailyCard();
   }
 
   _registerServiceWorker() {
@@ -157,6 +159,11 @@ class ScrabbleApp {
     this.infoRoomCode = document.getElementById('info-room-code');
     this.infoBagCount = document.getElementById('info-bag-count');
     this.infoLexicon = document.getElementById('info-lexicon');
+    this.dailyBtn = document.getElementById('daily-btn');
+    this.dailyTitle = document.getElementById('daily-title');
+    this.dailySub = document.getElementById('daily-sub');
+    this.puzzleModal = document.getElementById('puzzle-modal');
+    this.puzzleBody = document.getElementById('puzzle-body');
     this.menuSwapBtn = document.getElementById('menu-swap-btn');
     this.menuPassBtn = document.getElementById('menu-pass-btn');
     this.shareInGameBtn = document.getElementById('share-in-game-btn');
@@ -240,6 +247,7 @@ class ScrabbleApp {
 
   _bindGameButtons() {
     this.hintBtn.addEventListener('click', () => this._useHint());
+    this.dailyBtn.addEventListener('click', () => this._openDaily());
     this.infoBagCount.addEventListener('click', () => this._openTracker());
     document.getElementById('tracker-close-btn').addEventListener('click', () => this.trackerModal.classList.add('hidden'));
     document.getElementById('review-btn').addEventListener('click', () => this._openReview());
@@ -362,7 +370,7 @@ class ScrabbleApp {
 
     this.leaveGameBtn.addEventListener('click', () => {
       this.menuModal.classList.add('hidden');
-      this._leaveRoom(true);
+      this._leaveRoom(this.localKind !== 'puzzle');
     });
 
     this.defCloseBtn.addEventListener('click', () => this._closeDefModal());
@@ -601,6 +609,9 @@ class ScrabbleApp {
     this.menuPingBtn?.classList.toggle('hidden', hideOnline);
     this.notifyToggleBtn?.classList.toggle('hidden', hideOnline);
     this.gameoverPingBtn?.classList.toggle('hidden', hideOnline);
+    const isPuzzle = this.localKind === 'puzzle';
+    this.menuSwapBtn?.classList.toggle('hidden', isPuzzle);
+    this.menuPassBtn?.classList.toggle('hidden', isPuzzle);
   }
 
   // Common reset before entering any game mode
@@ -702,6 +713,10 @@ class ScrabbleApp {
     if (!this._isMyTurn()) return;
     const pending = this.boardUI.getPendingPlacements();
     if (pending.length === 0) return;
+    if (this.localKind === 'puzzle') {
+      this._submitPuzzle(pending);
+      return;
+    }
 
     const placements = pending.map((p) => ({
       row: p.row,
@@ -922,7 +937,7 @@ class ScrabbleApp {
   }
 }
 
-mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights);
+mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode);
 
 window.addEventListener('DOMContentLoaded', () => {
   window.__scrabbleApp = new ScrabbleApp();

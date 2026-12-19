@@ -1847,3 +1847,29 @@ button.bag-chip::after { content: ' ›'; }
   letter-spacing: 0.03em;
   vertical-align: 2px;
 }
+
+/* ==================== DAILY PUZZLE ==================== */
+.daily-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.daily-title { font-weight: 700; font-size: 15px; }
+.daily-sub { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.puzzle-head { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.puzzle-title { font-size: 13px; font-weight: 600; color: var(--muted); }
+.puzzle-score { font-size: 18px; font-variant-numeric: tabular-nums; }
+.puzzle-score strong { font-size: 30px; }
+.puzzle-stars { font-size: 22px; letter-spacing: 2px; color: var(--amber); }
+.puzzle-last { text-align: center; font-size: 14px; }
+.puzzle-actions { flex-wrap: wrap; }
+.puzzle-answers { display: flex; flex-direction: column; gap: 8px; }
+.review-row.puzzle-answer { grid-template-columns: 1fr 44px; }

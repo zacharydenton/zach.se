@@ -226,6 +226,43 @@ try {
   await W1.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   const lex2 = await app(W1.p, () => window.__scrabbleApp.canonicalState.lexicon);
   ok('I1 NWL default, Collins switch remembered', lex1 === 'nwl' && chip === 'NWL' && remembered === 'true' && lex2 === 'collins', `${lex1}/${chip} -> ${lex2}`);
+
+  // ---------- J. Daily puzzle: offline, best move, stars, streak; saved games untouched ----------
+  const D = await ctx();
+  await D.p.waitForFunction(() => navigator.serviceWorker.ready.then(() => true), null, { timeout: 15000 });
+  await D.p.reload(); await D.p.waitForFunction(() => navigator.serviceWorker.controller);
+  await D.p.waitForTimeout(1500);
+  await D.p.click('.btn-ai[data-ai="easy"]');
+  await D.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  await D.c.setOffline(true);
+  await D.p.reload(); await D.p.waitForFunction(() => window.__scrabbleApp);
+  await D.p.waitForSelector('#daily-btn:not(.hidden)', { timeout: 10000 });
+  await D.p.click('#daily-btn');
+  await D.p.waitForFunction(() => window.__scrabbleApp.localKind === 'puzzle' && window.__scrabbleApp._dictionary().isLoaded(), null, { timeout: 15000 });
+  const solved = await D.p.evaluate(async () => {
+    const a = window.__scrabbleApp;
+    const { placementsForMove } = await import('./js/puzzle.js');
+    const best = a.puzzle.data.top[0];
+    const used = new Set();
+    const pending = placementsForMove(a.puzzle.board, best).map((pl) => {
+      const t = a.view.myRack.find((x) => !used.has(x.id) && (pl.isBlank ? x.isBlank : x.letter === pl.letter));
+      used.add(t.id);
+      return { row: pl.row, col: pl.col, tile: t.isBlank ? { ...t, assignedLetter: pl.letter } : t };
+    });
+    a._submitPuzzle(pending);
+    return { best: best.s, stars: document.querySelector('.puzzle-stars')?.textContent };
+  });
+  await D.p.click('#puzzle-body button:has-text("Done")');
+  await D.p.waitForSelector('#daily-btn:not(.hidden)');
+  const card = await D.p.textContent('#daily-sub');
+  const resumeVisible = await D.p.isVisible('#resume-box');
+  ok('J1 daily puzzle offline: best move = 5 stars, card updated, saved AI game kept',
+    solved.stars === '★★★★★' && card.includes(`${solved.best}/${solved.best}`) && resumeVisible, `${solved.stars} "${card}" resume=${resumeVisible}`);
+  if (process.env.SHOTS) {
+    await D.p.click('#daily-btn');
+    await D.p.waitForSelector('#puzzle-modal:not(.hidden)', { timeout: 5000 }).catch(() => {});
+    await D.p.screenshot({ path: `${process.env.SHOTS}/puzzle.png` });
+  }
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
 } finally {

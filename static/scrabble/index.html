@@ -9,7 +9,7 @@
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=27">
+  <link rel="stylesheet" href="css/style.css?v=28">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -60,6 +60,11 @@
           </div>
 
           <button id="create-room-btn" class="btn btn-primary" type="button">New Game</button>
+
+          <button id="daily-btn" class="daily-card hidden" type="button">
+            <span id="daily-title" class="daily-title">Daily</span>
+            <span id="daily-sub" class="daily-sub"></span>
+          </button>
 
           <div class="ai-row" role="group" aria-label="Play vs AI">
             <button type="button" class="btn btn-secondary btn-ai" data-ai="easy">vs Easy</button>
@@ -453,6 +458,11 @@
       </div>
     </div>
 
+    <!-- ==================== DAILY PUZZLE RESULT ==================== -->
+    <div id="puzzle-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Daily puzzle">
+      <div id="puzzle-body" class="modal-sheet puzzle-sheet"></div>
+    </div>
+
     <!-- ==================== TILE TRACKER ==================== -->
     <div id="tracker-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Unseen tiles">
       <div class="modal-sheet">
@@ -499,6 +509,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=27"></script>
+  <script type="module" src="js/app.js?v=28"></script>
 </body>
 </html>

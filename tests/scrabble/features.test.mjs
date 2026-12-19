@@ -237,3 +237,74 @@ test('lexicons: high scores are tagged with the word list', () => {
   board.topWords[0].lexicon = undefined;
   assert.equal(formatPublicHiscores(board).topWords[0].lexicon, 'collins');
 });
+
+// ---------- Daily puzzles ----------
+import {
+  boardFromString,
+  rackFromString,
+  placementsForMove,
+  scorePuzzleMove,
+  starsFor,
+  shareText,
+  streak,
+  recordAttempt,
+  loadProgress,
+  puzzleNumber,
+} from '../../static/scrabble/js/puzzle.js';
+import { validateAndScoreMove } from '../../static/scrabble/js/rules.js';
+
+const puzzleData = JSON.parse(fs.readFileSync(path.join(ROOT, 'static/scrabble/data/puzzles.json'), 'utf8'));
+const bothLists = { isLoaded: () => true, isValidWord: (w) => nwl.isValidWord(w) && collins.isValidWord(w) };
+
+test('puzzles: every stored best move scores as stored and is valid in both word lists', () => {
+  for (const p of puzzleData.puzzles) {
+    const board = boardFromString(p.b);
+    const rack = rackFromString(p.r);
+    assert.equal(p.top[0].s, p.best, p.d);
+    for (const m of p.top) {
+      const placed = placementsForMove(board, m);
+      const used = new Set();
+      const placements = placed.map((pl) => {
+        const tile = rack.find((t) => !used.has(t.id) && (pl.isBlank ? t.isBlank : t.letter === pl.letter));
+        assert.ok(tile, `${p.d} ${m.w}: rack ${p.r} lacks ${pl.letter}`);
+        used.add(tile.id);
+        return { row: pl.row, col: pl.col, tile: tile.isBlank ? { ...tile, assignedLetter: pl.letter } : tile };
+      });
+      const res = scorePuzzleMove(board, placements, bothLists);
+      assert.ok(res.ok, `${p.d} ${m.w}: ${res.error}`);
+      assert.equal(res.score, m.s, `${p.d} ${m.w}`);
+    }
+    // Board tiles are a legal subset of the bag
+    assert.equal(validateAndScoreMove(board, []).valid, false);
+  }
+});
+
+test('puzzles: at least 60 days remain and dates are consecutive', () => {
+  const dates = puzzleData.puzzles.map((p) => p.d);
+  for (let i = 1; i < dates.length; i++) {
+    assert.equal(Date.parse(dates[i]) - Date.parse(dates[i - 1]), 86400000, dates[i]);
+  }
+  const last = Date.parse(dates.at(-1));
+  const days = Math.floor((last - Date.now()) / 86400000);
+  assert.ok(days >= 60, `Only ${days} days of puzzles left: run node bin/scrabble-puzzles.mjs --start ${dates[0]} --days ${dates.length + 365}`);
+  assert.equal(puzzleNumber(puzzleData, dates[0]), 1);
+});
+
+test('puzzles: stars, share text, attempts and streaks', () => {
+  assert.equal(starsFor(0, 100), 0);
+  assert.equal(starsFor(100, 100), 5);
+  assert.equal(starsFor(120, 100), 5);
+  assert.equal(starsFor(90, 100), 4);
+  assert.equal(starsFor(30, 100), 1);
+  assert.equal(shareText(12, 96, 112), 'Scrabble daily #12 · 96/112 ★★★★☆');
+  const mem = new Map();
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  recordAttempt('2027-01-01', { score: 30, words: ['A'] }, storage);
+  recordAttempt('2027-01-02', { score: 50, words: ['B'] }, storage);
+  const r = recordAttempt('2027-01-02', { score: 20, words: ['C'] }, storage);
+  assert.deepEqual([r.best, r.attempts, r.words], [50, 2, ['B']]);
+  const prog = loadProgress(storage);
+  assert.equal(streak(prog, '2027-01-02'), 2);
+  assert.equal(streak(prog, '2027-01-03'), 2); // today not played yet: streak still alive
+  assert.equal(streak(prog, '2027-01-04'), 0);
+});

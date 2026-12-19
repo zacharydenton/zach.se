@@ -130,6 +130,7 @@ export class OnlineMode {
     this.lobbyUI.show();
     this.lobbyUI.setResumeInfo(this._loadSavedMatch());
     this.lobbyUI.showHome();
+    this._renderDailyCard();
   }
 
   _destroyRoom() {
