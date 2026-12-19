@@ -6,7 +6,8 @@
 //             pass "prod" to use the production worker baked into the client.
 //   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs if `playwright` isn't resolvable from here.
 //
-// Against production this plays real games, which land on the global leaderboard.
+// Do NOT run against production: online sections A-C play real games, which land on the live global
+// leaderboard. Use wrangler dev + a local static server.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = process.argv[2] || 'http://localhost:8099/scrabble/';
 const WORKER = process.argv[3] || 'http://127.0.0.1:8787';
