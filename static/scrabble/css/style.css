@@ -309,17 +309,6 @@ input, button { font-family: inherit; }
 
 .danger-icon { color: var(--danger); }
 
-.ai-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
-}
-
-.lobby-row {
-  display: flex;
-  gap: 6px;
-}
-.lobby-row > .btn { flex: 1; min-width: 0; padding-left: 4px; padding-right: 4px; white-space: nowrap; letter-spacing: -0.01em; }
 .btn-badge.dot {
   display: inline-block;
   width: 7px;
@@ -343,13 +332,90 @@ input, button { font-family: inherit; }
   font-weight: 700;
 }
 
-.btn-ai {
-  padding: 9px 6px;
+/* Quiet text links: features that are there when wanted, not in the way */
+.link-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 4px;
+}
+.text-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 8px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.text-link:active { color: var(--text); background: var(--surface); }
+
+/* Labelled action rows (menus and sheets) */
+.menu-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.menu-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 13px 14px;
+  border: none;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.menu-row:first-child { border-top: none; }
+.menu-row.hidden + .menu-row { border-top: none; }
+.menu-row:active:not(:disabled) { background: var(--surface); }
+.menu-row:disabled { color: var(--muted); opacity: 0.55; cursor: default; }
+.menu-row.active::after { content: '✓'; margin-left: 10px; color: var(--accent); }
+.menu-row.active > .row-note:last-child { margin-left: auto; }
+.row-note {
   font-size: 13px;
+  font-weight: 500;
   color: var(--muted);
 }
+.menu-row > .row-note:last-child { margin-left: auto; }
+.row-state { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--muted); }
+.row-toggle .row-state::after { content: 'Off'; }
+.row-toggle.active-icon .row-state::after { content: 'On'; color: var(--accent); }
 
-.btn-ai:active { color: var(--text); }
+.menu-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.menu-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.menu-chip:active { background: var(--surface-2); }
+.settings-heading { font-size: 13px; font-weight: 700; margin-top: 6px; }
 
 /* ==================== OFFLINE LAN QR & PASS-AND-PLAY ==================== */
 .lan-card-body {
@@ -1137,6 +1203,20 @@ input, button { font-family: inherit; }
   cursor: pointer;
 }
 
+.pill-text-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pill-play-btn.pill-play-text { width: auto; padding: 0 18px; font: inherit; font-size: 15px; font-weight: 700; }
+
 .pill-play-btn:disabled {
   background: var(--surface);
   color: var(--muted);
@@ -1219,6 +1299,8 @@ input, button { font-family: inherit; }
   border-top: 1px solid var(--border);
   background: var(--bg);
 }
+
+.dock-row::after { content: ''; width: 44px; flex-shrink: 0; }
 
 .dock-row {
   display: flex;

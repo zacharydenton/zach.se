@@ -169,7 +169,7 @@ try {
   await A.p.reload(); await A.p.waitForFunction(() => window.__scrabbleApp, null, { timeout: 10000 });
   await waitDict(A.p);
   ok('G1 app + dictionary load offline from SW cache', true);
-  await A.p.click('.btn-ai[data-ai="hard"]');
+  await A.p.click('#ai-open-btn'); await A.p.click('.btn-ai[data-ai="hard"]');
   await A.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   const t0 = await app(A.p, () => window.__scrabbleApp.canonicalState.turn);
   if (t0 === 0) await playTurn(A.p);
@@ -179,12 +179,14 @@ try {
   // ---------- H. Tile tracker, hint, post-game review (AI game) ----------
   const R = await ctx();
   await waitDict(R.p);
-  await R.p.click('.btn-ai[data-ai="easy"]');
+  await R.p.click('#ai-open-btn'); await R.p.click('.btn-ai[data-ai="easy"]');
   await R.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   await R.p.waitForFunction(() => window.__scrabbleApp.view?.turn === window.__scrabbleApp.view?.myIndex, null, { timeout: 15000 });
-  ok('H1 hint button shown on my turn vs AI', await R.p.isVisible('#btn-hint'));
+  await R.p.click('#menu-btn');
+  ok('H1 hint in the menu on my turn vs AI; nothing extra beside the rack', await R.p.isVisible('#btn-hint') && (await R.p.$$('.dock-row button')).length === 1);
   await R.p.click('#btn-hint');
   await R.p.waitForFunction(() => /Best play: \d+ pts/.test(document.getElementById('toast').textContent), null, { timeout: 10000 });
+  await R.p.click('#menu-btn');
   await R.p.click('#btn-hint');
   await R.p.waitForFunction(() => /(row|column) /.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
   ok('H2 hint gives score then location', true, await R.p.textContent('#toast'));
@@ -210,6 +212,7 @@ try {
     await playTurn(R.p);
   }
   await R.p.waitForSelector('#gameover-modal:not(.hidden)', { timeout: 15000 });
+  if (process.env.SHOTS) await R.p.screenshot({ path: `${process.env.SHOTS}/gameover.png` });
   await R.p.click('#review-btn');
   await R.p.waitForSelector('.review-row', { timeout: 30000 });
   const rows = await R.p.$$eval('.review-row', (els) => els.length);
@@ -230,7 +233,7 @@ try {
 
   // ---------- I. Word lists: NWL by default, Collins on request (remembered) ----------
   const W1 = await ctx();
-  await W1.p.click('.btn-ai[data-ai="easy"]');
+  await W1.p.click('#ai-open-btn'); await W1.p.click('.btn-ai[data-ai="easy"]');
   await W1.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   const lex1 = await app(W1.p, () => window.__scrabbleApp.canonicalState.lexicon);
   await W1.p.click('#menu-btn');
@@ -243,7 +246,7 @@ try {
   await W1.p.click('#settings-close-btn');
   await W1.p.reload(); await W1.p.waitForFunction(() => window.__scrabbleApp);
   const remembered = await W1.p.getAttribute('.seg-btn[data-lexicon="collins"]', 'aria-checked');
-  await W1.p.click('.btn-ai[data-ai="easy"]');
+  await W1.p.click('#ai-open-btn'); await W1.p.click('.btn-ai[data-ai="easy"]');
   await W1.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   const lex2 = await app(W1.p, () => window.__scrabbleApp.canonicalState.lexicon);
   ok('I1 NWL default, Collins switch remembered', lex1 === 'nwl' && chip === 'NWL' && remembered === 'true' && lex2 === 'collins', `${lex1}/${chip} -> ${lex2}`);
@@ -253,7 +256,7 @@ try {
   await D.p.waitForFunction(() => navigator.serviceWorker.ready.then(() => true), null, { timeout: 15000 });
   await D.p.reload(); await D.p.waitForFunction(() => navigator.serviceWorker.controller);
   await D.p.waitForTimeout(1500);
-  await D.p.click('.btn-ai[data-ai="easy"]');
+  await D.p.click('#ai-open-btn'); await D.p.click('.btn-ai[data-ai="easy"]');
   await D.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   await D.c.setOffline(true);
   await D.p.reload(); await D.p.waitForFunction(() => window.__scrabbleApp);
@@ -288,7 +291,7 @@ try {
   // ---------- K. Matched AI plays at the player's level ----------
   const M = await ctx();
   await waitDict(M.p);
-  await M.p.click('.btn-ai[data-ai="matched"]');
+  await M.p.click('#ai-open-btn'); await M.p.click('.btn-ai[data-ai="matched"]');
   await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   for (let i = 0; i < 3; i++) {
     await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState.turn === 0, null, { timeout: 15000 });
@@ -361,7 +364,7 @@ try {
   {
     const S = await ctx();
     await waitDict(S.p);
-    await S.p.click('.btn-ai[data-ai="easy"]');
+    await S.p.click('#ai-open-btn'); await S.p.click('.btn-ai[data-ai="easy"]');
     await S.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.turn === 0, null, { timeout: 15000 });
     // Try a phony across the centre: the dictionary rejects it and it is logged for study
     const phony = await S.p.evaluate(() => {

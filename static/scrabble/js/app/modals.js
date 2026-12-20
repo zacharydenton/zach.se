@@ -139,7 +139,7 @@ export class Modals {
     this.infoRoomCode.textContent = this.isAiGame
       ? (AI_DIFFICULTIES[this.aiDifficulty]?.name || 'AI')
       : (localLabels[this.localKind] || this.roomId || '----');
-    this.infoBagCount.textContent = `${this.view.bagCount} left`;
+    this.infoBagCount.querySelector('.row-note').textContent = `${this.view.bagCount} in the bag`;
     this.infoLexicon.textContent = lexiconLabel(lexiconOf(this.view));
     this._renderSoundIcon();
     this._renderNotifyButton();

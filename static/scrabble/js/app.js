@@ -179,12 +179,24 @@ class ScrabbleApp {
     this.gamesModal = document.getElementById('games-modal');
     this.gamesModalList = document.getElementById('games-modal-list');
     this.settingsModal = document.getElementById('settings-modal');
-    for (const [btn, modal] of [['lobby-settings-btn', this.settingsModal], ['settings-close-btn', this.settingsModal], ['games-close-btn', this.gamesModal]]) {
-      document.getElementById(btn).addEventListener('click', () => modal.classList.toggle('hidden', btn !== 'lobby-settings-btn'));
+    this.aiModal = document.getElementById('ai-modal');
+    for (const [btn, modal, open] of [
+      ['lobby-settings-btn', this.settingsModal, true], ['settings-close-btn', this.settingsModal, false],
+      ['games-close-btn', this.gamesModal, false],
+      ['ai-open-btn', this.aiModal, true], ['ai-close-btn', this.aiModal, false],
+    ]) {
+      document.getElementById(btn).addEventListener('click', () => modal.classList.toggle('hidden', !open));
     }
-    for (const modal of [this.settingsModal, this.gamesModal]) {
+    for (const modal of [this.settingsModal, this.gamesModal, this.aiModal]) {
       modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
     }
+    // Picking a level starts the game (lobby-ui handles it); the sheet just closes
+    this.aiModal.addEventListener('click', (e) => { if (e.target.closest('[data-ai]')) this.aiModal.classList.add('hidden'); });
+    const joinForm = document.getElementById('join-code-form');
+    document.getElementById('join-toggle-btn').addEventListener('click', () => {
+      joinForm.classList.toggle('hidden');
+      if (!joinForm.classList.contains('hidden')) document.getElementById('room-code-input').focus();
+    });
     this.timerChip = document.getElementById('timer-chip');
     setInterval(() => this._renderTimerChip(), 30000);
     this.studyBtn = document.getElementById('study-btn');
@@ -209,7 +221,6 @@ class ScrabbleApp {
     this.menuSeriesStrip = document.getElementById('menu-series-strip');
     this.notifyToggleBtn = document.getElementById('notify-toggle-btn');
     this.muteToggleBtn = document.getElementById('mute-toggle-btn');
-    this.soundIcon = document.getElementById('sound-icon');
     this.historyList = document.getElementById('history-list');
     this.leaveGameBtn = document.getElementById('leave-game-btn');
 
@@ -283,7 +294,10 @@ class ScrabbleApp {
   }
 
   _bindGameButtons() {
-    this.hintBtn.addEventListener('click', () => this._useHint());
+    this.hintBtn.addEventListener('click', () => {
+      this.menuModal.classList.add('hidden');
+      this._useHint();
+    });
     this.dailyBtn.addEventListener('click', () => this._openDaily());
     this.studyBtn.addEventListener('click', () => this._openStudy());
     this.studyModal.addEventListener('click', (e) => { if (e.target === this.studyModal) this._closeStudy(); });
@@ -388,7 +402,10 @@ class ScrabbleApp {
 
     this.shareInGameBtn.addEventListener('click', () => this.lobbyUI.copyRoomLink(this.roomId));
     this.lobbyNotifyBtn?.addEventListener('click', () => this._toggleLobbyWebPush());
-    this.lobbyHiscoresBtn?.addEventListener('click', () => this._openHiscoresModal());
+    this.lobbyHiscoresBtn?.addEventListener('click', () => {
+      this.settingsModal.classList.add('hidden');
+      this._openHiscoresModal();
+    });
     this.menuHiscoresBtn?.addEventListener('click', () => {
       this.menuModal.classList.add('hidden');
       this._openHiscoresModal();
@@ -449,9 +466,7 @@ class ScrabbleApp {
   }
 
   _renderSoundIcon() {
-    this.soundIcon.innerHTML = this.sound.muted
-      ? '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>'
-      : '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>';
+    this.muteToggleBtn.classList.toggle('active-icon', !this.sound.muted);
   }
 
   // ==================== WORD DEFINITION INSPECTION ====================

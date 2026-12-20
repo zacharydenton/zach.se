@@ -6,6 +6,7 @@ import { buildRoomUrl, normalizeRoomCode } from './room-code.js';
 import { renderQrSvg } from './qr.js';
 
 const TURN_LIMIT_KEY = 'zach_scrabble_turn_limit';
+const AI_LEVEL_KEY = 'zach_scrabble_ai_level';
 const MODE_KEY = 'zach_scrabble_mode';
 
 function readMode() {
@@ -139,10 +140,18 @@ export class LobbyUI {
       this.onCreateRoom?.({ name, mode: this.selectedMode });
     });
 
+    const renderAiLevel = () => {
+      let last = 'medium';
+      try { last = localStorage.getItem(AI_LEVEL_KEY) || last; } catch { /* ignore */ }
+      for (const b of this.aiButtons) b.classList.toggle('active', b.dataset.ai === last);
+    };
+    renderAiLevel();
     for (const btn of this.aiButtons) {
       btn.addEventListener('click', () => {
         const name = this._getStoredOrInputName(this.nameInput, 'P1');
         const difficulty = btn.dataset.ai || 'medium';
+        try { localStorage.setItem(AI_LEVEL_KEY, difficulty); } catch { /* ignore */ }
+        renderAiLevel();
         this.onStartAiGame?.({ name, mode: this.selectedMode, difficulty });
       });
     }
