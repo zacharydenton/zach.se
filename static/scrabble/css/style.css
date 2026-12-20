@@ -436,31 +436,65 @@ input, button { font-family: inherit; }
 
 .join-row .text-input { flex: 1; }
 
-.resume-box {
+.games-list {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 9px;
+  flex-direction: column;
+  border-radius: 10px;
   background: var(--card);
   border: 1px solid var(--border-strong);
+  overflow: hidden;
   margin-top: 4px;
 }
-
-.resume-desc {
-  font-size: 14px;
-  color: var(--muted);
+.game-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 4px;
+  border-top: 1px solid var(--border);
+}
+.game-row:first-child { border-top: none; }
+.game-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 0 10px 12px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.game-row-title, .game-row-sub {
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-.resume-actions {
-  display: flex;
-  gap: 6px;
-  flex-shrink: 0;
+.game-row-title { font-size: 15px; font-weight: 600; }
+.game-row-sub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.game-row-status { font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.game-row.my-turn .game-row-status {
+  color: var(--accent-ink);
+  background: var(--accent);
+  padding: 3px 8px;
+  border-radius: 999px;
 }
+.game-row-remove {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 20px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.game-row-remove:hover { background: var(--surface); }
 
 .room-code-display {
   display: flex;
@@ -1911,3 +1945,17 @@ button.bag-chip::after { content: ' ›'; }
 .study-def { font-size: 13px; color: var(--muted); }
 .study-result { font-size: 16px; }
 .study-result strong { font-size: 30px; }
+
+/* ==================== MOVE TIMER ==================== */
+.timer-chip {
+  align-self: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--amber);
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+.timer-chip.urgent { color: var(--danger); }

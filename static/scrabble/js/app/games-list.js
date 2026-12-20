@@ -1,0 +1,146 @@
+// "Your games" in the lobby (mixed into ScrabbleApp): every saved game with whose turn it is, kept fresh
+// from the server, queued moves sent in the background, and the home-screen badge.
+
+import { sortGames, myIndexOf, isMyTurn, saveGame, removeGame } from '../games-store.js';
+import { AI_DIFFICULTIES } from '../ai.js';
+import { CloudRoomSession, WORKER_ORIGIN } from '../cloud-room.js';
+import { lexiconOf, lexiconLabel } from '../lexicons.js';
+import { validateGameState } from '../state-schema.js';
+import { kvSet } from '../archive.js';
+import { h } from './util.js';
+
+const REFRESH_MIN_MS = 15000;
+
+export function timeAgo(ms, now = Date.now()) {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 60) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const hrs = Math.round(m / 60);
+  if (hrs < 48) return `${hrs}h ago`;
+  return `${Math.round(hrs / 24)}d ago`;
+}
+
+export function timeLeft(deadlineAt, now = Date.now()) {
+  const m = Math.max(0, Math.round((deadlineAt - now) / 60000));
+  if (m < 60) return `${m}m left`;
+  const hrs = Math.floor(m / 60);
+  return hrs < 48 ? `${hrs}h left` : `${Math.round(hrs / 24)}d left`;
+}
+
+function describe(entry) {
+  const s = entry.state;
+  const me = myIndexOf(entry);
+  let title;
+  if (entry.role === 'ai') title = `vs ${AI_DIFFICULTIES[entry.aiDifficulty]?.name || 'AI'}`;
+  else if (entry.role === 'passplay') title = s ? `${s.players[0].name} vs ${s.players[1].name}` : 'Pass & Play';
+  else if (entry.role === 'lan-host') title = s ? `LAN vs ${s.players[1].name}` : 'LAN';
+  else if (!s || (entry.role === 'host' && s.guestJoined === false)) title = `Room ${entry.roomId} · open`;
+  else title = `vs ${s.players[1 - me].name}`;
+
+  let status;
+  if (!s) status = 'Connecting…';
+  else if (s.status === 'finished') {
+    const w = s.endSummary?.winnerIndex;
+    status = w === null || w === undefined ? 'Draw' : (entry.role === 'passplay' ? `${s.players[w].name} won` : w === me ? 'You won' : 'You lost');
+  } else if (entry.role === 'host' && s.guestJoined === false) status = 'Waiting for opponent';
+  else if (isMyTurn(entry)) status = 'Your turn';
+  else status = 'Their turn';
+
+  const score = s ? (entry.role === 'passplay' ? `${s.players[0].score}–${s.players[1].score}` : `${s.players[me].score}–${s.players[1 - me].score}`) : '';
+  return { title, status, score };
+}
+
+export class GamesList {
+  _renderGamesList() {
+    const box = this.gamesListEl;
+    if (!box) return;
+    const games = sortGames(this._savedGames());
+    box.classList.toggle('hidden', games.length === 0);
+    box.replaceChildren(...games.map(({ key, entry, myTurn }) => {
+      const { title, status, score } = describe(entry);
+      const s = entry.state;
+      const bits = [score, s ? lexiconLabel(lexiconOf(s)) : null, entry.savedAt ? timeAgo(entry.savedAt) : null];
+      if (entry.deadlineAt && s?.status === 'playing') bits.push(timeLeft(entry.deadlineAt));
+      const open = h('button', 'game-row-main',
+        h('span', 'game-row-title', title),
+        h('span', 'game-row-sub', bits.filter(Boolean).join(' · ')));
+      open.type = 'button';
+      open.addEventListener('click', () => this._resumeSavedMatch(key));
+      const remove = h('button', 'game-row-remove', '×');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `Remove ${title}`);
+      remove.addEventListener('click', () => {
+        const online = key.startsWith('room:');
+        const playing = s?.status === 'playing';
+        if (playing && !confirm(online ? 'Remove this game from this device? You can rejoin with the room link.' : 'Discard this game?')) return;
+        removeGame(key);
+        this._renderGamesList();
+        this._updateBadge();
+      });
+      return h('div', 'game-row' + (myTurn ? ' my-turn' : ''),
+        open, h('span', 'game-row-status', status), remove);
+    }));
+  }
+
+  // Fetch the latest state of every saved online room and send any queued moves. Lobby only.
+  async _refreshRemoteGames({ force = false } = {}) {
+    if (!navigator.onLine || this.roomId || this.localKind) return;
+    if (!force && Date.now() - (this.lastGamesRefresh || 0) < REFRESH_MIN_MS) return;
+    this.lastGamesRefresh = Date.now();
+    const online = Object.entries(this._savedGames()).filter(([key]) => key.startsWith('room:'));
+    await Promise.all(online.map(([, entry]) => this._refreshOneGame(entry).catch(() => {})));
+    if (this.roomId || this.localKind) return; // a game was opened meanwhile
+    this._renderGamesList();
+    this._updateBadge();
+  }
+
+  async _refreshOneGame(entry) {
+    const me = myIndexOf(entry);
+    // 1. Deliver moves made offline in this game
+    if (entry.outbox?.actions?.length && entry.state && entry.outbox.actions.length <= 16) {
+      const room = new CloudRoomSession({ roomId: entry.roomId, playerIndex: me });
+      const res = await room.sendActions({
+        baseGameId: entry.outbox.baseGameId,
+        baseSeq: entry.outbox.baseSeq,
+        actions: entry.outbox.actions,
+        finalGameId: entry.state.gameId,
+        finalSeq: entry.state.seq,
+        notify: entry.outbox.notify || null,
+      });
+      const server = validateGameState(res.gameState) ? res.gameState : null;
+      // A conflict where the server already has our final position means an earlier send got through
+      const delivered = res.ok || (server && server.gameId === entry.state.gameId && server.seq >= entry.state.seq);
+      if (!delivered) return; // real conflicts are resolved when the game is opened
+      entry.outbox = null;
+      if (server) entry.state = server;
+      saveGame({ ...entry, savedAt: Date.now() });
+      return;
+    }
+    if (entry.outbox?.actions?.length) return;
+    // 2. Pick up the opponent's moves (and the move timer)
+    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(entry.roomId)}/state`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const remote = data?.gameState;
+    const deadlineAt = Number.isFinite(data?.deadlineAt) ? data.deadlineAt : null;
+    if (!remote || !validateGameState(remote)) return;
+    const local = entry.state;
+    const newer = !local || remote.gameId !== local.gameId || remote.seq > local.seq;
+    if (!newer && deadlineAt === entry.deadlineAt) return;
+    saveGame({ ...entry, state: newer ? remote : local, deadlineAt, savedAt: newer ? Date.now() : entry.savedAt });
+  }
+
+  // Home-screen badge: how many saved games are waiting on you. Also shared with the service worker.
+  _updateBadge() {
+    let mine = [];
+    try {
+      mine = sortGames(this._savedGames()).filter((g) => g.myTurn).map((g) => g.key);
+    } catch { /* ignore */ }
+    kvSet('myTurnGames', mine).catch(() => {});
+    try {
+      if (mine.length && navigator.setAppBadge) navigator.setAppBadge(mine.length).catch(() => {});
+      else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+    } catch { /* unsupported */ }
+  }
+}

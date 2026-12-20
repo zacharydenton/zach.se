@@ -5,6 +5,17 @@ import { getDictionary } from './dictionary.js';
 import { buildRoomUrl, normalizeRoomCode } from './room-code.js';
 import { renderQrSvg } from './qr.js';
 
+const TURN_LIMIT_KEY = 'zach_scrabble_turn_limit';
+
+function readTurnLimit() {
+  try {
+    const v = Number(localStorage.getItem(TURN_LIMIT_KEY));
+    return v === 24 || v === 72 ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export class LobbyUI {
   constructor({
     onCreateRoom,
@@ -13,8 +24,6 @@ export class LobbyUI {
     onOpenPassPlay,
     onJoinRoom,
     onCancelRoom,
-    onResumeSaved,
-    onDiscardSaved,
     onToast,
   }) {
     this.onCreateRoom = onCreateRoom;
@@ -23,8 +32,6 @@ export class LobbyUI {
     this.onOpenPassPlay = onOpenPassPlay;
     this.onJoinRoom = onJoinRoom;
     this.onCancelRoom = onCancelRoom;
-    this.onResumeSaved = onResumeSaved;
-    this.onDiscardSaved = onDiscardSaved;
     this.onToast = onToast;
 
     this.selectedMode = 'auto';
@@ -43,6 +50,8 @@ export class LobbyUI {
     this.modeButtons = [...document.querySelectorAll('.seg-btn[data-mode]')];
     this.lexiconButtons = [...document.querySelectorAll('.seg-btn[data-lexicon]')];
     this.selectedLexicon = getPreferredLexicon();
+    this.timerButtons = [...document.querySelectorAll('.seg-btn[data-timer]')];
+    this.selectedTurnLimit = readTurnLimit();
 
     this.createBtn = document.getElementById('create-room-btn');
     this.aiButtons = [...document.querySelectorAll('.btn-ai[data-ai]')];
@@ -50,10 +59,6 @@ export class LobbyUI {
     this.passPlayBtn = document.getElementById('passplay-btn');
     this.joinForm = document.getElementById('join-code-form');
 
-    this.resumeBox = document.getElementById('resume-box');
-    this.resumeDesc = document.getElementById('resume-desc');
-    this.resumeBtn = document.getElementById('resume-btn');
-    this.discardResumeBtn = document.getElementById('discard-resume-btn');
 
     this.relayDot = document.getElementById('relay-dot');
     this.displayRoomCode = document.getElementById('display-room-code');
@@ -70,6 +75,14 @@ export class LobbyUI {
     this._bindEvents();
   }
 
+  _renderTimerButtons() {
+    for (const b of this.timerButtons) {
+      const active = Number(b.dataset.timer) === this.selectedTurnLimit;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-checked', String(active));
+    }
+  }
+
   _renderLexiconButtons() {
     for (const b of this.lexiconButtons) {
       const active = b.dataset.lexicon === this.selectedLexicon;
@@ -80,6 +93,14 @@ export class LobbyUI {
 
   _bindEvents() {
     this._renderLexiconButtons();
+    this._renderTimerButtons();
+    for (const btn of this.timerButtons) {
+      btn.addEventListener('click', () => {
+        this.selectedTurnLimit = Number(btn.dataset.timer);
+        try { localStorage.setItem(TURN_LIMIT_KEY, String(this.selectedTurnLimit)); } catch { /* ignore */ }
+        this._renderTimerButtons();
+      });
+    }
     for (const btn of this.lexiconButtons) {
       btn.addEventListener('click', () => {
         this.selectedLexicon = btn.dataset.lexicon;
@@ -143,8 +164,6 @@ export class LobbyUI {
       this.onJoinRoom?.({ roomId: this.inviteRoomId, name });
     });
 
-    this.resumeBtn.addEventListener('click', () => this.onResumeSaved?.());
-    this.discardResumeBtn.addEventListener('click', () => this.onDiscardSaved?.());
   }
 
   _getStoredOrInputName(inputEl, fallback) {
@@ -220,15 +239,6 @@ export class LobbyUI {
 
   setRelayStatus({ connectedBrokers }) {
     this.relayDot?.classList.toggle('online', connectedBrokers > 0);
-  }
-
-  setResumeInfo(saved) {
-    if (!saved) {
-      this.resumeBox.classList.add('hidden');
-      return;
-    }
-    this.resumeBox.classList.remove('hidden');
-    this.resumeDesc.textContent = saved.summary || saved.roomId;
   }
 
   async shareRoomLink(roomId) {

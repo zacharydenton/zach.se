@@ -1,4 +1,3 @@
-export const STORAGE_KEY = 'zach_scrabble_saved_match_v2';
 export const MUTE_KEY = 'zach_scrabble_muted';
 
 // Build DOM from text only: children are strings (rendered as text) or Nodes. Never parses HTML.

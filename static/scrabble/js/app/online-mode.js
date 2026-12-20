@@ -6,6 +6,7 @@ import { generateRoomCode } from '../room-code.js';
 import { applyAction } from '../replay.js';
 import { validateGameState, isFreshGame } from '../state-schema.js';
 import { CloudRoomSession } from '../cloud-room.js';
+import { timeLeft } from './games-list.js';
 
 export class OnlineMode {
   _startAsHost({ name, mode, resumeRoomId = null, resumeState = null, resumeOutbox = null }) {
@@ -37,6 +38,7 @@ export class OnlineMode {
         guestName: 'P2',
         mode: this.mode,
         lexicon: this.lobbyUI.selectedLexicon,
+        turnLimitHours: this.lobbyUI.selectedTurnLimit,
       });
       fresh.guestJoined = false;
       const res = applyAction(null, { type: 'NEW_GAME', state: fresh }, { roomId: this.roomId });
@@ -78,9 +80,10 @@ export class OnlineMode {
     this._connectRoom();
   }
 
-  _resumeSavedMatch() {
-    const saved = this._loadSavedMatch();
+  _resumeSavedMatch(key) {
+    const saved = this._loadSavedMatch(key);
     if (!saved) return;
+    const savedDeadline = saved.deadlineAt ?? null;
     const state = saved.state || null;
     const outbox = this._sanitizeOutbox(saved.outbox);
     if (saved.role === 'ai') {
@@ -116,19 +119,46 @@ export class OnlineMode {
         resumeOutbox: outbox,
       });
     }
+    if (saved.role === 'host' || saved.role === 'guest') this._setDeadline(savedDeadline);
+  }
+
+  // ---------- Move timer (server-enforced; this is only the display) ----------
+
+  _setDeadline(at) {
+    const next = Number.isFinite(at) ? at : null;
+    if (next === this.deadlineAt) return;
+    this.deadlineAt = next;
+    this._renderTimerChip();
+    this._saveMatch();
+  }
+
+  _renderTimerChip() {
+    const chip = this.timerChip;
+    if (!chip) return;
+    const s = this.canonicalState;
+    const left = this.deadlineAt ? this.deadlineAt - Date.now() : Infinity;
+    const show = Boolean(this.roomId && !this.isLocalGame && s?.status === 'playing' && s.turnLimitHours
+      && s.turn === this.myIndex && left <= 24 * 3600 * 1000);
+    chip.classList.toggle('hidden', !show);
+    if (!show) return;
+    chip.textContent = timeLeft(this.deadlineAt);
+    chip.classList.toggle('urgent', left <= 6 * 3600 * 1000);
+    chip.title = 'Time left for your move: you forfeit when it runs out';
   }
 
   _leaveRoom(clearSaved) {
+    const key = this._currentGameKey();
     this.call?.endCall(true);
     this._enterMode(null, null);
-    if (clearSaved) this._clearSavedMatch();
+    if (clearSaved) this._clearSavedMatch(key);
     this.roomId = null;
     this.opponentPresence = 'offline';
     this.roomSeries = null;
     this._setUrlRoom(null);
     this.gameScreen.classList.add('hidden');
     this.lobbyUI.show();
-    this.lobbyUI.setResumeInfo(this._loadSavedMatch());
+    this._renderGamesList();
+    this._refreshRemoteGames();
     this.lobbyUI.showHome();
     this._renderDailyCard();
     this._renderStudyCard();
@@ -136,6 +166,8 @@ export class OnlineMode {
 
   _destroyRoom() {
     this.outbox = null;
+    this.deadlineAt = null;
+    this._renderTimerChip();
     this.syncRetryDelay = 1500;
     if (this.syncRetryTimer) {
       clearTimeout(this.syncRetryTimer);
@@ -169,6 +201,7 @@ export class OnlineMode {
       },
       onInit: (serverState) => this._handleRoomInit(serverState),
       onStateSync: (serverState) => this._handleIncomingState(serverState),
+      onDeadline: (at) => this._setDeadline(at),
       onRelay: (msg) => {
         if (msg?.type && msg.type.startsWith('CALL_')) {
           this.call?.handleSignal(msg.type, msg.payload);
@@ -454,6 +487,7 @@ export class OnlineMode {
       guestName: prev.players[1].name,
       mode: prev.mode,
       lexicon: lexiconOf(prev),
+      turnLimitHours: this.isLocalGame ? 0 : prev.turnLimitHours || 0,
       startingPlayer: 1 - prevFirst,
     });
     next.guestJoined = true;

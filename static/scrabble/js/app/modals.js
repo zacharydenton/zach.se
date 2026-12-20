@@ -193,6 +193,11 @@ export class Modals {
       this.gameoverScores.appendChild(row);
     }
 
+    if (summary.reason === 'timeout' && (summary.timedOutIndex === 0 || summary.timedOutIndex === 1)) {
+      const who = summary.timedOutIndex === view.myIndex && !this.isLocalGame ? 'You' : view.players[summary.timedOutIndex].name;
+      this.gameoverScores.appendChild(h('div', 'gameover-level', `${who} ran out of time`));
+    }
+
     if (this.isAiGame && this.aiDifficulty === 'matched') {
       const rate = pointsPerTurn(view.history, view.myIndex);
       if (rate !== null) {

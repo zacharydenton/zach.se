@@ -223,6 +223,7 @@ export class CloudRoomSession {
     isPresent,
     onInit,
     onStateSync,
+    onDeadline,
     onSeries,
     onPresence,
     onRelay,
@@ -233,6 +234,7 @@ export class CloudRoomSession {
     this.isPresentFn = isPresent;
     this.onInit = onInit;
     this.onStateSync = onStateSync;
+    this.onDeadline = onDeadline;
     this.onSeries = onSeries;
     this.onPresence = onPresence;
     this.onRelay = onRelay;
@@ -322,9 +324,11 @@ export class CloudRoomSession {
         if (msg.series) this.onSeries?.(msg.series);
         this.onPresence?.(msg.presence);
         this.onInit?.(msg.gameState, msg.presence);
+        this.onDeadline?.(msg.deadlineAt ?? null);
       } else if (msg.type === 'STATE_SYNC') {
         if (msg.series) this.onSeries?.(msg.series);
         this.onStateSync?.(msg.gameState, { force: false });
+        this.onDeadline?.(msg.deadlineAt ?? null);
       } else if (msg.type === 'ROOM_PRESENCE') {
         this.onPresence?.(msg.presence);
       } else if (msg.type === 'RELAY') {
@@ -452,7 +456,8 @@ export class CloudRoomSession {
     if (data?.series) {
       this.onSeries?.(data.series);
     }
-    return { ok: true, gameState: data?.gameState || null };
+    if (data && 'deadlineAt' in data) this.onDeadline?.(data.deadlineAt ?? null);
+    return { ok: true, gameState: data?.gameState || null, deadlineAt: data?.deadlineAt ?? null };
   }
 
   destroy() {

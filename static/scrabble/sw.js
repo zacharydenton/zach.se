@@ -1,6 +1,6 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v31';
+const CACHE_NAME = 'zach-scrabble-v32';
 
 // The app cannot run offline without every one of these: install fails (keeping the previous
 // worker and its cache) unless all of them were fetched fresh.
@@ -10,6 +10,7 @@ const CORE_URLS = [
   './manifest.json',
   './css/style.css',
   './js/app.js',
+  './js/app/games-list.js',
   './js/app/insights.js',
   './js/app/lan-mode.js',
   './js/app/local-modes.js',
@@ -39,6 +40,7 @@ const CORE_URLS = [
   './js/lan-rtc.js',
   './js/lobby-ui.js',
   './js/puzzle.js',
+  './js/games-store.js',
   './js/qr.js',
   './js/study.js',
   './js/replay.js',
@@ -177,8 +179,59 @@ self.addEventListener('push', (event) => {
     data: { url: sanitizeSameOriginUrl(data.url) },
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(title, options),
+    data.kind === 'turn' && data.roomId ? markTurn(String(data.roomId).toUpperCase()) : null,
+  ]));
 });
+
+// ---------- Home-screen badge: games waiting on you (shared with the app via IndexedDB kv) ----------
+
+function kvStore(mode, fn) {
+  return new Promise((resolve) => {
+    let req;
+    try {
+      req = indexedDB.open('zach-scrabble', 1);
+    } catch {
+      resolve(null);
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('games')) {
+        db.createObjectStore('games', { keyPath: 'gameId' }).createIndex('finishedAt', 'finishedAt');
+      }
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+    };
+    req.onerror = () => resolve(null);
+    req.onsuccess = () => {
+      const db = req.result;
+      try {
+        const tx = db.transaction('kv', mode);
+        const out = fn(tx.objectStore('kv'));
+        tx.oncomplete = () => { db.close(); resolve(out?.result ?? null); };
+        tx.onerror = () => { db.close(); resolve(null); };
+      } catch {
+        db.close();
+        resolve(null);
+      }
+    };
+  });
+}
+
+async function markTurn(roomId) {
+  const current = await kvStore('readonly', (store) => store.get('myTurnGames'));
+  const games = Array.isArray(current) ? current.filter((k) => typeof k === 'string') : [];
+  const key = `room:${roomId}`;
+  if (!games.includes(key)) games.push(key);
+  await kvStore('readwrite', (store) => store.put(games, 'myTurnGames'));
+  try {
+    if (self.navigator.setAppBadge) await self.navigator.setAppBadge(games.length);
+  } catch { /* unsupported */ }
+  // Let an open lobby refresh its list
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const client of clients) client.postMessage({ type: 'turn', roomId });
+}
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

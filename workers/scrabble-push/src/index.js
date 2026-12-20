@@ -12,6 +12,7 @@ import { loadDictionaries, loadedDictionary } from './dictionary.js';
 import { lexiconOf } from '../../../static/scrabble/js/lexicons.js';
 import { applyActions, MAX_ACTIONS_PER_SYNC } from '../../../static/scrabble/js/replay.js';
 import { validateGameState } from '../../../static/scrabble/js/state-schema.js';
+import { applyTimeout } from '../../../static/scrabble/js/game.js';
 import {
   corsHeaders,
   evaluateSyncConflict,
@@ -29,6 +30,12 @@ import {
   ROOM_ID_PATTERN,
   ROOM_ID_RE,
   nextArchiveIndex,
+  HOUR_MS,
+  REMINDER_LEAD_HOURS,
+  startTurnClock,
+  turnDeadline,
+  nextAlarmAt,
+  dueTimerEvent,
   GAME_ID_RE,
 } from './room-logic.js';
 
@@ -132,8 +139,35 @@ export class ScrabbleRoom extends DurableObject {
     }
   }
 
+  // Length of an "hour" for move timers. DEV_HOUR_MS shortens it for local end-to-end tests only
+  // (wrangler dev --var DEV_HOUR_MS:2000); production never sets it.
+  _hourMs() {
+    const dev = Number(this.env.DEV_HOUR_MS);
+    return Number.isFinite(dev) && dev > 0 ? dev : HOUR_MS;
+  }
+
+  async _turnDeadline(state = undefined) {
+    const [gameState, clock] = await Promise.all([
+      state === undefined ? this.ctx.storage.get('gameState') : state,
+      this.ctx.storage.get('turnClock'),
+    ]);
+    return turnDeadline(gameState, clock, this._hourMs());
+  }
+
+  async _deadlineAt(state = undefined) {
+    return (await this._turnDeadline(state))?.deadlineAt ?? null;
+  }
+
+  // One alarm serves the move timer (reminder, forfeit) and room expiry: always the earliest due
+  async _scheduleAlarm() {
+    const [deadline, expiresAt] = await Promise.all([this._turnDeadline(), this.ctx.storage.get('expiresAt')]);
+    const at = nextAlarmAt(deadline, Number.isFinite(expiresAt) ? expiresAt : Date.now() + ROOM_TTL_MS);
+    await this.ctx.storage.setAlarm(at);
+  }
+
   async _touchTtl() {
-    await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+    await this.ctx.storage.put('expiresAt', Date.now() + ROOM_TTL_MS);
+    await this._scheduleAlarm();
   }
 
   // Global singletons (high scores, push directory) must never be evicted: mark them, and cancel any
@@ -149,12 +183,52 @@ export class ScrabbleRoom extends DurableObject {
 
   async alarm() {
     if (await this.ctx.storage.get('singleton')) return;
-    // Only evict abandoned rooms with no active sockets
-    if (this.ctx.getWebSockets().length > 0) {
-      await this._touchTtl();
+    const now = Date.now();
+    const state = await this.ctx.storage.get('gameState');
+    const deadline = await this._turnDeadline(state ?? null);
+    const event = dueTimerEvent(deadline, now);
+    if (event === 'timeout') {
+      await this._applyTimeout(state);
+    } else if (event === 'remind') {
+      const clock = await this.ctx.storage.get('turnClock');
+      await this.ctx.storage.put('turnClock', { ...clock, reminded: true });
+      const opponent = state.players[1 - state.turn]?.name || 'your opponent';
+      await this._notifyOpponentIfAbsent(state.roomId, state.turn, {
+        title: `Your move vs ${opponent}`,
+        body: `${REMINDER_LEAD_HOURS} hours left before you forfeit`,
+      }, 'turn');
+    }
+
+    // Old rooms (before move timers) have no expiresAt: their only alarm was expiry
+    const expiresAt = await this.ctx.storage.get('expiresAt');
+    if (!event && (!Number.isFinite(expiresAt) || now >= expiresAt)) {
+      // Only evict abandoned rooms with no active sockets
+      if (this.ctx.getWebSockets().length > 0) {
+        await this._touchTtl();
+        return;
+      }
+      await this.ctx.storage.deleteAll();
       return;
     }
-    await this.ctx.storage.deleteAll();
+    await this._scheduleAlarm();
+  }
+
+  // The player to move ran out of time: they forfeit. Both players hear about it.
+  async _applyTimeout(state) {
+    const loser = state.turn;
+    const res = applyTimeout(state, loser);
+    if (!res.ok) return;
+    const roomId = state.roomId;
+    await this._commitState(roomId, res.state, null, null, { recordHiscores: false });
+    const [loserName, winnerName] = [state.players[loser].name, state.players[1 - loser].name];
+    await this._notifyOpponentIfAbsent(roomId, 1 - loser, {
+      title: `You win vs ${loserName}`,
+      body: `${loserName} ran out of time`,
+    }, 'update');
+    await this._notifyOpponentIfAbsent(roomId, loser, {
+      title: `Time's up vs ${winnerName}`,
+      body: 'You ran out of time and forfeited the game',
+    }, 'update');
   }
 
   _getPresenceMap() {
@@ -202,7 +276,7 @@ export class ScrabbleRoom extends DurableObject {
     });
   }
 
-  async _notifyOpponentIfAbsent(roomId, opponentIndex, notifyInfo) {
+  async _notifyOpponentIfAbsent(roomId, opponentIndex, notifyInfo, kind = 'turn') {
     const presence = this._getPresenceMap();
     if (presence[opponentIndex] === 'present') {
       return { pushed: false, reason: 'opponent_present' };
@@ -221,7 +295,7 @@ export class ScrabbleRoom extends DurableObject {
     }
 
     try {
-      const result = await this._sendPush(sub, buildNotificationPayload(roomId, notifyInfo));
+      const result = await this._sendPush(sub, buildNotificationPayload(roomId, notifyInfo, kind));
       if (result.expired) {
         await this.ctx.storage.delete(`sub:${opponentIndex}`);
       }
@@ -232,8 +306,12 @@ export class ScrabbleRoom extends DurableObject {
   }
 
   // Store a verified state, update series/hiscores, broadcast it, and push the opponent if away.
+  // byPlayer null: a server-made change (move timer), broadcast to both players.
   async _commitState(roomId, nextState, byPlayer, notify, { recordHiscores }) {
     await this.ctx.storage.put('gameState', nextState);
+    const clock = startTurnClock(nextState, Date.now());
+    if (clock) await this.ctx.storage.put('turnClock', clock);
+    else await this.ctx.storage.delete('turnClock');
     if (nextState.status === 'finished') await this._archiveGame(nextState);
 
     const existingSeries = await this.ctx.storage.get('roomSeries');
@@ -244,7 +322,9 @@ export class ScrabbleRoom extends DurableObject {
     const publicSeries = formatPublicRoomSeries(series);
 
     await this._touchTtl();
-    this._broadcast({ type: 'STATE_SYNC', gameState: nextState, series: publicSeries }, null, 1 - byPlayer);
+    const deadlineAt = await this._deadlineAt(nextState);
+    this._broadcast({ type: 'STATE_SYNC', gameState: nextState, series: publicSeries, deadlineAt }, null,
+      byPlayer === null ? null : 1 - byPlayer);
 
     const hiscoreEvent = recordHiscores ? extractHiscoreEvent(nextState) : null;
     if (hiscoreEvent) {
@@ -263,10 +343,11 @@ export class ScrabbleRoom extends DurableObject {
     }
 
     let push = { pushed: false, reason: 'no_notify' };
-    if (notify) {
-      push = await this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, notify);
+    if (notify && byPlayer !== null) {
+      const theirTurn = nextState.status === 'playing' && nextState.turn === 1 - byPlayer;
+      push = await this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, notify, theirTurn ? 'turn' : 'update');
     }
-    return { publicSeries, push };
+    return { publicSeries, push, deadlineAt };
   }
 
   // Keep finished games (last 20) for shareable replays; deleted with the room when it expires
@@ -430,6 +511,7 @@ export class ScrabbleRoom extends DurableObject {
           gameState: gameState || null,
           series: formatPublicRoomSeries(roomSeries),
           presence,
+          deadlineAt: await this._deadlineAt(gameState || null),
         }));
       } catch { /* ignore */ }
 
@@ -460,6 +542,7 @@ export class ScrabbleRoom extends DurableObject {
         gameState: gameState || null,
         series: formatPublicRoomSeries(roomSeries),
         presence: this._getPresenceMap(),
+        deadlineAt: await this._deadlineAt(gameState || null),
       }, 200);
     }
 
@@ -625,7 +708,7 @@ export class ScrabbleRoom extends DurableObject {
       if (!res.ok) return conflict('rejected', { error: res.error, index: res.index });
       if (res.state.gameId !== finalGameId || res.state.seq !== finalSeq) return conflict('result_mismatch');
 
-      const { publicSeries, push } = await this._commitState(roomId, res.state, byPlayer, body.notify, {
+      const { publicSeries, push, deadlineAt } = await this._commitState(roomId, res.state, byPlayer, body.notify, {
         recordHiscores: true,
       });
       return jsonResponse({
@@ -635,6 +718,7 @@ export class ScrabbleRoom extends DurableObject {
         series: publicSeries,
         presence: this._getPresenceMap(),
         push,
+        deadlineAt,
       }, 200);
     }
 

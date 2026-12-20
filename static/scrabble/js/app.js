@@ -9,7 +9,8 @@ import { MediaCallManager } from './call.js';
 import { LanLobby } from './lan-lobby.js';
 import { applyAction } from './replay.js';
 import { validateGameState } from './state-schema.js';
-import { STORAGE_KEY, mixin } from './app/util.js';
+import { mixin } from './app/util.js';
+import { gameKey, loadGames, saveGame, removeGame, LOCAL_ROLES } from './games-store.js';
 import { SoundFX } from './app/sound.js';
 import { archiveGame } from './archive.js';
 import { lexiconOf, getPreferredLexicon } from './lexicons.js';
@@ -22,6 +23,7 @@ import { Insights } from './app/insights.js';
 import { PuzzleMode } from './app/puzzle-mode.js';
 import { ReplayMode } from './app/replay-mode.js';
 import { StudyMode } from './app/study-mode.js';
+import { GamesList } from './app/games-list.js';
 import { logRejectedWords } from './study.js';
 
 class ScrabbleApp {
@@ -67,6 +69,13 @@ class ScrabbleApp {
 
     window.addEventListener('online', () => {
       if (this.outbox) this._flushOutbox();
+      this._refreshRemoteGames({ force: true });
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') this._refreshRemoteGames();
+    });
+    navigator.serviceWorker?.addEventListener?.('message', (e) => {
+      if (e.data?.type === 'turn') this._refreshRemoteGames({ force: true });
     });
 
     this._bindDom();
@@ -76,6 +85,8 @@ class ScrabbleApp {
     this._bootstrapFromUrlOrStorage();
     this._renderDailyCard();
     this._renderStudyCard();
+    this._updateBadge();
+    this._refreshRemoteGames({ force: true });
   }
 
   _registerServiceWorker() {
@@ -164,6 +175,9 @@ class ScrabbleApp {
     this.infoBagCount = document.getElementById('info-bag-count');
     this.infoLexicon = document.getElementById('info-lexicon');
     this.dailyBtn = document.getElementById('daily-btn');
+    this.gamesListEl = document.getElementById('games-list');
+    this.timerChip = document.getElementById('timer-chip');
+    setInterval(() => this._renderTimerChip(), 30000);
     this.studyBtn = document.getElementById('study-btn');
     this.studySub = document.getElementById('study-sub');
     this.studyModal = document.getElementById('study-modal');
@@ -396,7 +410,7 @@ class ScrabbleApp {
 
     this.leaveGameBtn.addEventListener('click', () => {
       this.menuModal.classList.add('hidden');
-      this._leaveRoom(this.localKind !== 'puzzle');
+      this._leaveRoom(false); // back to the lobby; the game stays in the games list
     });
 
     this.defCloseBtn.addEventListener('click', () => this._closeDefModal());
@@ -421,7 +435,7 @@ class ScrabbleApp {
     this.gameoverCloseBtn.addEventListener('click', () => this.gameoverModal.classList.add('hidden'));
     this.gameoverLobbyBtn.addEventListener('click', () => {
       this.gameoverModal.classList.add('hidden');
-      this._leaveRoom(true);
+      this._leaveRoom(false);
     });
   }
 
@@ -443,11 +457,6 @@ class ScrabbleApp {
       onOpenPassPlay: () => this._openPassPlayModal(),
       onJoinRoom: ({ roomId, name }) => this._startAsGuest({ roomId, name }),
       onCancelRoom: () => this._leaveRoom(false),
-      onResumeSaved: () => this._resumeSavedMatch(),
-      onDiscardSaved: () => {
-        this._clearSavedMatch();
-        this.lobbyUI.setResumeInfo(null);
-      },
       onToast: (msg) => this.showToast(msg),
     });
     this.lobbyUI.hydrateSavedName();
@@ -457,7 +466,7 @@ class ScrabbleApp {
       onCancel: () => {
         if (this.localKind) this._enterMode(null, null);
         this.lanResume = null;
-        this.lobbyUI.setResumeInfo(this._loadSavedMatch());
+        this._renderGamesList();
         this.lobbyUI.showHome();
       },
       onToast: (msg) => this.showToast(msg),
@@ -592,21 +601,21 @@ class ScrabbleApp {
   }
 
   _bootstrapFromUrlOrStorage() {
-    const saved = this._loadSavedMatch();
     const urlRoom = getRoomFromLocation();
+    const saved = urlRoom ? this._loadSavedMatch(`room:${urlRoom.toUpperCase()}`) : null;
     const replayLink = getReplayFromLocation();
     if (replayLink) this._openReplay(replayLink);
 
     if (urlRoom) {
-      if (saved && saved.roomId === urlRoom) {
-        this._resumeSavedMatch();
+      if (saved) {
+        this._resumeSavedMatch(`room:${urlRoom.toUpperCase()}`);
         return;
       }
       this.lobbyUI.showGuestInvite(urlRoom, false);
       return;
     }
 
-    if (saved) this.lobbyUI.setResumeInfo(saved);
+    this._renderGamesList();
     this.lobbyUI.showHome();
     this._syncLobbyPushSubscription();
   }
@@ -787,6 +796,7 @@ class ScrabbleApp {
 
   _renderView(view) {
     if (!view) return;
+    this._renderTimerChip();
 
     const isFreshUpdate = view.seq > this.lastRenderedSeq && this.lastRenderedSeq > 0;
     const isNewTurnForMe =
@@ -896,6 +906,10 @@ class ScrabbleApp {
 
   // ==================== PERSISTENCE & UTILS ====================
 
+  _currentGameKey() {
+    return gameKey({ role: this.role, roomId: this.roomId });
+  }
+
   _saveMatch() {
     // LAN guests hold only a view (the host owns the game); nothing to resume without the host
     if (!this.role || this.role === 'lan-guest' || !this.canonicalState) return;
@@ -905,50 +919,50 @@ class ScrabbleApp {
       const p1 = this.canonicalState.players[1];
       const label = { ai: 'AI', passplay: 'Pass & Play', 'lan-host': 'LAN' }[this.role] || this.roomId;
       const summary = `${p0.name} ${p0.score}–${p1.score} ${p1.name} · ${label}`;
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          roomId: this.roomId,
-          role: this.role,
-          aiDifficulty: this.aiDifficulty,
-          name: this.myName,
-          summary,
-          savedAt: Date.now(),
-          state: this.canonicalState,
-          outbox: this.isLocalGame ? null : this.outbox,
-          series: this.isLocalGame ? this.roomSeries : null,
-        })
-      );
+      saveGame({
+        roomId: this.roomId,
+        role: this.role,
+        aiDifficulty: this.aiDifficulty,
+        name: this.myName,
+        summary,
+        savedAt: Date.now(),
+        state: this.canonicalState,
+        outbox: this.isLocalGame ? null : this.outbox,
+        series: this.isLocalGame ? this.roomSeries : null,
+        deadlineAt: this.isLocalGame ? null : this.deadlineAt ?? null,
+      });
     } catch { /* ignore */ }
+    this._updateBadge();
   }
 
-  _loadSavedMatch() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      const LOCAL_ROLES = ['ai', 'passplay', 'lan-host'];
-      const roleOk =
-        LOCAL_ROLES.includes(parsed?.role) ||
-        ((parsed?.role === 'host' || parsed?.role === 'guest') && typeof parsed.roomId === 'string');
-      if (!roleOk) return null;
-      // localStorage is shared with the rest of the origin: validate before anything renders it
-      if (parsed.state !== null && parsed.state !== undefined && !validateGameState(parsed.state)) {
-        this._clearSavedMatch();
-        return null;
-      }
-      if (LOCAL_ROLES.includes(parsed.role) && !parsed.state) return null;
-      if (typeof parsed.name !== 'string') parsed.name = '';
-      if (typeof parsed.summary !== 'string') parsed.summary = '';
-      parsed.series = this._sanitizeSeries(parsed.series);
-      return parsed;
-    } catch {
-      return null;
-    }
+  // Validate a saved entry (localStorage is shared with the rest of the origin) before anything renders it
+  _validateSavedEntry(parsed) {
+    if (!parsed || typeof parsed !== 'object') return null;
+    const roleOk =
+      LOCAL_ROLES.includes(parsed.role) ||
+      ((parsed.role === 'host' || parsed.role === 'guest') && typeof parsed.roomId === 'string');
+    if (!roleOk) return null;
+    if (parsed.state !== null && parsed.state !== undefined && !validateGameState(parsed.state)) return null;
+    if (LOCAL_ROLES.includes(parsed.role) && !parsed.state) return null;
+    if (typeof parsed.name !== 'string') parsed.name = '';
+    if (typeof parsed.summary !== 'string') parsed.summary = '';
+    if (!Number.isFinite(parsed.savedAt)) parsed.savedAt = 0;
+    if (!Number.isFinite(parsed.deadlineAt)) parsed.deadlineAt = null;
+    parsed.series = this._sanitizeSeries(parsed.series);
+    return parsed;
   }
 
-  _clearSavedMatch() {
-    try { localStorage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+  _savedGames() {
+    return loadGames((entry) => this._validateSavedEntry(entry));
+  }
+
+  _loadSavedMatch(key) {
+    return key ? this._savedGames()[key] || null : null;
+  }
+
+  _clearSavedMatch(key = this._currentGameKey()) {
+    removeGame(key);
+    this._updateBadge();
   }
 
   showToast(message) {
@@ -968,7 +982,7 @@ class ScrabbleApp {
   }
 }
 
-mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode, ReplayMode, StudyMode);
+mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode, ReplayMode, StudyMode, GamesList);
 
 window.addEventListener('DOMContentLoaded', () => {
   window.__scrabbleApp = new ScrabbleApp();

@@ -82,6 +82,8 @@ export function compactPlacements(placements) {
   }));
 }
 
+export const TURN_LIMITS = [0, 24, 72];
+
 export function createGame({
   roomId = '',
   hostName = 'Player 1',
@@ -89,6 +91,7 @@ export function createGame({
   mode = 'auto', // 'auto' | 'challenge'
   lexicon = DEFAULT_LEXICON, // 'nwl' | 'collins' (a missing field on old states means Collins)
   startingPlayer = null,
+  turnLimitHours = 0, // online move timer: 0 (off), 24 or 72; enforced by the server
   rng = secureRandom,
 } = {}) {
   const bag = shuffle(createTileBag(), rng);
@@ -103,6 +106,7 @@ export function createGame({
     roomId,
     mode: mode === 'challenge' ? 'challenge' : 'auto',
     lexicon: isLexicon(lexicon) ? lexicon : DEFAULT_LEXICON,
+    turnLimitHours: TURN_LIMITS.includes(turnLimitHours) ? turnLimitHours : 0,
     seq: 1,
     board: createEmptyBoard(),
     bag,
@@ -493,6 +497,23 @@ export function applyPass(state, playerIndex) {
   return { ok: true, state: next };
 }
 
+/**
+ * The player to move ran out of time (server only: clients can't send this). They forfeit: the other
+ * player wins whatever the score. If the game was only waiting for them to accept a player going out,
+ * the end is accepted instead. Adds no history entry, so older clients still accept the state.
+ */
+export function applyTimeout(state, playerIndex) {
+  if (state.status !== 'playing') return { ok: false, error: 'Game is already over.' };
+  if (state.turn !== playerIndex) return { ok: false, error: 'It is not their turn.' };
+  if (state.pendingEndGame) return acceptPendingEndGame(state, playerIndex);
+  const next = structuredClone(state);
+  finalizeGame(next, 'timeout', null); // scores stay as they are (no rack penalties)
+  next.endSummary.winnerIndex = 1 - playerIndex;
+  next.endSummary.timedOutIndex = playerIndex;
+  next.seq += 1;
+  return { ok: true, state: next };
+}
+
 function finalizeGame(state, reason, wentOutIndex) {
   state.status = 'finished';
   const adjustments = [0, 0];
@@ -504,7 +525,7 @@ function finalizeGame(state, reason, wentOutIndex) {
     state.players[otherIndex].score -= remainingPts;
     adjustments[wentOutIndex] = remainingPts;
     adjustments[otherIndex] = -remainingPts;
-  } else {
+  } else if (reason !== 'timeout') {
     for (let i = 0; i < 2; i++) {
       const remainingPts = rackPointSum(state.players[i].rack);
       state.players[i].score -= remainingPts;
@@ -537,6 +558,7 @@ export function serializeForPlayer(state, playerIndex) {
     roomId: state.roomId,
     mode: state.mode,
     lexicon: state.lexicon,
+    turnLimitHours: state.turnLimitHours || 0,
     seq: state.seq,
     board: state.board,
     bagCount: state.bag.length,

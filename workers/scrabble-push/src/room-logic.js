@@ -90,13 +90,14 @@ function validScore(n, max) {
  * Construct a safe server-controlled Web Push notification payload.
  * Never trusts client-supplied redirect URLs.
  */
-export function buildNotificationPayload(roomId, notifyInfo) {
+export function buildNotificationPayload(roomId, notifyInfo, kind = 'turn') {
   const safeRoom = encodeURIComponent(String(roomId || '').toUpperCase());
   return {
     title: clampString(notifyInfo?.title, 'Your turn in Scrabble', 120),
     body: clampString(notifyInfo?.body, 'Open to play your move', 200),
     url: `${CANONICAL_APP_URL}#room=${safeRoom}`,
     roomId: String(roomId || '').toUpperCase(),
+    kind: kind === 'turn' ? 'turn' : 'update',
   };
 }
 
@@ -556,4 +557,45 @@ export function nextArchiveIndex(ids, gameId, max = MAX_ARCHIVED_GAMES) {
   list.push(gameId);
   const evict = list.length > max ? list.splice(0, list.length - max) : [];
   return { ids: list, evict };
+}
+
+// ==================== MOVE TIMER (optional per game: 24h or 72h per move) ====================
+// The server owns the clock (client clocks aren't trusted). It restarts on every committed move; the
+// alarm sends one reminder 6h before the deadline and, at the deadline, the player to move forfeits.
+
+export const HOUR_MS = 60 * 60 * 1000;
+export const REMINDER_LEAD_HOURS = 6;
+
+export function timerActive(state) {
+  return Boolean(state && state.status === 'playing' && state.guestJoined !== false
+    && (state.turnLimitHours === 24 || state.turnLimitHours === 72));
+}
+
+/** Clock to store after committing `state` at `now` (null: no timer). */
+export function startTurnClock(state, now) {
+  return timerActive(state) ? { gameId: state.gameId, seq: state.seq, startedAt: now, reminded: false } : null;
+}
+
+/** { deadlineAt, reminderAt } for the move in progress, or null. reminderAt is null once sent. */
+export function turnDeadline(state, clock, hourMs = HOUR_MS) {
+  if (!timerActive(state) || !clock || clock.gameId !== state.gameId || clock.seq !== state.seq) return null;
+  const deadlineAt = clock.startedAt + state.turnLimitHours * hourMs;
+  const reminderAt = deadlineAt - REMINDER_LEAD_HOURS * hourMs;
+  return { deadlineAt, reminderAt: clock.reminded ? null : reminderAt };
+}
+
+/** When the room's alarm should next fire: the earliest of reminder, deadline and expiry. */
+export function nextAlarmAt(deadline, expiresAt) {
+  const times = [expiresAt];
+  if (deadline) times.push(deadline.deadlineAt);
+  if (deadline?.reminderAt) times.push(deadline.reminderAt);
+  return Math.min(...times.filter(Number.isFinite));
+}
+
+/** What the alarm should do at `now`: 'timeout' | 'remind' | null (then expiry is checked). */
+export function dueTimerEvent(deadline, now) {
+  if (!deadline) return null;
+  if (now >= deadline.deadlineAt) return 'timeout';
+  if (deadline.reminderAt !== null && now >= deadline.reminderAt) return 'remind';
+  return null;
 }

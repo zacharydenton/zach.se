@@ -468,3 +468,110 @@ test('study: sessions put your own cards first; Leitner boxes schedule reviews',
   assert.equal(session[0].id, 'valid:ZA'); // due cards come first
   assert.equal(dueCount(cards, loadStudy(storage), 103), 2);
 });
+
+// ---------- Saved games (async play) ----------
+import { gameKey, loadGames, saveGame, removeGame, sortGames, isMyTurn, MAX_ONLINE_GAMES } from '../../static/scrabble/js/games-store.js';
+
+test('saved games: old single save moves in once; one slot per room; your turn first; capped', () => {
+  const mem = new Map();
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
+  const g = createGame({ roomId: 'ABCD-EFGH' });
+  g.guestJoined = true;
+  const outbox = { baseGameId: g.gameId, baseSeq: 0, actions: [{ type: 'ACTION_PASS', payload: {}, playerIndex: 0 }] };
+  mem.set('zach_scrabble_saved_match_v2', JSON.stringify({ role: 'host', roomId: 'ABCD-EFGH', name: 'Ann', state: g, outbox }));
+  const keep = (e) => e;
+  let games = loadGames(keep, storage);
+  assert.deepEqual(Object.keys(games), ['room:ABCD-EFGH']);
+  assert.deepEqual(games['room:ABCD-EFGH'].outbox, outbox);
+  assert.equal(mem.has('zach_scrabble_saved_match_v2'), false);
+
+  assert.equal(gameKey({ role: 'ai' }), 'local');
+  assert.equal(gameKey({ role: 'passplay' }), 'local');
+  assert.equal(gameKey({ role: 'lan-host' }), 'lan');
+  assert.equal(gameKey({ role: 'lan-guest' }), null);
+  assert.equal(gameKey({ role: 'guest', roomId: 'wxyz-1234' }), 'room:WXYZ-1234');
+
+  // Guest's turn in another room: listed first
+  const g2 = createGame({ roomId: 'WXYZ-1234' });
+  g2.guestJoined = true;
+  g2.turn = 1;
+  saveGame({ role: 'guest', roomId: 'WXYZ-1234', name: 'Bo', state: g2, savedAt: 1 }, storage);
+  g.turn = 1;
+  saveGame({ role: 'host', roomId: 'ABCD-EFGH', name: 'Ann', state: g, savedAt: 2 }, storage);
+  games = loadGames(keep, storage);
+  assert.deepEqual(sortGames(games).map((x) => [x.key, x.myTurn]), [['room:WXYZ-1234', true], ['room:ABCD-EFGH', false]]);
+  assert.equal(isMyTurn({ role: 'host', state: { ...g, turn: 0, guestJoined: false } }), false);
+  assert.equal(isMyTurn({ role: 'passplay', state: g }), true);
+  assert.equal(isMyTurn({ role: 'host', state: { ...g, turn: 0, status: 'finished' } }), false);
+
+  // Invalid entries are dropped; slots must match their entry
+  mem.set('zach_scrabble_games_v1', JSON.stringify({ version: 1, games: { ...JSON.parse(mem.get('zach_scrabble_games_v1')).games, 'room:EVIL-EVIL': { role: 'ai', state: g } } }));
+  assert.equal('room:EVIL-EVIL' in loadGames(keep, storage), false);
+  assert.equal('room:WXYZ-1234' in loadGames((e) => (e.name === 'Bo' ? null : e), storage), false);
+
+  removeGame('room:ABCD-EFGH', storage);
+  assert.deepEqual(Object.keys(loadGames(keep, storage)), []);
+  for (let i = 0; i < MAX_ONLINE_GAMES + 5; i++) {
+    saveGame({ role: 'guest', roomId: `ROOM-${String(i).padStart(4, '0')}`, name: 'x', state: null, savedAt: 1000 + i }, storage);
+  }
+  saveGame({ role: 'ai', name: 'x', state: g, savedAt: 1 }, storage);
+  games = loadGames(keep, storage);
+  assert.equal(Object.keys(games).filter((k) => k.startsWith('room:')).length, MAX_ONLINE_GAMES);
+  assert.ok(games.local && games['room:ROOM-0029'] && !games['room:ROOM-0000']);
+});
+
+// ---------- Move timer ----------
+import { applyTimeout, TURN_LIMITS } from '../../static/scrabble/js/game.js';
+import { applyAction as replayAction } from '../../static/scrabble/js/replay.js';
+import { startTurnClock, turnDeadline, nextAlarmAt, dueTimerEvent, HOUR_MS } from '../../workers/scrabble-push/src/room-logic.js';
+
+test('move timer: forfeit rule, server-only, schema', () => {
+  assert.deepEqual(TURN_LIMITS, [0, 24, 72]);
+  assert.equal(createGame({ turnLimitHours: 5 }).turnLimitHours, 0);
+  const g = createGame({ roomId: 'TIME-0001', turnLimitHours: 24, startingPlayer: 0 });
+  g.guestJoined = true;
+  g.players[0].score = 120;
+  g.players[1].score = 40;
+  assert.equal(applyTimeout(g, 1).ok, false); // not their turn
+  const res = applyTimeout(g, 0);
+  assert.ok(res.ok);
+  assert.equal(res.state.status, 'finished');
+  assert.equal(res.state.endSummary.reason, 'timeout');
+  assert.equal(res.state.endSummary.winnerIndex, 1); // loses on time despite leading
+  assert.equal(res.state.endSummary.timedOutIndex, 0);
+  assert.deepEqual(res.state.endSummary.adjustments, [0, 0]);
+  assert.deepEqual(res.state.players.map((p) => p.score), [120, 40]);
+  assert.equal(res.state.seq, g.seq + 1);
+  assert.equal(res.state.history.length, 0); // no new history type: older clients still accept it
+  assert.equal(validateGameState(res.state), true);
+  assert.equal(validateGameState({ ...g, turnLimitHours: 5 }), false);
+  assert.equal(serializeForPlayer(g, 1).turnLimitHours, 24);
+  // Clients can't send a timeout
+  assert.equal(replayAction(g, { type: 'TIMEOUT', playerIndex: 0 }).ok, false);
+});
+
+test('move timer: server clock reminds 6h before, then forfeits; restarts on each move', () => {
+  const g = createGame({ roomId: 'TIME-0002', turnLimitHours: 24 });
+  g.guestJoined = false;
+  assert.equal(startTurnClock(g, 0), null); // no clock until the guest joins
+  g.guestJoined = true;
+  const t0 = 1_000_000;
+  const clock = startTurnClock(g, t0);
+  const d = turnDeadline(g, clock);
+  assert.deepEqual(d, { deadlineAt: t0 + 24 * HOUR_MS, reminderAt: t0 + 18 * HOUR_MS });
+  const expires = t0 + 30 * 24 * HOUR_MS;
+  assert.equal(nextAlarmAt(d, expires), t0 + 18 * HOUR_MS);
+  assert.equal(dueTimerEvent(d, t0 + 17 * HOUR_MS), null);
+  assert.equal(dueTimerEvent(d, t0 + 18 * HOUR_MS), 'remind');
+  const after = turnDeadline(g, { ...clock, reminded: true });
+  assert.equal(after.reminderAt, null);
+  assert.equal(nextAlarmAt(after, expires), t0 + 24 * HOUR_MS);
+  assert.equal(dueTimerEvent(after, t0 + 24 * HOUR_MS), 'timeout');
+  // A clock from an earlier move doesn't apply to the next one
+  assert.equal(turnDeadline({ ...g, seq: g.seq + 1 }, clock), null);
+  // No timer: only expiry
+  assert.equal(turnDeadline(createGame({ turnLimitHours: 0 }), clock), null);
+  assert.equal(nextAlarmAt(null, expires), expires);
+  // Shortened hours (local tests)
+  assert.equal(turnDeadline(g, clock, 1000).deadlineAt, t0 + 24000);
+});

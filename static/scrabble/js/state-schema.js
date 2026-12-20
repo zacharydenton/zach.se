@@ -80,6 +80,7 @@ function isValidEndSummary(s) {
   if (!Array.isArray(s.finalScores) || s.finalScores.length !== 2 || !s.finalScores.every(isInt)) return false;
   if (!Array.isArray(s.adjustments) || s.adjustments.length !== 2 || !s.adjustments.every(isInt)) return false;
   if (!(s.winnerIndex === null || isIdx(s.winnerIndex))) return false;
+  if (s.timedOutIndex !== undefined && !isIdx(s.timedOutIndex)) return false;
   return true;
 }
 
@@ -98,6 +99,7 @@ export function validateGameState(state) {
   if (!isInt(state.consecutiveScorelessTurns) || state.consecutiveScorelessTurns < 0) return false;
   if (typeof state.pendingEndGame !== 'boolean') return false;
   if (state.guestJoined !== undefined && typeof state.guestJoined !== 'boolean') return false;
+  if (state.turnLimitHours !== undefined && ![0, 24, 72].includes(state.turnLimitHours)) return false;
 
   const seen = new Set();
   const take = (t) => {

@@ -5,6 +5,8 @@
 //     WORKER  worker origin for localhost runs, default http://127.0.0.1:8787  (wrangler dev --port 8787)
 //             pass "prod" to use the production worker baked into the client.
 //   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs if `playwright` isn't resolvable from here.
+//   TIMER=1 also runs the move-timer section; start wrangler dev with --var DEV_HOUR_MS:1000 for it.
+//   SHOTS=/some/dir saves screenshots.
 //
 // Do NOT run against production: online sections A-C play real games, which land on the live global
 // leaderboard. Use wrangler dev + a local static server.
@@ -80,7 +82,7 @@ try {
   await mover.p.waitForTimeout(500);
   const rB = await playTurn(mover.p);
   const queued = await app(mover.p, () => window.__scrabbleApp.outbox?.actions.length);
-  const savedOutbox = await app(mover.p, () => JSON.parse(localStorage.getItem('zach_scrabble_saved_match_v2')).outbox?.actions.length);
+  const savedOutbox = await app(mover.p, () => Object.values(JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games).find((g) => g.roomId === window.__scrabbleApp.roomId).outbox?.actions.length);
   ok('B1 offline move applied locally + queued + persisted', rB.ok && queued === 1 && savedOutbox === 1);
   await mover.c.setOffline(false);
   await other.p.waitForFunction((s) => window.__scrabbleApp.view?.seq === s, rB.seq, { timeout: 20000 });
@@ -116,7 +118,8 @@ try {
   });
   await X.p.reload(); await X.p.waitForFunction(() => window.__scrabbleApp);
   await X.p.waitForTimeout(500);
-  ok('D1 malicious saved state discarded', (await X.p.evaluate(() => localStorage.getItem('zach_scrabble_saved_match_v2'))) === null);
+  ok('D1 malicious saved state discarded', await X.p.evaluate(() => localStorage.getItem('zach_scrabble_saved_match_v2') === null
+    && Object.keys(JSON.parse(localStorage.getItem('zach_scrabble_games_v1') || '{"games":{}}').games).length === 0));
 
   // ---------- E. Pass & Play ----------
   await X.p.click('#passplay-btn');
@@ -263,7 +266,7 @@ try {
   await D.p.click('#puzzle-body button:has-text("Done")');
   await D.p.waitForSelector('#daily-btn:not(.hidden)');
   const card = await D.p.textContent('#daily-sub');
-  const resumeVisible = await D.p.isVisible('#resume-box');
+  const resumeVisible = await D.p.isVisible('#games-list .game-row');
   ok('J1 daily puzzle offline: best move = 5 stars, card updated, saved AI game kept',
     solved.stars === '★★★★★' && card.includes(`${solved.best}/${solved.best}`) && resumeVisible, `${solved.stars} "${card}" resume=${resumeVisible}`);
   if (process.env.SHOTS) {
@@ -358,6 +361,104 @@ try {
     const result = await S.p.textContent('#study-body .study-result');
     if (process.env.SHOTS) await S.p.screenshot({ path: `${process.env.SHOTS}/study.png` });
     ok('M1 study: rejected word first, 10-card session offline, all answered right', (!phony || first === phony) && correct === 10 && /10\/10/.test(result), `phony=${phony} first=${first} ${result}`);
+  }
+
+  // ---------- N. Two online games at once: lobby list, offline move sent from the lobby, badge ----------
+  {
+    const P = await ctx(), Q = await ctx();
+    await waitDict(P.p); await waitDict(Q.p);
+    await P.p.fill('#player-name-input', 'Pat');
+    const toLobby = async (x) => {
+      await x.p.click('#menu-btn');
+      await x.p.click('#leave-game-btn');
+      await x.p.waitForSelector('#lobby-home:not(.hidden)');
+    };
+    const newRoom = async () => {
+      await P.p.click('#create-room-btn');
+      await P.p.waitForFunction(() => window.__scrabbleApp.roomId && !window.__scrabbleApp.outbox, null, { timeout: 10000 });
+      const id = await app(P.p, () => window.__scrabbleApp.roomId);
+      await Q.p.goto(BASE + '#room=' + id); await Q.p.reload(); await Q.p.waitForFunction(() => window.__scrabbleApp);
+      await waitDict(Q.p);
+      await Q.p.fill('#guest-name-input', 'Quinn');
+      await Q.p.click('#confirm-join-btn');
+      await P.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.guestJoined === true, null, { timeout: 10000 });
+      await Q.p.waitForFunction(() => window.__scrabbleApp.view && !window.__scrabbleApp.outbox, null, { timeout: 10000 });
+      await toLobby(P); await toLobby(Q);
+      return id;
+    };
+    // Q joining via #room= put that URL on the page; go back to the plain lobby between rooms
+    const r1 = await newRoom();
+    await Q.p.goto(BASE); await Q.p.waitForFunction(() => window.__scrabbleApp);
+    const r2 = await newRoom();
+    const refresh = (x) => app(x.p, () => window.__scrabbleApp._refreshRemoteGames({ force: true }));
+    await refresh(P); await refresh(Q);
+    const rows = (x) => x.p.$$eval('#games-list .game-row', (els) => els.map((e) => e.textContent));
+    const pRows = await rows(P);
+    ok('N1 lobby lists both online games', pRows.length === 2 && pRows.every((t) => /vs Quinn/.test(t)), JSON.stringify(pRows));
+
+    // Whoever's turn it is in room 1 opens it, plays offline, goes back to the lobby, then comes online
+    const r1Turn = await app(P.p, (id) => JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games[`room:${id}`].state.turn, r1);
+    const mover = r1Turn === 0 ? P : Q, waiter = r1Turn === 0 ? Q : P;
+    await app(mover.p, (id) => window.__scrabbleApp._resumeSavedMatch(`room:${id}`), r1);
+    await mover.p.waitForFunction(() => window.__scrabbleApp.room?.state === 'connected' && window.__scrabbleApp.view, null, { timeout: 10000 });
+    await waitDict(mover.p);
+    await mover.c.setOffline(true);
+    await mover.p.waitForTimeout(300);
+    const played = await playTurn(mover.p);
+    await toLobby(mover);
+    const queued = await app(mover.p, (id) => JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games[`room:${id}`].outbox?.actions.length, r1);
+    await mover.c.setOffline(false);
+    await mover.p.waitForFunction((id) => !JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games[`room:${id}`].outbox, r1, { timeout: 15000 });
+    const serverSeq = await (await fetch(`${WORKER === 'prod' ? 'https://zach-scrabble-push.rapid-paper-2f00.workers.dev' : WORKER}/room/${r1}/state`)).json().then((d) => d.gameState.seq);
+    ok('N2 offline move queued, then sent from the lobby', queued === 1 && serverSeq === played.seq, `queued=${queued} server=${serverSeq} local=${played.seq}`);
+
+    await refresh(waiter);
+    const waiterRows = await rows(waiter);
+    const r1Row = waiterRows.find((t) => /Your turn/.test(t));
+    const badge = await app(waiter.p, async () => (await import('./js/archive.js')).kvGet('myTurnGames'));
+    const r2Turn = await app(waiter.p, (id) => JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games[`room:${id}`].state.turn, r2);
+    const waiterIdx = waiter === P ? 0 : 1;
+    const expectBadge = [`room:${r1}`, ...(r2Turn === waiterIdx ? [`room:${r2}`] : [])].sort();
+    if (process.env.SHOTS) await waiter.p.screenshot({ path: `${process.env.SHOTS}/games-list.png` });
+    ok('N3 other player sees "Your turn" first; badge list matches', !!r1Row && /Your turn/.test(waiterRows[0]) && JSON.stringify([...(badge || [])].sort()) === JSON.stringify(expectBadge),
+      `${JSON.stringify(waiterRows)} badge=${JSON.stringify(badge)}`);
+  }
+
+  // ---------- O. Move timer (needs wrangler dev --var DEV_HOUR_MS:1000, so "24h" is 24 seconds) ----------
+  if (process.env.TIMER) {
+    const P = await ctx(), Q = await ctx();
+    await waitDict(P.p); await waitDict(Q.p);
+    await P.p.fill('#player-name-input', 'Tia');
+    await P.p.click('.seg-btn[data-timer="24"]');
+    await P.p.click('#create-room-btn');
+    await P.p.waitForFunction(() => window.__scrabbleApp.roomId && !window.__scrabbleApp.outbox, null, { timeout: 10000 });
+    const id = await app(P.p, () => window.__scrabbleApp.roomId);
+    await Q.p.goto(BASE + '#room=' + id); await Q.p.reload(); await Q.p.waitForFunction(() => window.__scrabbleApp);
+    await waitDict(Q.p);
+    await Q.p.fill('#guest-name-input', 'Uma');
+    await Q.p.click('#confirm-join-btn');
+    await P.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.guestJoined === true, null, { timeout: 10000 });
+    const turn = await app(P.p, () => window.__scrabbleApp.canonicalState.turn);
+    const first = turn === 0 ? P : Q, second = turn === 0 ? Q : P;
+    await first.p.waitForFunction(() => window.__scrabbleApp.deadlineAt, null, { timeout: 10000 });
+    const d1 = await app(first.p, () => ({ left: window.__scrabbleApp.deadlineAt - Date.now(), chip: document.getElementById('timer-chip').textContent,
+      chipShown: !document.getElementById('timer-chip').classList.contains('hidden'), limit: window.__scrabbleApp.canonicalState.turnLimitHours }));
+    const otherChip = await app(second.p, () => !document.getElementById('timer-chip').classList.contains('hidden'));
+    ok('O1 timed room: deadline from server, chip only for the player to move', d1.limit === 24 && d1.left > 15000 && d1.left <= 24000 && d1.chipShown && !otherChip, JSON.stringify(d1));
+    // A move restarts the clock for the other player
+    const r = await playTurn(first.p);
+    await second.p.waitForFunction((x) => window.__scrabbleApp.view?.seq === x && window.__scrabbleApp.deadlineAt, r.seq, { timeout: 10000 });
+    const left2 = await app(second.p, () => window.__scrabbleApp.deadlineAt - Date.now());
+    // Then nobody moves: the second player forfeits at the deadline, even if ahead
+    await P.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.status === 'finished', null, { timeout: 40000 });
+    await Q.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.status === 'finished', null, { timeout: 10000 });
+    const end = await app(P.p, () => window.__scrabbleApp.canonicalState.endSummary);
+    const secondIdx = second === P ? 0 : 1;
+    await first.p.waitForSelector('#gameover-modal:not(.hidden)');
+    const line = await first.p.textContent('#gameover-modal');
+    if (process.env.SHOTS) await first.p.screenshot({ path: `${process.env.SHOTS}/timeout.png` });
+    ok('O2 move restarts clock; silent player forfeits at the deadline', left2 > 15000 && end.reason === 'timeout' && end.timedOutIndex === secondIdx && end.winnerIndex === 1 - secondIdx && /ran out of time/.test(line),
+      `left2=${left2} ${JSON.stringify(end)}`);
   }
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
