@@ -315,10 +315,32 @@ input, button { font-family: inherit; }
   gap: 6px;
 }
 
-.offline-row {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
+.lobby-row {
+  display: flex;
   gap: 6px;
+}
+.lobby-row > .btn { flex: 1; min-width: 0; padding-left: 4px; padding-right: 4px; white-space: nowrap; letter-spacing: -0.01em; }
+.btn-badge.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Small count/dot on a button: something is waiting there */
+.btn-badge:not(:empty) {
+  margin-left: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 700;
 }
 
 .btn-ai {
@@ -506,6 +528,34 @@ input, button { font-family: inherit; }
   border-radius: 8px;
 }
 .game-row-remove:hover { background: var(--surface); }
+.game-row-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px;
+  border: none;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.games-list-all { margin-top: 0; max-height: 60vh; overflow-y: auto; }
+
+.settings-sheet { gap: 8px; }
+.settings-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 4px; }
+.segmented.seg-3 { grid-template-columns: repeat(3, 1fr); }
+
+/* Short screens (small phones, Safari with toolbars): tighter lobby so it never scrolls */
+@media (max-height: 720px) {
+  .lobby-card { gap: 16px; }
+  .lobby-section { gap: 8px; }
+  .lobby-screen .text-input { padding: 10px 12px; }
+  .lobby-screen .btn-primary { padding: 10px 16px; }
+  .game-row-main { padding: 7px 0 7px 12px; }
+}
 
 .room-code-display {
   display: flex;
@@ -1894,21 +1944,6 @@ button.bag-chip::after { content: ' ›'; }
 }
 
 /* ==================== DAILY PUZZLE ==================== */
-.daily-card {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--card);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-.daily-title { font-weight: 700; font-size: 15px; }
-.daily-sub { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .puzzle-head { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .puzzle-title { font-size: 13px; font-weight: 600; color: var(--muted); }
 .puzzle-score { font-size: 18px; font-variant-numeric: tabular-nums; }
@@ -1930,7 +1965,6 @@ button.bag-chip::after { content: ' ›'; }
 .replay-controls .btn { padding: 8px 0; font-size: 15px; }
 
 /* ==================== WORD STUDY ==================== */
-.card-row { display: flex; flex-direction: column; gap: 6px; }
 .study-sheet { align-items: stretch; text-align: center; }
 .study-progress { font-size: 12px; font-weight: 600; color: var(--muted); }
 .study-prompt { font-size: 14px; color: var(--muted); }

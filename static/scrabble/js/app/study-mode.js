@@ -33,9 +33,10 @@ export class StudyMode {
       const { cards, study } = await this._studyCards();
       const due = dueCount(cards, study);
       const mine = cards.filter((c) => c.source === 'mine' && !study.cards[c.id]).length;
-      this.studySub.textContent = due ? `${due} due`
-        : mine ? `${mine} from your games`
-          : 'Two- and three-letter words';
+      // Badge only when something is waiting: cards due, or new ones from your own games
+      this.studySub.textContent = due ? String(due) : '';
+      this.studySub.classList.toggle('dot', !due && mine > 0);
+      this.studyBtn.title = due ? `${due} cards due` : mine ? `${mine} new cards from your games` : 'Two- and three-letter words';
       this.studyBtn.classList.remove('hidden');
     } catch {
       this.studyBtn.classList.add('hidden');

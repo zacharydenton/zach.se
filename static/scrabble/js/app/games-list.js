@@ -32,7 +32,7 @@ function describe(entry) {
   const s = entry.state;
   const me = myIndexOf(entry);
   let title;
-  if (entry.role === 'ai') title = `vs ${AI_DIFFICULTIES[entry.aiDifficulty]?.name || 'AI'}`;
+  if (entry.role === 'ai') title = `vs ${AI_DIFFICULTIES[entry.aiDifficulty]?.label || ''} AI`.replace('  ', ' ');
   else if (entry.role === 'passplay') title = s ? `${s.players[0].name} vs ${s.players[1].name}` : 'Pass & Play';
   else if (entry.role === 'lan-host') title = s ? `LAN vs ${s.players[1].name}` : 'LAN';
   else if (!s || (entry.role === 'host' && s.guestJoined === false)) title = `Room ${entry.roomId} · open`;
@@ -56,31 +56,55 @@ export class GamesList {
     const box = this.gamesListEl;
     if (!box) return;
     const games = sortGames(this._savedGames());
+    // The lobby never scrolls: show the top few, the rest behind "All games"
+    const max = window.innerHeight < 720 ? 2 : 3;
+    const shown = games.length > max ? games.slice(0, max - 1) : games;
     box.classList.toggle('hidden', games.length === 0);
-    box.replaceChildren(...games.map(({ key, entry, myTurn }) => {
-      const { title, status, score } = describe(entry);
-      const s = entry.state;
-      const bits = [score, s ? lexiconLabel(lexiconOf(s)) : null, entry.savedAt ? timeAgo(entry.savedAt) : null];
-      if (entry.deadlineAt && s?.status === 'playing') bits.push(timeLeft(entry.deadlineAt));
-      const open = h('button', 'game-row-main',
-        h('span', 'game-row-title', title),
-        h('span', 'game-row-sub', bits.filter(Boolean).join(' · ')));
-      open.type = 'button';
-      open.addEventListener('click', () => this._resumeSavedMatch(key));
-      const remove = h('button', 'game-row-remove', '×');
-      remove.type = 'button';
-      remove.setAttribute('aria-label', `Remove ${title}`);
-      remove.addEventListener('click', () => {
-        const online = key.startsWith('room:');
-        const playing = s?.status === 'playing';
-        if (playing && !confirm(online ? 'Remove this game from this device? You can rejoin with the room link.' : 'Discard this game?')) return;
-        removeGame(key);
-        this._renderGamesList();
-        this._updateBadge();
+    box.replaceChildren(...shown.map((g) => this._gameRow(g)));
+    if (shown.length < games.length) {
+      const waiting = games.slice(shown.length).filter((g) => g.myTurn).length;
+      const more = h('button', 'game-row-more', `All games (${games.length})`,
+        waiting ? h('span', 'btn-badge', String(waiting)) : '');
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        this._renderAllGames();
+        this.gamesModal.classList.remove('hidden');
       });
-      return h('div', 'game-row' + (myTurn ? ' my-turn' : ''),
-        open, h('span', 'game-row-status', status), remove);
-    }));
+      box.append(more);
+    }
+    if (!this.gamesModal.classList.contains('hidden')) this._renderAllGames();
+  }
+
+  _renderAllGames() {
+    const games = sortGames(this._savedGames());
+    if (!games.length) this.gamesModal.classList.add('hidden');
+    this.gamesModalList.replaceChildren(...games.map((g) => this._gameRow(g)));
+  }
+
+  _gameRow({ key, entry, myTurn }) {
+    const { title, status, score } = describe(entry);
+    const s = entry.state;
+    const bits = [score, s ? lexiconLabel(lexiconOf(s)) : null, entry.savedAt ? timeAgo(entry.savedAt) : null];
+    if (entry.deadlineAt && s?.status === 'playing') bits.push(timeLeft(entry.deadlineAt));
+    const open = h('button', 'game-row-main',
+      h('span', 'game-row-title', title),
+      h('span', 'game-row-sub', bits.filter(Boolean).join(' · ')));
+    open.type = 'button';
+    open.addEventListener('click', () => {
+      this.gamesModal.classList.add('hidden');
+      this._resumeSavedMatch(key);
+    });
+    const remove = h('button', 'game-row-remove', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${title}`);
+    remove.addEventListener('click', () => {
+      const online = key.startsWith('room:');
+      if (s?.status === 'playing' && !confirm(online ? 'Remove this game from this device? You can rejoin with the room link.' : 'Discard this game?')) return;
+      removeGame(key);
+      this._renderGamesList();
+      this._updateBadge();
+    });
+    return h('div', 'game-row' + (myTurn ? ' my-turn' : ''), open, h('span', 'game-row-status', status), remove);
   }
 
   // Fetch the latest state of every saved online room and send any queued moves. Lobby only.

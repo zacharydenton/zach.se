@@ -9,7 +9,7 @@
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=33">
+  <link rel="stylesheet" href="css/style.css?v=34">
 </head>
 <body>
   <!-- Solid strip behind the status bar: iOS 26 ignores theme-color and tints that area from fixed
@@ -25,6 +25,9 @@
         </button>
         <button id="lobby-hiscores-btn" class="lobby-icon-btn" type="button" aria-label="High scores" title="Scoreboard & High Scores">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+        </button>
+        <button id="lobby-settings-btn" class="lobby-icon-btn" type="button" aria-label="Game settings" title="Settings for new games">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
         </button>
       </div>
       <div class="lobby-card">
@@ -54,34 +57,7 @@
 
           <div id="games-list" class="games-list hidden" aria-label="Your games"></div>
 
-          <div class="segmented" role="radiogroup" aria-label="Validation mode">
-            <button type="button" class="seg-btn active" data-mode="auto" aria-checked="true">Strict</button>
-            <button type="button" class="seg-btn" data-mode="challenge" aria-checked="false">Challenge</button>
-          </div>
-
-          <div class="segmented" role="radiogroup" aria-label="Word list">
-            <button type="button" class="seg-btn active" data-lexicon="nwl" aria-checked="true" title="NWL2023 (North America)">NWL</button>
-            <button type="button" class="seg-btn" data-lexicon="collins" aria-checked="false" title="Collins Scrabble Words">Collins</button>
-          </div>
-
-          <div class="segmented" role="radiogroup" aria-label="Move timer for online games">
-            <button type="button" class="seg-btn active" data-timer="0" aria-checked="true" title="Online games: no time limit per move">No timer</button>
-            <button type="button" class="seg-btn" data-timer="24" aria-checked="false" title="Online games: 1 day per move, or forfeit">1 day/move</button>
-            <button type="button" class="seg-btn" data-timer="72" aria-checked="false" title="Online games: 3 days per move, or forfeit">3 days/move</button>
-          </div>
-
           <button id="create-room-btn" class="btn btn-primary" type="button">New Game</button>
-
-          <div class="card-row">
-            <button id="daily-btn" class="daily-card hidden" type="button">
-              <span id="daily-title" class="daily-title">Daily</span>
-              <span id="daily-sub" class="daily-sub"></span>
-            </button>
-            <button id="study-btn" class="daily-card hidden" type="button">
-              <span class="daily-title">Study</span>
-              <span id="study-sub" class="daily-sub"></span>
-            </button>
-          </div>
 
           <div class="ai-row" role="group" aria-label="Play vs AI">
             <button type="button" class="btn btn-secondary btn-ai" data-ai="easy">vs Easy</button>
@@ -90,8 +66,14 @@
             <button type="button" class="btn btn-secondary btn-ai" data-ai="matched" title="Plays at your level">Match me</button>
           </div>
 
-          <div class="offline-row" role="group" aria-label="Offline multiplayer">
-            <button id="lan-mode-btn" type="button" class="btn btn-secondary btn-ai">LAN (QR)</button>
+          <div class="lobby-row" role="group" aria-label="More ways to play">
+            <button id="daily-btn" type="button" class="btn btn-secondary btn-ai hidden">
+              <span id="daily-title">Daily</span><span id="daily-sub" class="btn-badge"></span>
+            </button>
+            <button id="study-btn" type="button" class="btn btn-secondary btn-ai hidden">
+              Study<span id="study-sub" class="btn-badge"></span>
+            </button>
+            <button id="lan-mode-btn" type="button" class="btn btn-secondary btn-ai">LAN</button>
             <button id="passplay-btn" type="button" class="btn btn-secondary btn-ai">Pass &amp; Play</button>
           </div>
 
@@ -476,6 +458,47 @@
       <div id="puzzle-body" class="modal-sheet puzzle-sheet"></div>
     </div>
 
+    <!-- ==================== SETTINGS ==================== -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Game settings">
+      <div class="modal-sheet settings-sheet">
+        <div class="menu-top-row">
+          <strong>New games</strong>
+          <button id="settings-close-btn" class="btn btn-icon-sm" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="settings-label">Rules</div>
+        <div class="segmented" role="radiogroup" aria-label="Validation mode">
+          <button type="button" class="seg-btn active" data-mode="auto" aria-checked="true">Strict</button>
+          <button type="button" class="seg-btn" data-mode="challenge" aria-checked="false">Challenge</button>
+        </div>
+        <div class="settings-label">Word list</div>
+        <div class="segmented" role="radiogroup" aria-label="Word list">
+          <button type="button" class="seg-btn active" data-lexicon="nwl" aria-checked="true" title="NWL2023 (North America)">NWL</button>
+          <button type="button" class="seg-btn" data-lexicon="collins" aria-checked="false" title="Collins Scrabble Words">Collins</button>
+        </div>
+        <div class="settings-label">Move timer (online games)</div>
+        <div class="segmented seg-3" role="radiogroup" aria-label="Move timer for online games">
+          <button type="button" class="seg-btn active" data-timer="0" aria-checked="true" title="Online games: no time limit per move">No timer</button>
+          <button type="button" class="seg-btn" data-timer="24" aria-checked="false" title="Online games: 1 day per move, or forfeit">1 day</button>
+          <button type="button" class="seg-btn" data-timer="72" aria-checked="false" title="Online games: 3 days per move, or forfeit">3 days</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== ALL GAMES ==================== -->
+    <div id="games-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Your games">
+      <div class="modal-sheet">
+        <div class="menu-top-row">
+          <strong>Your games</strong>
+          <button id="games-close-btn" class="btn btn-icon-sm" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div id="games-modal-list" class="games-list games-list-all"></div>
+      </div>
+    </div>
+
     <!-- ==================== WORD STUDY ==================== -->
     <div id="study-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Word study">
       <div id="study-body" class="modal-sheet study-sheet"></div>
@@ -553,6 +576,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=33"></script>
+  <script type="module" src="js/app.js?v=34"></script>
 </body>
 </html>

@@ -230,7 +230,9 @@ try {
   await W1.p.click('#menu-close-btn');
   await app(W1.p, () => window.__scrabbleApp._leaveRoom?.() ?? window.__scrabbleApp._enterMode(null, null));
   await W1.p.reload(); await W1.p.waitForFunction(() => window.__scrabbleApp);
+  await W1.p.click('#lobby-settings-btn');
   await W1.p.click('.seg-btn[data-lexicon="collins"]');
+  await W1.p.click('#settings-close-btn');
   await W1.p.reload(); await W1.p.waitForFunction(() => window.__scrabbleApp);
   const remembered = await W1.p.getAttribute('.seg-btn[data-lexicon="collins"]', 'aria-checked');
   await W1.p.click('.btn-ai[data-ai="easy"]');
@@ -265,7 +267,7 @@ try {
   });
   await D.p.click('#puzzle-body button:has-text("Done")');
   await D.p.waitForSelector('#daily-btn:not(.hidden)');
-  const card = await D.p.textContent('#daily-sub');
+  const card = await D.p.getAttribute('#daily-btn', 'title');
   const resumeVisible = await D.p.isVisible('#games-list .game-row');
   ok('J1 daily puzzle offline: best move = 5 stars, card updated, saved AI game kept',
     solved.stars === '★★★★★' && card.includes(`${solved.best}/${solved.best}`) && resumeVisible, `${solved.stars} "${card}" resume=${resumeVisible}`);
@@ -429,7 +431,9 @@ try {
     const P = await ctx(), Q = await ctx();
     await waitDict(P.p); await waitDict(Q.p);
     await P.p.fill('#player-name-input', 'Tia');
+    await P.p.click('#lobby-settings-btn');
     await P.p.click('.seg-btn[data-timer="24"]');
+    await P.p.click('#settings-close-btn');
     await P.p.click('#create-room-btn');
     await P.p.waitForFunction(() => window.__scrabbleApp.roomId && !window.__scrabbleApp.outbox, null, { timeout: 10000 });
     const id = await app(P.p, () => window.__scrabbleApp.roomId);

@@ -45,10 +45,11 @@ export class PuzzleMode {
       const progress = loadProgress();
       const result = progress.results[today];
       const s = streak(progress, today);
-      this.dailyTitle.textContent = `Daily #${puzzleNumber(data, today)}`;
-      this.dailySub.textContent = result?.best
+      // A dot until today's puzzle is played; the details go in the tooltip
+      this.dailySub.classList.toggle('dot', !result?.best);
+      this.dailyBtn.title = `Daily #${puzzleNumber(data, today)} · ` + (result?.best
         ? `${starString(starsFor(result.best, puzzle.best))} ${result.best}/${puzzle.best}${s > 1 ? ` · ${s}-day streak` : ''}`
-        : s > 0 ? `${s}-day streak · keep it going` : `Best play is ${puzzle.best}+ pts`;
+        : s > 0 ? `${s}-day streak · keep it going` : `Best play is ${puzzle.best}+ pts`);
       this.dailyBtn.classList.remove('hidden');
     } catch {
       this.dailyBtn.classList.add('hidden');

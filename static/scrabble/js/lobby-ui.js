@@ -6,6 +6,15 @@ import { buildRoomUrl, normalizeRoomCode } from './room-code.js';
 import { renderQrSvg } from './qr.js';
 
 const TURN_LIMIT_KEY = 'zach_scrabble_turn_limit';
+const MODE_KEY = 'zach_scrabble_mode';
+
+function readMode() {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'challenge' ? 'challenge' : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
 
 function readTurnLimit() {
   try {
@@ -34,7 +43,7 @@ export class LobbyUI {
     this.onCancelRoom = onCancelRoom;
     this.onToast = onToast;
 
-    this.selectedMode = 'auto';
+    this.selectedMode = readMode();
     this.activeRoomId = null;
     this.inviteRoomId = null;
 
@@ -109,14 +118,19 @@ export class LobbyUI {
         getDictionary(this.selectedLexicon).catch(() => {});
       });
     }
+    const renderModes = () => {
+      for (const b of this.modeButtons) {
+        const active = b.dataset.mode === this.selectedMode;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-checked', String(active));
+      }
+    };
+    renderModes();
     for (const btn of this.modeButtons) {
       btn.addEventListener('click', () => {
         this.selectedMode = btn.dataset.mode === 'challenge' ? 'challenge' : 'auto';
-        for (const b of this.modeButtons) {
-          const active = b === btn;
-          b.classList.toggle('active', active);
-          b.setAttribute('aria-checked', String(active));
-        }
+        try { localStorage.setItem(MODE_KEY, this.selectedMode); } catch { /* ignore */ }
+        renderModes();
       });
     }
 

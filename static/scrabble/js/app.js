@@ -176,6 +176,15 @@ class ScrabbleApp {
     this.infoLexicon = document.getElementById('info-lexicon');
     this.dailyBtn = document.getElementById('daily-btn');
     this.gamesListEl = document.getElementById('games-list');
+    this.gamesModal = document.getElementById('games-modal');
+    this.gamesModalList = document.getElementById('games-modal-list');
+    this.settingsModal = document.getElementById('settings-modal');
+    for (const [btn, modal] of [['lobby-settings-btn', this.settingsModal], ['settings-close-btn', this.settingsModal], ['games-close-btn', this.gamesModal]]) {
+      document.getElementById(btn).addEventListener('click', () => modal.classList.toggle('hidden', btn !== 'lobby-settings-btn'));
+    }
+    for (const modal of [this.settingsModal, this.gamesModal]) {
+      modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
+    }
     this.timerChip = document.getElementById('timer-chip');
     setInterval(() => this._renderTimerChip(), 30000);
     this.studyBtn = document.getElementById('study-btn');
