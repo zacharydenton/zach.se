@@ -9,9 +9,12 @@
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=32">
+  <link rel="stylesheet" href="css/style.css?v=33">
 </head>
 <body>
+  <!-- Solid strip behind the status bar: iOS 26 ignores theme-color and tints that area from fixed
+       elements at the top edge; without it, scrolled content shows through as a gradient -->
+  <div class="status-bar-bg" aria-hidden="true"></div>
   <div id="app" class="app-shell">
 
     <!-- ==================== LOBBY SCREEN ==================== -->
@@ -550,6 +553,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=32"></script>
+  <script type="module" src="js/app.js?v=33"></script>
 </body>
 </html>

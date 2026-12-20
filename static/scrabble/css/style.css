@@ -61,6 +61,17 @@ input, button { font-family: inherit; }
 
 .hidden { display: none !important; }
 
+.status-bar-bg {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--safe-top);
+  background: var(--bg);
+  z-index: 100; /* above the page, below modals (500) and toasts */
+  pointer-events: none;
+}
+
 .app-shell {
   position: relative;
   height: 100dvh;
