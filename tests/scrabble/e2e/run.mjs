@@ -219,6 +219,14 @@ try {
   if (process.env.SHOTS) await R.p.screenshot({ path: `${process.env.SHOTS}/review.png` });
   const archived = await R.p.evaluate(async () => (await (await import('./js/archive.js')).listArchivedGames()).length);
   ok('H4 review lists my turns, shows moves on board, game archived', rows >= 4 && overlay > 0 && archived >= 1, `rows=${rows} overlay=${overlay} archived=${archived}`);
+  // With no hints used the summary must not render the literal text "null".
+  const summaryNoHints = await R.p.evaluate(() => {
+    const a = window.__scrabbleApp;
+    a.hintsUsed.clear();
+    a._renderReview();
+    return document.getElementById('review-modal').textContent;
+  });
+  ok('H5 review shows no "null" text', !/null|undefined/.test(summaryNoHints), summaryNoHints.slice(0, 120));
 
   // ---------- I. Word lists: NWL by default, Collins on request (remembered) ----------
   const W1 = await ctx();

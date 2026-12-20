@@ -151,12 +151,12 @@ export class Insights {
     const mine = turns.filter((t) => t.playerIndex === player);
     const sum = summarizeReview(turns, player);
     const hints = player === (this.view?.myIndex ?? 0) ? this.hintsUsed.get(state.gameId) || 0 : 0;
-    this.reviewSummary.replaceChildren(
+    this.reviewSummary.replaceChildren(...[
       h('div', 'review-stat', h('strong', '', `${sum.efficiency}%`), h('span', '', 'efficiency')),
       h('div', 'review-stat', h('strong', '', `${sum.played}/${sum.best}`), h('span', '', 'points / best')),
       h('div', 'review-stat', h('strong', '', `${sum.bingosFound}/${sum.bingosAvailable}`), h('span', '', 'bingos')),
       hints ? h('div', 'review-stat', h('strong', '', hints), h('span', '', hints === 1 ? 'hint' : 'hints')) : null
-    );
+    ].filter(Boolean));
     const rows = mine.map((t) => {
       const playedText = t.played ? `${t.played.words.join(' ')} ${t.played.score}` : t.type === 'swap' ? 'Swap' : 'Pass';
       const bestText = t.best ? `${t.best.word} ${t.best.score}` : '—';
