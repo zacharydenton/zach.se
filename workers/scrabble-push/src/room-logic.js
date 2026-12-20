@@ -43,28 +43,6 @@ export function isValidGameState(state) {
   return true;
 }
 
-/**
- * Determine whether an incoming state sync conflicts with the stored room state.
- * - Same match: strictly requires nextState.seq > current.seq (rejects stale and duplicate seq).
- * - New match (rematch): requires prevGameId === current.gameId so simultaneous rematches converge cleanly.
- */
-export function evaluateSyncConflict(current, nextState, prevGameId = null) {
-  if (!current) return { conflict: false };
-
-  if (current.gameId && nextState.gameId && current.gameId !== nextState.gameId) {
-    if (prevGameId && prevGameId === current.gameId) {
-      return { conflict: false };
-    }
-    return { conflict: true, reason: 'rematch_mismatch' };
-  }
-
-  if (nextState.seq <= current.seq) {
-    return { conflict: true, reason: 'stale_or_duplicate_seq' };
-  }
-
-  return { conflict: false };
-}
-
 function clampString(val, fallback, maxLen) {
   if (typeof val !== 'string') return fallback;
   const cleaned = val.replace(/[\r\n\t]+/g, ' ').trim();
@@ -557,6 +535,23 @@ export function nextArchiveIndex(ids, gameId, max = MAX_ARCHIVED_GAMES) {
   list.push(gameId);
   const evict = list.length > max ? list.splice(0, list.length - max) : [];
   return { ids: list, evict };
+}
+
+// Shared replay links use a random id, never the room code: the room code is the only key to a room.
+export const REPLAY_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+export const REPLAY_TTL_MS = 365 * 24 * 60 * 60 * 1000; // a shared replay lasts a year
+
+/** A fresh random replay id: 16 random bytes, base64url (22 characters). */
+export function newReplayId(randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n))) {
+  const bytes = randomBytes(16);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** The copy of a finished game that a replay link serves: the room code is removed. */
+export function replayCopy(state) {
+  return { ...state, roomId: '' };
 }
 
 // ==================== MOVE TIMER (optional per game: 24h or 72h per move) ====================

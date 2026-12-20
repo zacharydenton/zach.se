@@ -367,7 +367,7 @@ test('matched AI: player level is the average points per turn over recent finish
 });
 
 // ---------- Replays ----------
-import { nextArchiveIndex, GAME_ID_RE } from '../../workers/scrabble-push/src/room-logic.js';
+import { nextArchiveIndex, GAME_ID_RE, REPLAY_ID_RE, newReplayId, replayCopy } from '../../workers/scrabble-push/src/room-logic.js';
 import { getReplayFromLocation, buildReplayUrl } from '../../static/scrabble/js/room-code.js';
 import { runningScores } from '../../static/scrabble/js/app/replay-mode.js';
 
@@ -401,7 +401,10 @@ test('replays: room archive keeps the last 20 games; links parse strictly', () =
   assert.equal(getReplayFromLocation(loc('#replay=__global_hiscores__/x')), null);
   assert.equal(getReplayFromLocation(loc('#replay=ABCD/<img>')), null);
   assert.equal(getReplayFromLocation(loc('#room=ABCD-EFGH')), null);
-  assert.equal(buildReplayUrl('ABCD-EFGH', 'g1', loc('')), 'https://zach.se/scrabble/#replay=ABCD-EFGH/g1');
+  const rid = 'Ab3_-9zZ0123456789abcd';
+  assert.equal(buildReplayUrl(rid, loc('')), `https://zach.se/scrabble/#replay=${rid}`);
+  assert.deepEqual(getReplayFromLocation(loc(`#replay=${rid}`)), { replayId: rid });
+  assert.equal(getReplayFromLocation(loc(`#replay=${rid}x`)), null);
 });
 
 // ---------- Word study ----------
@@ -574,4 +577,17 @@ test('move timer: server clock reminds 6h before, then forfeits; restarts on eac
   assert.equal(nextAlarmAt(null, expires), expires);
   // Shortened hours (local tests)
   assert.equal(turnDeadline(g, clock, 1000).deadlineAt, t0 + 24000);
+});
+
+test('replay links: random ids, and the shared copy carries no room code', () => {
+  const ids = new Set(Array.from({ length: 200 }, () => newReplayId()));
+  assert.equal(ids.size, 200);
+  for (const id of ids) assert.equal(REPLAY_ID_RE.test(id), true, id);
+  assert.equal(newReplayId(() => new Uint8Array(16).fill(255)), '_____________________w');
+  const g = createGame({ roomId: 'RLU5-K2KR' });
+  const copy = replayCopy(g);
+  assert.equal(JSON.stringify(copy).includes('RLU5-K2KR'), false);
+  assert.equal(copy.gameId, g.gameId);
+  assert.equal(validateGameState(copy), true);
+  assert.equal(g.roomId, 'RLU5-K2KR'); // original untouched
 });

@@ -1,9 +1,10 @@
 // Replay viewer (mixed into ScrabbleApp): step through a finished game move by move.
-// Local games replay from the on-device archive; online games can be shared as #replay=ROOM/GAMEID.
+// Local games replay from the on-device archive; online games can be shared as #replay=REPLAYID
+// (a random id from the server: the link never contains the room code).
 
 import { boardsFromHistory, isReviewable } from '../analysis.js';
 import { getArchivedGame } from '../archive.js';
-import { fetchArchivedGame } from '../cloud-room.js';
+import { fetchArchivedGame, fetchReplay, createReplayLink } from '../cloud-room.js';
 import { buildReplayUrl } from '../room-code.js';
 import { validateGameState, validatePlayerView } from '../state-schema.js';
 import { createMiniBoard } from '../mini-board.js';
@@ -30,14 +31,14 @@ export function runningScores(state) {
 }
 
 export class ReplayMode {
-  async _openReplay({ gameId, roomId = null, state = null } = {}) {
+  async _openReplay({ gameId, roomId = null, replayId = null, state = null } = {}) {
     if (!state && gameId) state = (await getArchivedGame(gameId).catch(() => null))?.state || null;
-    if (!state && roomId && gameId) {
+    if (!state && (replayId || (roomId && gameId))) {
       if (!navigator.onLine) {
         this.showToast('Connect to load this replay');
         return false;
       }
-      const fetched = await fetchArchivedGame(roomId, gameId);
+      const fetched = replayId ? await fetchReplay(replayId) : await fetchArchivedGame(roomId, gameId);
       if (fetched && validateGameState(fetched) && fetched.status === 'finished') state = fetched;
     }
     if (!state || (!validateGameState(state) && !validatePlayerView(state)) || state.status !== 'finished') {
@@ -52,6 +53,7 @@ export class ReplayMode {
     this.replay = {
       state,
       roomId, // only online rooms can be shared (the server keeps their finished games)
+      replayId, // set when opened from a shared link: share that same link again
       boards: [...before, final],
       scores: runningScores(state),
       step: state.history.length,
@@ -64,7 +66,7 @@ export class ReplayMode {
         if (btn) this._replayControl(btn.dataset.step);
       });
     }
-    this.replayShareBtn.classList.toggle('hidden', !this.replay.roomId);
+    this.replayShareBtn.classList.toggle('hidden', !this.replay.roomId && !this.replay.replayId);
     this.gameoverModal.classList.add('hidden');
     this.reviewModal.classList.add('hidden');
     this.replayModal.classList.remove('hidden');
@@ -155,8 +157,15 @@ export class ReplayMode {
 
   async _shareReplay() {
     const r = this.replay;
-    if (!r?.roomId) return;
-    const url = buildReplayUrl(r.roomId, r.state.gameId);
+    if (!r?.roomId && !r?.replayId) return;
+    if (!r.replayId) {
+      r.replayId = navigator.onLine ? await createReplayLink(r.roomId, r.state.gameId) : null;
+      if (!r.replayId) {
+        this.showToast(navigator.onLine ? 'Could not make a replay link' : 'Connect to share this replay');
+        return;
+      }
+    }
+    const url = buildReplayUrl(r.replayId);
     const [a, b] = r.state.players;
     const text = `Scrabble replay: ${a.name} ${a.score} – ${b.score} ${b.name}`;
     try {

@@ -50,12 +50,19 @@ export function buildRoomUrl(roomId, loc = window.location) {
   return `${base}#room=${encodeURIComponent(normalizeRoomCode(roomId))}`;
 }
 
-/** `#replay=ROOM/GAMEID` → { roomId, gameId } (or null). */
+/**
+ * `#replay=REPLAYID` → { replayId }. Links made before replay ids, `#replay=ROOM/GAMEID`,
+ * still open → { roomId, gameId }. Otherwise null.
+ */
 export function getReplayFromLocation(loc = window.location) {
-  const m = String(loc.hash || '').match(/^#replay=([A-Za-z0-9][A-Za-z0-9_-]{3,31})\/([A-Za-z0-9_-]{1,64})$/);
+  const hash = String(loc.hash || '');
+  const byId = hash.match(/^#replay=([A-Za-z0-9_-]{22})$/);
+  if (byId) return { replayId: byId[1] };
+  const m = hash.match(/^#replay=([A-Za-z0-9][A-Za-z0-9_-]{3,31})\/([A-Za-z0-9_-]{1,64})$/);
   return m ? { roomId: m[1].toUpperCase(), gameId: m[2] } : null;
 }
 
-export function buildReplayUrl(roomId, gameId, loc = window.location) {
-  return `${loc.origin}${loc.pathname}#replay=${encodeURIComponent(roomId)}/${encodeURIComponent(gameId)}`;
+/** Shareable replay link. It carries only the random replay id, never the room code. */
+export function buildReplayUrl(replayId, loc = window.location) {
+  return `${loc.origin}${loc.pathname}#replay=${encodeURIComponent(replayId)}`;
 }

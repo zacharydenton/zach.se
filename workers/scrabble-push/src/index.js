@@ -15,7 +15,6 @@ import { validateGameState } from '../../../static/scrabble/js/state-schema.js';
 import { applyTimeout } from '../../../static/scrabble/js/game.js';
 import {
   corsHeaders,
-  evaluateSyncConflict,
   buildNotificationPayload,
   updateRoomSeries,
   formatPublicRoomSeries,
@@ -37,12 +36,17 @@ import {
   nextAlarmAt,
   dueTimerEvent,
   GAME_ID_RE,
+  REPLAY_ID_RE,
+  REPLAY_TTL_MS,
+  newReplayId,
+  replayCopy,
 } from './room-logic.js';
 
 const GLOBAL_HISCORES_DO_NAME = '__GLOBAL_HISCORES__';
 const GLOBAL_PUSH_DIR_DO_NAME = '__PUSH_DIRECTORY__';
-const ROOM_ROUTE_RE = new RegExp(`^/room/(${ROOM_ID_PATTERN})/(ws|state|sync|move|push-sub|ping|invite|game/[A-Za-z0-9_-]{1,64})$`);
-const MAX_SYNC_BODY_BYTES = 64 * 1024;
+const ROOM_ROUTE_RE = new RegExp(`^/room/(${ROOM_ID_PATTERN})/(ws|state|move|push-sub|ping|invite|(?:game|share)/[A-Za-z0-9_-]{1,64})$`);
+const REPLAY_ROUTE_RE = /^\/replay\/([A-Za-z0-9_-]{22})$/;
+const MAX_MOVE_BODY_BYTES = 64 * 1024;
 const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const textEncoder = new TextEncoder();
@@ -107,7 +111,14 @@ export default {
       return withCors(await stub.fetch(request), cors);
     }
 
-    // Routes: /room/:roomId/{ws,state,sync,move,push-sub,ping,invite}
+    // Shared replays: one Durable Object per replay, keyed by a random id that is not the room code
+    const replayMatch = url.pathname.match(REPLAY_ROUTE_RE);
+    if (replayMatch && request.method === 'GET') {
+      const stub = env.SCRABBLE_ROOMS.get(env.SCRABBLE_ROOMS.idFromName(`replay:${replayMatch[1]}`));
+      return withCors(await stub.fetch(new Request('https://internal/__replay', { method: 'GET' })), cors);
+    }
+
+    // Routes: /room/:roomId/{ws,state,move,push-sub,ping,invite,game/:gameId,share/:gameId}
     const match = url.pathname.match(ROOM_ROUTE_RE);
     if (!match) {
       return jsonResponse({ error: 'Not found' }, 404, cors);
@@ -350,12 +361,22 @@ export class ScrabbleRoom extends DurableObject {
     return { publicSeries, push, deadlineAt };
   }
 
-  // Keep finished games (last 20) for shareable replays; deleted with the room when it expires
+  // Keep finished games (last 20) for replays; deleted with the room when it expires. Shared replay
+  // copies live in their own objects (see share/) and expire on their own.
   async _archiveGame(state) {
     const { ids, evict } = nextArchiveIndex(await this.ctx.storage.get('archiveIds'), state.gameId);
     await this.ctx.storage.put(`archive:${state.gameId}`, state);
     await this.ctx.storage.put('archiveIds', ids);
-    if (evict.length) await this.ctx.storage.delete(evict.map((id) => `archive:${id}`));
+    if (evict.length) await this.ctx.storage.delete(evict.flatMap((id) => [`archive:${id}`, `replayId:${id}`]));
+  }
+
+  async _finishedGame(gameId) {
+    if (!GAME_ID_RE.test(gameId)) return null;
+    const archived = await this.ctx.storage.get(`archive:${gameId}`);
+    if (archived) return archived;
+    // Rooms that finished a game before archiving existed still hold it as the current state
+    const current = await this.ctx.storage.get('gameState');
+    return current?.gameId === gameId && current.status === 'finished' ? current : null;
   }
 
   _directoryStub() {
@@ -482,6 +503,21 @@ export class ScrabbleRoom extends DurableObject {
       return this._handleDirectory(request, url);
     }
 
+    // Internal routes of a shared-replay object (reached only from the worker and from a room)
+    if (url.pathname === '/__replay' && request.method === 'GET') {
+      const replay = await this.ctx.storage.get('replay');
+      return replay ? jsonResponse({ ok: true, gameState: replay }, 200)
+        : jsonResponse({ ok: false, error: 'Replay not found' }, 404);
+    }
+    if (url.pathname === '/__replay/put' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, MAX_MOVE_BODY_BYTES * 4);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const expiresAt = Date.now() + REPLAY_TTL_MS;
+      await this.ctx.storage.put({ replay: parsed.data, expiresAt });
+      await this.ctx.storage.setAlarm(expiresAt);
+      return jsonResponse({ ok: true }, 200);
+    }
+
     const match = url.pathname.match(ROOM_ROUTE_RE);
     if (!match) return jsonResponse({ error: 'Not found' }, 404);
     const [, roomId, action] = match;
@@ -522,15 +558,29 @@ export class ScrabbleRoom extends DurableObject {
     // 2. GET latest durable room state + series
     // Finished game for replays (public once the game is over: racks are revealed at the end anyway)
     if (action.startsWith('game/') && request.method === 'GET') {
-      const gameId = action.slice(5);
-      const archived = GAME_ID_RE.test(gameId) ? await this.ctx.storage.get(`archive:${gameId}`) : null;
-      if (archived) return jsonResponse({ ok: true, gameState: archived }, 200);
-      // Rooms that finished a game before archiving existed still hold it as the current state
-      const current = await this.ctx.storage.get('gameState');
-      if (current?.gameId === gameId && current.status === 'finished') {
-        return jsonResponse({ ok: true, gameState: current }, 200);
+      const game = await this._finishedGame(action.slice(5));
+      return game ? jsonResponse({ ok: true, gameState: game }, 200)
+        : jsonResponse({ ok: false, error: 'Game not found' }, 404);
+    }
+
+    // Make (or reuse) the shareable replay link for a finished game of this room
+    if (action.startsWith('share/') && request.method === 'POST') {
+      const gameId = action.slice(6);
+      const game = await this._finishedGame(gameId);
+      if (!game) return jsonResponse({ ok: false, error: 'Game not found' }, 404);
+      let replayId = await this.ctx.storage.get(`replayId:${gameId}`);
+      if (!replayId) {
+        replayId = newReplayId();
+        const stub = this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(`replay:${replayId}`));
+        const res = await stub.fetch(new Request('https://internal/__replay/put', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(replayCopy(game)),
+        }));
+        if (!res.ok) return jsonResponse({ ok: false, error: 'Could not save replay' }, 502);
+        await this.ctx.storage.put(`replayId:${gameId}`, replayId);
       }
-      return jsonResponse({ ok: false, error: 'Game not found' }, 404);
+      return jsonResponse({ ok: true, replayId }, 200);
     }
 
     if (action === 'state' && request.method === 'GET') {
@@ -663,7 +713,7 @@ export class ScrabbleRoom extends DurableObject {
 
     // 4. POST action log: replay through the shared engine, store only the verified result
     if (action === 'move' && request.method === 'POST') {
-      const parsed = await readJsonBounded(request, MAX_SYNC_BODY_BYTES);
+      const parsed = await readJsonBounded(request, MAX_MOVE_BODY_BYTES);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
       const body = parsed.data || {};
       const byPlayer = body.byPlayer === 1 ? 1 : 0;
@@ -719,45 +769,6 @@ export class ScrabbleRoom extends DurableObject {
         presence: this._getPresenceMap(),
         push,
         deadlineAt,
-      }, 200);
-    }
-
-    // 4b. Legacy whole-state sync for tabs still running the previous client. Strictly validated and
-    // never counted towards high scores. Remove once old clients have rolled over.
-    if (action === 'sync' && request.method === 'POST') {
-      const parsed = await readJsonBounded(request, MAX_SYNC_BODY_BYTES);
-      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
-
-      const body = parsed.data;
-      const nextState = body?.gameState;
-      const byPlayer = body?.byPlayer === 1 ? 1 : 0;
-      const prevGameId = typeof body?.prevGameId === 'string' ? body.prevGameId : null;
-
-      if (!validateGameState(nextState)) {
-        return jsonResponse({ error: 'Invalid gameState' }, 400);
-      }
-
-      const current = await this.ctx.storage.get('gameState');
-      const check = evaluateSyncConflict(current, nextState, prevGameId);
-      if (check.conflict) {
-        return jsonResponse({
-          ok: false,
-          stale: true,
-          reason: check.reason,
-          gameState: current,
-          presence: this._getPresenceMap(),
-        }, 409);
-      }
-
-      const { publicSeries, push } = await this._commitState(roomId, nextState, byPlayer, body?.notify, {
-        recordHiscores: false,
-      });
-      return jsonResponse({
-        ok: true,
-        seq: nextState.seq,
-        series: publicSeries,
-        presence: this._getPresenceMap(),
-        push,
       }, 200);
     }
 

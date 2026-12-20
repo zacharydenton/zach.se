@@ -327,14 +327,34 @@ try {
     await RH.p.waitForSelector('#replay-modal:not(.hidden)');
     const shareVisible = await RH.p.isVisible('#replay-share-btn');
     const gid = await app(RH.p, () => window.__scrabbleApp.replay.state.gameId);
-    const V = await ctx();
-    await V.p.goto(`${BASE}#replay=${rid}/${gid}`); await V.p.reload(); await V.p.waitForFunction(() => window.__scrabbleApp);
-    await V.p.waitForSelector('#replay-modal:not(.hidden)', { timeout: 10000 });
-    await V.p.click('[data-step="last"]');
+    // Share: capture the link instead of opening the system share sheet
+    await RH.p.evaluate(() => { navigator.share = async ({ url }) => { window.__sharedUrl = url; }; });
+    await RH.p.click('#replay-share-btn');
+    const sharedUrl = await RH.p.waitForFunction(() => window.__sharedUrl).then((x) => x.jsonValue());
+    await RH.p.evaluate(() => { window.__sharedUrl = null; });
+    await RH.p.click('#replay-share-btn');
+    const sharedAgain = await RH.p.waitForFunction(() => window.__sharedUrl).then((x) => x.jsonValue());
+    const replayId = (sharedUrl.match(/#replay=([A-Za-z0-9_-]{22})$/) || [])[1];
+    const served = replayId ? await (await fetch(`${WORKER}/replay/${replayId}`)).text() : '';
+    ok('L0 replay link is a random id; neither link nor served game contains the room code',
+      Boolean(replayId) && sharedAgain === sharedUrl && !sharedUrl.includes(rid) && served.includes(gid) && !served.includes(rid),
+      sharedUrl);
+    const openReplay = async (hash) => {
+      const V = await ctx();
+      await V.p.goto(`${BASE}${hash}`); await V.p.reload(); await V.p.waitForFunction(() => window.__scrabbleApp);
+      await V.p.waitForSelector('#replay-modal:not(.hidden)', { timeout: 10000 });
+      await V.p.click('[data-step="last"]');
+      return V;
+    };
+    const V = await openReplay(`#replay=${replayId}`);
     const caption = await V.p.textContent('#replay-caption');
     if (process.env.SHOTS) await V.p.screenshot({ path: `${process.env.SHOTS}/replay.png` });
     const total = await app(RH.p, () => window.__scrabbleApp.canonicalState.history.length);
     ok('L1 replay from game over + shared link on another device', shareVisible && total >= 9 && caption.startsWith(`${total}/${total} · `) && /(wins|draw)$/.test(caption), caption);
+    const legacy = await openReplay(`#replay=${rid}/${gid}`);
+    const legacyCaption = await legacy.p.textContent('#replay-caption');
+    const syncStatus = (await fetch(`${WORKER}/room/${rid}/sync`, { method: 'POST', body: '{}' })).status;
+    ok('L2 old room-code replay links still open; legacy /sync route is gone', legacyCaption === caption && syncStatus === 404, `sync=${syncStatus}`);
   }
 
   // ---------- M. Word study: a rejected word becomes a card; a session runs offline ----------

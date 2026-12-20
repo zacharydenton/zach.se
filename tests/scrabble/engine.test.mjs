@@ -52,7 +52,6 @@ import {
 import {
   corsHeaders,
   isValidGameState,
-  evaluateSyncConflict,
   buildNotificationPayload,
   updateRoomSeries,
   extractHiscoreEvent,
@@ -446,21 +445,10 @@ test('Worker security: push endpoint SSRF allowlist, key validation, CORS, and n
   assert.equal(payload.body, 'Line1 Line2');
 });
 
-test('Worker sync logic: schema validation, duplicate seq rejection, and rematch prevGameId guard', () => {
+test('Worker state schema validation', () => {
   const g1 = createGame({ roomId: 'SYNC-1234' });
   assert.equal(isValidGameState(g1), true);
   assert.equal(isValidGameState({ seq: 1 }), false);
-
-  // Same match: strictly increasing seq required (equal seq rejected!)
-  assert.equal(evaluateSyncConflict(g1, { ...g1, seq: 1 }).conflict, true);
-  assert.equal(evaluateSyncConflict(g1, { ...g1, seq: 0 }).conflict, true);
-  assert.equal(evaluateSyncConflict(g1, { ...g1, seq: 2 }).conflict, false);
-
-  // Rematch: requires matching prevGameId so simultaneous rematches don't clobber
-  const g2 = createGame({ roomId: 'SYNC-1234' });
-  assert.equal(evaluateSyncConflict(g1, g2, null).conflict, true);
-  assert.equal(evaluateSyncConflict(g1, g2, 'wrong-id').conflict, true);
-  assert.equal(evaluateSyncConflict(g1, g2, g1.gameId).conflict, false);
 });
 
 test('Scoreboard & Hiscores: per-room series tracking, global top words/games, and idempotency', () => {

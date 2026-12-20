@@ -476,6 +476,32 @@ export class CloudRoomSession {
 }
 
 /** A finished game from a room's archive (for replays). Resolves the state or null. */
+/** A shared replay by its random id (no room code needed). */
+export async function fetchReplay(replayId) {
+  try {
+    const res = await fetch(`${WORKER_ORIGIN}/replay/${encodeURIComponent(replayId)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.gameState || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ask the room for a shareable replay id for one of its finished games (made once, then reused). */
+export async function createReplayLink(roomId, gameId) {
+  try {
+    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/share/${encodeURIComponent(gameId)}`, {
+      method: 'POST',
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return typeof data?.replayId === 'string' ? data.replayId : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchArchivedGame(roomId, gameId) {
   try {
     const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/game/${encodeURIComponent(gameId)}`);
