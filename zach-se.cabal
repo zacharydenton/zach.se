@@ -9,5 +9,5 @@ executable site
                   , hakyll == 4.16.*
                   , pandoc == 3.6.*
                   , filepath == 1.4.*
-  ghc-options:      -threaded
+  ghc-options:      -threaded -Wall
   default-language: Haskell2010

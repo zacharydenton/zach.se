@@ -33,7 +33,7 @@ export function applyAction(state, action, ctx = {}) {
   if (!action || typeof action !== 'object' || !ACTION_TYPES.has(action.type)) {
     return fail('Unknown action');
   }
-  const { roomId = null } = ctx;
+  const { roomId = null, byPlayer } = ctx;
   const dictionary = ctx.dictionaries ? ctx.dictionaries(lexiconOf(state)) || null : ctx.dictionary || null;
 
   if (action.type === 'NEW_GAME') {
@@ -42,21 +42,45 @@ export function applyAction(state, action, ctx = {}) {
     if (roomId && String(fresh.roomId).toUpperCase() !== String(roomId).toUpperCase()) {
       return fail('New game is for a different room');
     }
+    if (!state && byPlayer !== undefined && byPlayer !== 0) {
+      return fail('Only the host can create a room');
+    }
     if (state) {
       // Rematch: only after the previous game ended, and only from that exact game
       if (state.status !== 'finished') return fail('Current game is not finished');
       if (action.prevGameId !== state.gameId) return fail('Rematch is for a different game');
       if (fresh.gameId === state.gameId) return fail('Rematch must start a new game');
     }
-    const next = structuredClone(fresh);
-    next.players[0].name = cleanName(next.players[0].name, 'P1');
-    next.players[1].name = cleanName(next.players[1].name, 'P2');
+    const cleanTile = (t) => ({ id: t.id, letter: t.letter, points: t.points, isBlank: t.isBlank });
+    const next = {
+      gameId: fresh.gameId,
+      roomId: fresh.roomId,
+      mode: fresh.mode,
+      lexicon: lexiconOf(fresh),
+      turnLimitHours: fresh.turnLimitHours ?? 0,
+      seq: 1,
+      status: 'playing',
+      turn: fresh.turn,
+      board: Array.from({ length: 15 }, () => Array(15).fill(null)),
+      players: [
+        { index: 0, name: cleanName(fresh.players[0].name, 'P1'), score: 0, rack: fresh.players[0].rack.map(cleanTile) },
+        { index: 1, name: cleanName(fresh.players[1].name, 'P2'), score: 0, rack: fresh.players[1].rack.map(cleanTile) },
+      ],
+      bag: fresh.bag.map(cleanTile),
+      lastMove: null,
+      history: [],
+      consecutiveScorelessTurns: 0,
+      pendingEndGame: false,
+      endSummary: null,
+    };
+    if (fresh.guestJoined !== undefined) next.guestJoined = fresh.guestJoined;
     return { ok: true, state: next };
   }
 
   if (!state) return fail('No game in this room yet');
 
   if (action.type === 'JOIN') {
+    if (byPlayer !== undefined && byPlayer !== 1) return fail('Only the guest can join');
     if (state.guestJoined !== false) return fail('Guest already joined');
     const next = structuredClone(state);
     next.players[1].name = cleanName(action.name, 'P2');
@@ -67,6 +91,7 @@ export function applyAction(state, action, ctx = {}) {
 
   const idx = action.playerIndex;
   if (idx !== 0 && idx !== 1) return fail('Invalid player');
+  if (byPlayer !== undefined && idx !== byPlayer) return fail('Action does not match player seat');
 
   switch (action.type) {
     case 'PLAY':
@@ -85,18 +110,20 @@ export function applyAction(state, action, ctx = {}) {
 }
 
 /**
- * Replay a list of actions. Returns { ok, state } or { ok: false, error, index }.
+ * Replay a list of actions. Returns { ok, state, steps } or { ok: false, error, index }.
  */
 export function applyActions(state, actions, ctx = {}) {
   if (!Array.isArray(actions) || actions.length === 0 || actions.length > MAX_ACTIONS_PER_SYNC) {
     return { ok: false, error: 'Invalid action list', index: -1 };
   }
   let cur = state;
+  const steps = [];
   for (let i = 0; i < actions.length; i++) {
     const res = applyAction(cur, actions[i], ctx);
     if (!res.ok) return { ok: false, error: res.error, index: i };
     cur = res.state;
+    steps.push(cur);
   }
   if (!validateGameState(cur)) return { ok: false, error: 'Replay produced an invalid state', index: -1 };
-  return { ok: true, state: cur };
+  return { ok: true, state: cur, steps };
 }

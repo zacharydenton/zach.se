@@ -25,6 +25,7 @@ export class MediaCallManager {
     this.state = 'idle'; // idle | calling | incoming | connecting | active
     this.pc = null;
     this.videoSender = null;
+    this.videoTransceiver = null;
     this.localStream = null;
     this.remoteStream = null;
     this.audioEnabled = true;
@@ -32,6 +33,7 @@ export class MediaCallManager {
     this.remoteMedia = { audio: true, video: true };
     this.isInitiator = false;
     this.makingOffer = false;
+    this.togglingVideo = false;
     this.ringTimer = null;
     this.queuedIce = [];
     // Bumped by cleanup(): an awaited getUserMedia that resolves after its call ended is discarded
@@ -191,7 +193,7 @@ export class MediaCallManager {
   }
 
   async toggleVideo() {
-    if (!this.localStream) return false;
+    if (!this.localStream || this.togglingVideo) return this.videoEnabled;
 
     // Turning video OFF: stop camera hardware so the device camera LED turns off
     if (this.videoEnabled) {
@@ -208,7 +210,9 @@ export class MediaCallManager {
       return false;
     }
 
-    // Turning video ON: re-acquire camera and reuse existing video sender (or add + renegotiate)
+    // Turning video ON: re-acquire camera and reuse existing video sender/transceiver (or add + renegotiate)
+    this.togglingVideo = true;
+    const gen = this.gen;
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -219,11 +223,21 @@ export class MediaCallManager {
         },
       });
       const camTrack = camStream.getVideoTracks()[0];
-      if (!camTrack) return false;
-
-      if (!this.localStream) {
-        camTrack.stop();
+      if (!camTrack) {
+        this._stopStream(camStream);
         return false;
+      }
+
+      // Call ended or restarted while camera permission was pending
+      if (gen !== this.gen || !this.localStream || this.state === 'idle') {
+        this._stopStream(camStream);
+        return false;
+      }
+
+      // Stop any stale video tracks before attaching the fresh one
+      for (const t of this.localStream.getVideoTracks()) {
+        try { t.stop(); } catch { /* ignore */ }
+        this.localStream.removeTrack(t);
       }
 
       this.localStream.addTrack(camTrack);
@@ -232,10 +246,16 @@ export class MediaCallManager {
 
       if (this.pc) {
         if (this.videoSender) {
-          await this.videoSender.replaceTrack(camTrack);
+          if (this.videoTransceiver && this.videoTransceiver.direction === 'recvonly') {
+            this.videoTransceiver.direction = 'sendrecv';
+            await this.videoSender.replaceTrack(camTrack);
+            if (this.pc.signalingState === 'stable') await this._sendOffer();
+          } else {
+            await this.videoSender.replaceTrack(camTrack);
+          }
         } else {
           this.videoSender = this.pc.addTrack(camTrack, this.localStream);
-          await this._sendOffer();
+          if (this.pc.signalingState === 'stable') await this._sendOffer();
         }
       }
       this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: true });
@@ -243,11 +263,15 @@ export class MediaCallManager {
     } catch {
       this.onError?.('Camera unavailable');
       return false;
+    } finally {
+      this.togglingVideo = false;
     }
   }
 
   _createPc() {
+    const preIce = this.queuedIce.slice();
     this._closePc();
+    this.queuedIce = preIce;
     const pc = new RTCPeerConnection(RTC_CONFIG);
     this.pc = pc;
     this.remoteStream = new MediaStream();
@@ -257,6 +281,13 @@ export class MediaCallManager {
         const sender = pc.addTrack(track, this.localStream);
         if (track.kind === 'video') this.videoSender = sender;
       }
+    }
+    // Ensure a video m-line exists even for audio-only callers so a video-enabled peer can send video
+    if (!this.videoSender && typeof pc.addTransceiver === 'function') {
+      try {
+        this.videoTransceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+        this.videoSender = this.videoTransceiver.sender;
+      } catch { /* ignore */ }
     }
 
     pc.ontrack = (evt) => {
@@ -381,7 +412,7 @@ export class MediaCallManager {
     }
 
     if (type === 'CALL_OFFER') {
-      if (this.state === 'idle') return;
+      if (this.state !== 'connecting' && this.state !== 'active') return;
       if (!this.pc) this._createPc();
       try {
         // Perfect Negotiation glare handling for simultaneous camera upgrades
@@ -413,9 +444,9 @@ export class MediaCallManager {
     }
 
     if (type === 'CALL_ICE') {
-      if (!payload?.candidate) return;
+      if (this.state === 'idle' || !payload?.candidate) return;
       if (!this.pc || !this.pc.remoteDescription) {
-        this.queuedIce.push(payload.candidate);
+        if (this.queuedIce.length < 100) this.queuedIce.push(payload.candidate);
         return;
       }
       try {
@@ -427,6 +458,7 @@ export class MediaCallManager {
   _closePc() {
     this.queuedIce = [];
     this.videoSender = null;
+    this.videoTransceiver = null;
     this.makingOffer = false;
     if (this.pc) {
       this.pc.ontrack = null;
@@ -440,6 +472,7 @@ export class MediaCallManager {
   cleanup() {
     this.gen += 1;
     this.acquiring = false;
+    this.togglingVideo = false;
     this._clearRingTimer();
     this._closePc();
     if (this.localStream) {

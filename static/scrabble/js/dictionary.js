@@ -36,7 +36,7 @@ export function decodeFrontCoded(encoded) {
       }
     }
     const word = prev.slice(0, prefixLen) + encoded.slice(start, i);
-    words.add(word);
+    if (word.length >= 2 && word.length <= 15) words.add(word);
     prev = word;
   }
   return words;
@@ -92,7 +92,9 @@ export class Dictionary {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`Dictionary fetch failed (${res.status})`);
         const encoded = await gunzipToString(res);
-        this.words = decodeFrontCoded(encoded);
+        const words = decodeFrontCoded(encoded);
+        if (words.size < 1000) throw new Error('Dictionary response was empty or invalid');
+        this.words = words;
         this.error = null;
         return this;
       } catch (err) {
@@ -128,7 +130,7 @@ export function dictionaryFor(lexicon) {
 
 /** Load (once) and return the Dictionary for a lexicon id. */
 export function getDictionary(lexicon) {
-  return dictionaryFor(lexicon).load(`data/${lexiconFile(lexicon)}`);
+  return dictionaryFor(lexicon).load(new URL(`../data/${lexiconFile(lexicon)}`, import.meta.url).href);
 }
 
 /** The Dictionary for a lexicon if it is already loaded, else null (synchronous). */

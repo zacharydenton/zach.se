@@ -24,14 +24,18 @@ function getWorker() {
       if (ok) req.resolve(result);
       else req.reject(new Error(error));
     };
-    worker.onerror = () => {
+    const failWorker = () => {
+      const dead = worker;
       workerFailed = true;
       worker = null;
+      try { dead?.terminate(); } catch { /* ignore */ }
       for (const [id, req] of pending) {
         pending.delete(id);
         runInline(req.message, req.onProgress).then(req.resolve, req.reject);
       }
     };
+    worker.onerror = failWorker;
+    worker.onmessageerror = failWorker;
   } catch {
     workerFailed = true;
     worker = null;
@@ -44,7 +48,7 @@ async function runInline(message, onProgress) {
   const dict = await getDictionary(message.lexicon);
   if (message.type === 'best') return rankMoves(message.board, message.rack, dict).slice(0, message.limit || 5);
   if (message.type === 'review') return reviewGame(message.history, dict, { onProgress });
-  return true;
+  throw new Error(`Unknown analysis message type: ${message.type}`);
 }
 
 function request(message, onProgress) {

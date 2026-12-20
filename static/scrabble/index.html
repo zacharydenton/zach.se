@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#f7f5f0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=37">
+  <link rel="stylesheet" href="css/style.css?v=38">
 </head>
 <body>
   <!-- Solid strip behind the status bar: iOS 26 ignores theme-color and tints that area from fixed
@@ -46,6 +46,7 @@
             type="text"
             maxlength="16"
             placeholder="Name"
+            aria-label="Your name"
             autocomplete="nickname"
           >
 
@@ -112,6 +113,7 @@
             type="text"
             maxlength="16"
             placeholder="Name"
+            aria-label="Your name"
             autocomplete="nickname"
           >
 
@@ -127,8 +129,8 @@
         <!-- Offline LAN WebRTC Handshake View (QR scan or copy/paste — zero internet) -->
         <section id="lobby-lan" class="lobby-section hidden">
           <div class="segmented" role="tablist" aria-label="LAN role">
-            <button type="button" id="lan-tab-host" class="lan-tab seg-btn active" data-lan-role="host">Host LAN</button>
-            <button type="button" id="lan-tab-join" class="lan-tab seg-btn" data-lan-role="join">Join LAN</button>
+            <button type="button" id="lan-tab-host" class="lan-tab seg-btn active" role="tab" aria-selected="true" data-lan-role="host">Host LAN</button>
+            <button type="button" id="lan-tab-join" class="lan-tab seg-btn" role="tab" aria-selected="false" data-lan-role="join">Join LAN</button>
           </div>
 
           <div class="room-code-display lan-card-body">
@@ -155,6 +157,7 @@
                 class="text-input"
                 type="text"
                 placeholder="Or paste LAN code"
+                aria-label="LAN code"
                 autocomplete="off"
                 spellcheck="false"
               >
@@ -421,19 +424,19 @@
         <div class="settings-heading">New games</div>
         <div class="settings-label">Rules</div>
         <div class="segmented" role="radiogroup" aria-label="Validation mode">
-          <button type="button" class="seg-btn active" data-mode="auto" aria-checked="true">Strict</button>
-          <button type="button" class="seg-btn" data-mode="challenge" aria-checked="false">Challenge</button>
+          <button type="button" class="seg-btn active" role="radio" data-mode="auto" aria-checked="true">Strict</button>
+          <button type="button" class="seg-btn" role="radio" data-mode="challenge" aria-checked="false">Challenge</button>
         </div>
         <div class="settings-label">Word list</div>
         <div class="segmented" role="radiogroup" aria-label="Word list">
-          <button type="button" class="seg-btn active" data-lexicon="nwl" aria-checked="true" title="NWL2023 (North America)">NWL</button>
-          <button type="button" class="seg-btn" data-lexicon="collins" aria-checked="false" title="Collins Scrabble Words">Collins</button>
+          <button type="button" class="seg-btn active" role="radio" data-lexicon="nwl" aria-checked="true" title="NWL2023 (North America)">NWL</button>
+          <button type="button" class="seg-btn" role="radio" data-lexicon="collins" aria-checked="false" title="Collins Scrabble Words">Collins</button>
         </div>
         <div class="settings-label">Move timer (online games)</div>
         <div class="segmented seg-3" role="radiogroup" aria-label="Move timer for online games">
-          <button type="button" class="seg-btn active" data-timer="0" aria-checked="true" title="Online games: no time limit per move">No timer</button>
-          <button type="button" class="seg-btn" data-timer="24" aria-checked="false" title="Online games: 1 day per move, or forfeit">1 day</button>
-          <button type="button" class="seg-btn" data-timer="72" aria-checked="false" title="Online games: 3 days per move, or forfeit">3 days</button>
+          <button type="button" class="seg-btn active" role="radio" data-timer="0" aria-checked="true" title="Online games: no time limit per move">No timer</button>
+          <button type="button" class="seg-btn" role="radio" data-timer="24" aria-checked="false" title="Online games: 1 day per move, or forfeit">1 day</button>
+          <button type="button" class="seg-btn" role="radio" data-timer="72" aria-checked="false" title="Online games: 3 days per move, or forfeit">3 days</button>
         </div>
       </div>
     </div>
@@ -533,8 +536,8 @@
     <!-- ==================== PASS & PLAY SETUP MODAL ==================== -->
     <div id="passplay-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Pass and Play">
       <div class="modal-sheet">
-        <input id="pp-p1-input" class="text-input" type="text" maxlength="16" placeholder="Player 1">
-        <input id="pp-p2-input" class="text-input" type="text" maxlength="16" placeholder="Player 2">
+        <input id="pp-p1-input" class="text-input" type="text" maxlength="16" placeholder="Player 1" aria-label="Player 1 name">
+        <input id="pp-p2-input" class="text-input" type="text" maxlength="16" placeholder="Player 2" aria-label="Player 2 name">
         <div class="modal-icon-row">
           <button id="pp-cancel-btn" class="btn btn-secondary" type="button">Cancel</button>
           <button id="pp-start-btn" class="btn btn-primary" type="button">Start</button>
@@ -544,6 +547,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=37"></script>
+  <script type="module" src="js/app.js?v=38"></script>
 </body>
 </html>

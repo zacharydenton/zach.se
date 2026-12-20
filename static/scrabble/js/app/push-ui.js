@@ -121,10 +121,13 @@ export class PushUi {
 
   async _refreshWaitingPingList() {
     if (!this.waitingPingList || !this.roomId) return;
+    const roomId = this.roomId;
+    const reqId = (this._pingListReqId = (this._pingListReqId || 0) + 1);
     this.waitingPingList.innerHTML = '';
     this.waitingPingList.classList.add('hidden');
     try {
       const players = await fetchPushPlayers();
+      if (this._pingListReqId !== reqId || this.roomId !== roomId) return;
       this.pushPlayers = players;
       const myLower = (this.myName || '').trim().toLowerCase();
       const others = players.filter((n) => n.toLowerCase() !== myLower);
@@ -138,9 +141,12 @@ export class PushUi {
           `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`;
         chip.append(h('span', '', `Ping ${targetName}`));
         chip.addEventListener('click', async () => {
+          const targetRoom = this.roomId;
+          if (!targetRoom) return;
           chip.disabled = true;
           await this._waitForSync();
-          const res = await inviteToRoom(this.roomId, targetName);
+          if (this.roomId !== targetRoom) return;
+          const res = await inviteToRoom(targetRoom, targetName);
           this.showToast(this._formatPingResultToast(res, targetName));
           if (res?.pushed) {
             chip.classList.add('pinged');

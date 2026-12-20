@@ -1,2 +1,5 @@
-find _site -name "*.html" -print0 | xargs -0 bin/katex.js
+#!/usr/bin/env bash
+set -euo pipefail
+
+stack exec site build
 firebase deploy

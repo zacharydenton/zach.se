@@ -8,7 +8,7 @@ import { fetchArchivedGame, fetchReplay, createReplayLink } from '../cloud-room.
 import { buildReplayUrl } from '../room-code.js';
 import { validateGameState, validatePlayerView } from '../state-schema.js';
 import { createMiniBoard } from '../mini-board.js';
-import { h } from './util.js';
+import { h, copyText } from './util.js';
 
 const AUTOPLAY_MS = 1400;
 
@@ -32,13 +32,20 @@ export function runningScores(state) {
 
 export class ReplayMode {
   async _openReplay({ gameId, roomId = null, replayId = null, state = null } = {}) {
+    const reqId = (this._replayReqId = (this._replayReqId || 0) + 1);
+    if (this.replay?.timer) {
+      clearInterval(this.replay.timer);
+      this.replay.timer = null;
+    }
     if (!state && gameId) state = (await getArchivedGame(gameId).catch(() => null))?.state || null;
+    if (this._replayReqId !== reqId) return false;
     if (!state && (replayId || (roomId && gameId))) {
       if (!navigator.onLine) {
         this.showToast('Connect to load this replay');
         return false;
       }
       const fetched = replayId ? await fetchReplay(replayId) : await fetchArchivedGame(roomId, gameId);
+      if (this._replayReqId !== reqId) return false;
       if (fetched && validateGameState(fetched) && fetched.status === 'finished') state = fetched;
     }
     if (!state || (!validateGameState(state) && !validatePlayerView(state)) || state.status !== 'finished') {
@@ -176,11 +183,10 @@ export class ReplayMode {
     } catch (err) {
       if (err?.name === 'AbortError') return;
     }
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       this.showToast('Replay link copied');
-    } catch {
-      this.showToast(url);
+    } else {
+      this.showToast('Could not copy link');
     }
   }
 }

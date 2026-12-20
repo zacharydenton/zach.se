@@ -18,7 +18,7 @@ import {
 } from '../puzzle.js';
 import { getPreferredLexicon } from '../lexicons.js';
 import { createMiniBoard } from '../mini-board.js';
-import { h } from './util.js';
+import { h, copyText } from './util.js';
 
 let puzzleData = null;
 
@@ -203,10 +203,9 @@ export class PuzzleMode {
     } catch (err) {
       if (err?.name === 'AbortError') return;
     }
-    try {
-      await navigator.clipboard.writeText(`${text}\n${url}`);
+    if (await copyText(`${text}\n${url}`)) {
       this.showToast('Copied');
-    } catch {
+    } else {
       this.showToast(text);
     }
   }

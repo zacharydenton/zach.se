@@ -7,21 +7,42 @@ export const CANONICAL_APP_URL = 'https://zach.se/scrabble/';
 
 const MAX_WORD_SCORE = 600;
 const MAX_GAME_SCORE = 1500;
+const MIN_GAME_SCORE = -100;
 const MAX_TOP_ENTRIES = 15;
 const MAX_PLAYERS_RETURNED = 25;
+const UNSAFE_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export function corsHeaders(origin, allowedOriginsCsv = 'https://zach.se') {
+const hasOwn = (obj, key) => Boolean(obj && typeof obj === 'object') && Object.prototype.hasOwnProperty.call(obj, key);
+
+export function safePlayerKey(rawName) {
+  const key = String(rawName || '').trim().toLowerCase();
+  if (!key || UNSAFE_MAP_KEYS.has(key)) return null;
+  return key;
+}
+
+export function isAllowedOrigin(origin, allowedOriginsCsv = 'https://zach.se') {
+  if (!origin || typeof origin !== 'string') return false;
   const allowed = String(allowedOriginsCsv || 'https://zach.se')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  return allowed.includes(origin);
+}
 
+function constantTimeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export function corsHeaders(origin, allowedOriginsCsv = 'https://zach.se') {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     Vary: 'Origin',
   };
-  if (origin && allowed.includes(origin)) {
+  if (isAllowedOrigin(origin, allowedOriginsCsv)) {
     headers['Access-Control-Allow-Origin'] = origin;
   }
   return headers;
@@ -60,8 +81,8 @@ function cleanWord(word) {
   return /^[A-Z]{2,15}$/.test(w) ? w : '';
 }
 
-function validScore(n, max) {
-  return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= max ? Math.round(n) : null;
+function validScore(n, max, min = 0) {
+  return typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : null;
 }
 
 /**
@@ -137,27 +158,35 @@ export function updateRoomSeries(existing, state) {
 
   // Count completed match exactly once per gameId
   if (state.status === 'finished' && !base.countedGameIds.includes(state.gameId)) {
-    const s0 = validScore(state.players?.[0]?.score, MAX_GAME_SCORE);
-    const s1 = validScore(state.players?.[1]?.score, MAX_GAME_SCORE);
+    const s0 = validScore(state.players?.[0]?.score, MAX_GAME_SCORE, MIN_GAME_SCORE);
+    const s1 = validScore(state.players?.[1]?.score, MAX_GAME_SCORE, MIN_GAME_SCORE);
     if (s0 !== null && s1 !== null) {
       base.countedGameIds.push(state.gameId);
       if (base.countedGameIds.length > 100) {
         base.countedGameIds = base.countedGameIds.slice(-100);
       }
       base.gamesPlayed += 1;
-      if (s0 > s1) base.wins[0] += 1;
-      else if (s1 > s0) base.wins[1] += 1;
+      const isTimeout = state.endSummary?.reason === 'timeout';
+      const declaredWinner = state.endSummary?.winnerIndex;
+      const winner =
+        declaredWinner === 0 || declaredWinner === 1 || declaredWinner === null
+          ? declaredWinner
+          : s0 > s1 ? 0 : s1 > s0 ? 1 : null;
+      if (winner === 0) base.wins[0] += 1;
+      else if (winner === 1) base.wins[1] += 1;
       else base.draws += 1;
 
-      const topIdx = s0 >= s1 ? 0 : 1;
-      const topScore = Math.max(s0, s1);
-      if (!base.bestGame || topScore > base.bestGame.score) {
-        base.bestGame = {
-          score: topScore,
-          playerName: topIdx === 0 ? p0Name : p1Name,
-          opponentName: topIdx === 0 ? p1Name : p0Name,
-          gameId: state.gameId,
-        };
+      if (!isTimeout) {
+        const topIdx = s0 >= s1 ? 0 : 1;
+        const topScore = Math.max(s0, s1);
+        if (!base.bestGame || topScore > base.bestGame.score) {
+          base.bestGame = {
+            score: topScore,
+            playerName: topIdx === 0 ? p0Name : p1Name,
+            opponentName: topIdx === 0 ? p1Name : p0Name,
+            gameId: state.gameId,
+          };
+        }
       }
       changed = true;
     }
@@ -208,11 +237,11 @@ export function extractHiscoreEvent(state) {
           players: [
             {
               name: cleanPlayerName(state.players?.[0]?.name, 'P1'),
-              score: validScore(state.players?.[0]?.score, MAX_GAME_SCORE),
+              score: validScore(state.players?.[0]?.score, MAX_GAME_SCORE, MIN_GAME_SCORE),
             },
             {
               name: cleanPlayerName(state.players?.[1]?.name, 'P2'),
-              score: validScore(state.players?.[1]?.score, MAX_GAME_SCORE),
+              score: validScore(state.players?.[1]?.score, MAX_GAME_SCORE, MIN_GAME_SCORE),
             },
           ],
         }
@@ -251,8 +280,8 @@ export function recordGlobalHiscores(existing, event, now = Date.now()) {
   if (event.finished && event.gameId && !board.countedGames.includes(event.gameId)) {
     const p0 = event.finished.players?.[0];
     const p1 = event.finished.players?.[1];
-    const s0 = validScore(p0?.score, MAX_GAME_SCORE);
-    const s1 = validScore(p1?.score, MAX_GAME_SCORE);
+    const s0 = validScore(p0?.score, MAX_GAME_SCORE, MIN_GAME_SCORE);
+    const s1 = validScore(p1?.score, MAX_GAME_SCORE, MIN_GAME_SCORE);
 
     if (s0 !== null && s1 !== null) {
       board.countedGames.push(event.gameId);
@@ -282,17 +311,20 @@ export function recordGlobalHiscores(existing, event, now = Date.now()) {
         { name: n1, score: s1, result: s1 > s0 ? 'win' : s1 < s0 ? 'loss' : 'draw' },
       ];
       for (const o of outcomes) {
-        const key = o.name.toLowerCase();
-        const rec = board.players[key] || {
-          name: o.name,
-          wins: 0,
-          losses: 0,
-          draws: 0,
-          games: 0,
-          bestScore: 0,
-          totalPoints: 0,
-          lastPlayed: now,
-        };
+        const key = safePlayerKey(o.name);
+        if (!key) continue;
+        const rec = hasOwn(board.players, key)
+          ? board.players[key]
+          : {
+              name: o.name,
+              wins: 0,
+              losses: 0,
+              draws: 0,
+              games: 0,
+              bestScore: o.score,
+              totalPoints: 0,
+              lastPlayed: now,
+            };
         rec.name = o.name;
         rec.games += 1;
         if (o.result === 'win') rec.wins += 1;
@@ -358,6 +390,7 @@ export function formatPublicHiscores(board) {
 // ==================== GLOBAL PUSH DIRECTORY & NEW-GAME PINGS ====================
 
 const MAX_DIRECTORY_PLAYERS = 100;
+const DIRECTORY_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 export const PING_COOLDOWN_MS = 60 * 1000;       // max 1 ping per target per 60s
 export const PING_HOURLY_LIMIT = 10;              // max 10 pings per target per hour
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -369,34 +402,37 @@ export function emptyPushDirectory() {
 export function upsertPushPlayer(existing, rawName, subscription, now = Date.now()) {
   const dir = existing ? structuredClone(existing) : emptyPushDirectory();
   const name = cleanPlayerName(rawName, '');
-  if (!name) return { dir, ok: false };
-  const key = name.toLowerCase();
-  const prev = dir.players[key];
+  const key = safePlayerKey(name);
+  if (!name || !key) return { dir, ok: false, reason: 'invalid_name' };
+  const prev = hasOwn(dir.players, key) ? dir.players[key] : null;
+  if (!prev) {
+    const keys = Object.keys(dir.players);
+    if (keys.length >= MAX_DIRECTORY_PLAYERS) {
+      // Only evict entries stale for >30 days so bursts of registrations can't evict active players
+      const stale = keys
+        .filter((k) => now - (dir.players[k]?.updatedAt || 0) > DIRECTORY_STALE_MS)
+        .sort((a, b) => (dir.players[a]?.updatedAt || 0) - (dir.players[b]?.updatedAt || 0));
+      if (stale.length === 0) return { dir, ok: false, reason: 'directory_full' };
+      delete dir.players[stale[0]];
+    }
+  }
   dir.players[key] = {
     name,
     subscription,
     updatedAt: now,
     lastPingAt: prev?.lastPingAt || 0,
     pingTimestamps: Array.isArray(prev?.pingTimestamps) ? prev.pingTimestamps : [],
+    ownerKeyHash: prev?.ownerKeyHash || null,
   };
-
-  // Cap directory size cleanly
-  const keys = Object.keys(dir.players);
-  if (keys.length > MAX_DIRECTORY_PLAYERS) {
-    keys
-      .sort((a, b) => (dir.players[b].updatedAt || 0) - (dir.players[a].updatedAt || 0))
-      .slice(MAX_DIRECTORY_PLAYERS)
-      .forEach((k) => delete dir.players[k]);
-  }
   return { dir, ok: true, key };
 }
 
 export function removePushPlayer(existing, rawName) {
   const dir = existing ? structuredClone(existing) : emptyPushDirectory();
   const name = cleanPlayerName(rawName, '');
-  if (!name) return { dir, changed: false };
-  const key = name.toLowerCase();
-  if (!(key in dir.players)) return { dir, changed: false };
+  const key = safePlayerKey(name);
+  if (!name || !key) return { dir, changed: false };
+  if (!hasOwn(dir.players, key)) return { dir, changed: false };
   delete dir.players[key];
   return { dir, changed: true };
 }
@@ -478,29 +514,30 @@ export function generateOwnerKey() {
  */
 export async function registerPushPlayer(existing, { name: rawName, subscription, ownerKey }, now = Date.now()) {
   const name = cleanPlayerName(rawName, '');
-  if (!name) return { ok: false, reason: 'invalid_name' };
-  const key = name.toLowerCase();
-  const prev = existing?.players?.[key];
+  const key = safePlayerKey(name);
+  if (!name || !key) return { ok: false, reason: 'invalid_name' };
+  const prev = hasOwn(existing?.players, key) ? existing.players[key] : null;
 
+  const presentedHash = typeof ownerKey === 'string' && ownerKey ? await sha256Hex(ownerKey) : null;
   let allowed = !prev || !prev.ownerKeyHash || prev.subscription?.endpoint === subscription.endpoint;
-  if (!allowed && typeof ownerKey === 'string' && ownerKey) {
-    allowed = (await sha256Hex(ownerKey)) === prev.ownerKeyHash;
+  if (!allowed && presentedHash) {
+    allowed = constantTimeEqual(presentedHash, prev.ownerKeyHash);
   }
   if (!allowed) return { ok: false, reason: 'name_taken' };
 
   // Keep a valid presented key; otherwise issue (or rotate to) a fresh one
   let issuedKey = null;
   let ownerKeyHash = prev?.ownerKeyHash || null;
-  const presentedValid = typeof ownerKey === 'string' && ownerKey && ownerKeyHash &&
-    (await sha256Hex(ownerKey)) === ownerKeyHash;
+  const presentedValid = Boolean(presentedHash && ownerKeyHash && constantTimeEqual(presentedHash, ownerKeyHash));
   if (!presentedValid) {
     issuedKey = generateOwnerKey();
     ownerKeyHash = await sha256Hex(issuedKey);
   }
 
-  const { dir } = upsertPushPlayer(existing, name, subscription, now);
-  dir.players[key].ownerKeyHash = ownerKeyHash;
-  return { ok: true, dir, ownerKey: issuedKey || ownerKey };
+  const up = upsertPushPlayer(existing, name, subscription, now);
+  if (!up.ok) return { ok: false, reason: up.reason || 'invalid_name' };
+  up.dir.players[key].ownerKeyHash = ownerKeyHash;
+  return { ok: true, dir: up.dir, key, ownerKey: issuedKey || ownerKey };
 }
 
 /**
@@ -508,16 +545,16 @@ export async function registerPushPlayer(existing, { name: rawName, subscription
  */
 export async function unregisterPushPlayer(existing, { name: rawName, ownerKey, endpoint }) {
   const name = cleanPlayerName(rawName, '');
-  const key = name.toLowerCase();
-  const prev = name ? existing?.players?.[key] : null;
+  const key = safePlayerKey(name);
+  const prev = name && key && hasOwn(existing?.players, key) ? existing.players[key] : null;
   if (!prev) return { ok: true, changed: false, dir: existing || emptyPushDirectory() };
   let allowed = typeof endpoint === 'string' && endpoint && prev.subscription?.endpoint === endpoint;
   if (!allowed && typeof ownerKey === 'string' && ownerKey && prev.ownerKeyHash) {
-    allowed = (await sha256Hex(ownerKey)) === prev.ownerKeyHash;
+    allowed = constantTimeEqual(await sha256Hex(ownerKey), prev.ownerKeyHash);
   }
   if (!allowed) return { ok: false, reason: 'not_owner' };
   const { dir, changed } = removePushPlayer(existing, name);
-  return { ok: true, changed, dir };
+  return { ok: true, changed, dir, key };
 }
 
 // ==================== FINISHED-GAME ARCHIVE (replays) ====================

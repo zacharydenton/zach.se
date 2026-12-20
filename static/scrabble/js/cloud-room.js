@@ -24,7 +24,8 @@ const OWNER_KEY_STORAGE = 'zach_scrabble_push_owner_keys';
 function getOwnerKey(name) {
   try {
     const all = JSON.parse(localStorage.getItem(OWNER_KEY_STORAGE) || '{}');
-    const key = all[String(name || '').trim().toLowerCase()];
+    const k = String(name || '').trim().toLowerCase();
+    const key = all && Object.prototype.hasOwnProperty.call(all, k) ? all[k] : undefined;
     return typeof key === 'string' ? key : undefined;
   } catch {
     return undefined;
@@ -35,7 +36,9 @@ function storeOwnerKey(name, key) {
   if (typeof key !== 'string' || !key) return;
   try {
     const all = JSON.parse(localStorage.getItem(OWNER_KEY_STORAGE) || '{}');
-    all[String(name || '').trim().toLowerCase()] = key;
+    const k = String(name || '').trim().toLowerCase();
+    if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+    all[k] = key;
     localStorage.setItem(OWNER_KEY_STORAGE, JSON.stringify(all));
   } catch { /* ignore */ }
 }
@@ -120,11 +123,23 @@ export async function enableRoomWebPush(roomId, playerIndex, { prompt = true, pl
 }
 
 export async function disableRoomWebPush(roomId, playerIndex, playerName = '') {
+  let endpoint;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    endpoint = sub?.endpoint;
+  } catch { /* ignore */ }
   try {
     await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playerIndex, playerName, ownerKey: getOwnerKey(playerName), subscription: null }),
+      body: JSON.stringify({
+        playerIndex,
+        playerName,
+        ownerKey: getOwnerKey(playerName),
+        endpoint,
+        subscription: null,
+      }),
     });
   } catch { /* ignore */ }
 }
@@ -243,8 +258,10 @@ export class CloudRoomSession {
     this.ws = null;
     this.state = 'idle'; // idle | connecting | connected | reconnecting | closed
     this.destroyed = false;
+    this.listenersAttached = false;
     this.reconnectTimer = null;
     this.pingTimer = null;
+    this.pongTimer = null;
     this.backoffMs = 1000;
     this.lastSentPresent = null;
 
@@ -252,13 +269,6 @@ export class CloudRoomSession {
     this._onFocus = () => this.sendPresence(true);
     this._onBlur = () => this.sendPresence(false);
     this._onPageHide = () => this.sendPresence(false);
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this._onVisibility);
-      window.addEventListener('focus', this._onFocus);
-      window.addEventListener('blur', this._onBlur);
-      window.addEventListener('pagehide', this._onPageHide);
-    }
   }
 
   _setState(next) {
@@ -269,6 +279,13 @@ export class CloudRoomSession {
 
   start() {
     if (this.destroyed) return;
+    if (!this.listenersAttached && typeof document !== 'undefined') {
+      this.listenersAttached = true;
+      document.addEventListener('visibilitychange', this._onVisibility);
+      window.addEventListener('focus', this._onFocus);
+      window.addEventListener('blur', this._onBlur);
+      window.addEventListener('pagehide', this._onPageHide);
+    }
     this._connectWs();
   }
 
@@ -307,18 +324,31 @@ export class CloudRoomSession {
       this.pingTimer = setInterval(() => {
         if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
           ws.send('{"type":"PING"}');
+          if (!this.pongTimer) {
+            this.pongTimer = setTimeout(() => {
+              this.pongTimer = null;
+              if (this.ws === ws) {
+                try { ws.close(); } catch { /* ignore */ }
+              }
+            }, 15000);
+          }
         }
       }, 25000);
     };
 
     ws.onmessage = (evt) => {
       if (this.destroyed || this.ws !== ws) return;
+      if (this.pongTimer) {
+        clearTimeout(this.pongTimer);
+        this.pongTimer = null;
+      }
       let msg;
       try {
         msg = JSON.parse(evt.data);
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'ROOM_INIT') {
         if (msg.series) this.onSeries?.(msg.series);
@@ -372,6 +402,10 @@ export class CloudRoomSession {
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
+    }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
     }
   }
 
@@ -432,39 +466,27 @@ export class CloudRoomSession {
    * Resolves { ok: true, gameState } or { ok: false, stale: true, gameState } (409: server state wins).
    * Throws on network/server errors so the caller retries later.
    */
-  async sendActions({ baseGameId, baseSeq, actions, finalGameId, finalSeq, notify = null }) {
-    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(this.roomId)}/move`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        baseGameId,
-        baseSeq,
-        actions,
-        finalGameId,
-        finalSeq,
-        byPlayer: this.playerIndex,
-        notify,
-      }),
-    });
-    const data = await res.json().catch(() => null);
-    if (res.status === 409) {
-      return { ok: false, stale: true, reason: data?.reason, gameState: data?.gameState || null };
+  async sendActions(payload) {
+    const result = await sendRoomActions(this.roomId, this.playerIndex, payload);
+    if (result.ok) {
+      if (result.series) this.onSeries?.(result.series);
+      if (result.hasDeadline) this.onDeadline?.(result.deadlineAt);
     }
-    if (!res.ok) {
-      throw new Error(data?.error || `Sync failed (${res.status})`);
-    }
-    if (data?.series) {
-      this.onSeries?.(data.series);
-    }
-    if (data && 'deadlineAt' in data) this.onDeadline?.(data.deadlineAt ?? null);
-    return { ok: true, gameState: data?.gameState || null, deadlineAt: data?.deadlineAt ?? null };
+    return {
+      ok: result.ok,
+      stale: result.stale,
+      reason: result.reason,
+      gameState: result.gameState,
+      deadlineAt: result.deadlineAt,
+    };
   }
 
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
     this._clearTimers();
-    if (typeof document !== 'undefined') {
+    if (this.listenersAttached && typeof document !== 'undefined') {
+      this.listenersAttached = false;
       document.removeEventListener('visibilitychange', this._onVisibility);
       window.removeEventListener('focus', this._onFocus);
       window.removeEventListener('blur', this._onBlur);
@@ -473,6 +495,43 @@ export class CloudRoomSession {
     this._detachSocket();
     this._setState('closed');
   }
+}
+
+/**
+ * Send actions applied locally for a room without creating a WebSocket session or DOM listeners.
+ */
+export async function sendRoomActions(
+  roomId,
+  playerIndex,
+  { baseGameId, baseSeq, actions, finalGameId, finalSeq, notify = null }
+) {
+  const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/move`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      baseGameId,
+      baseSeq,
+      actions,
+      finalGameId,
+      finalSeq,
+      byPlayer: playerIndex,
+      notify,
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (res.status === 409) {
+    return { ok: false, stale: true, reason: data?.reason, gameState: data?.gameState || null, deadlineAt: null };
+  }
+  if (!res.ok) {
+    throw new Error(data?.error || `Sync failed (${res.status})`);
+  }
+  return {
+    ok: true,
+    gameState: data?.gameState || null,
+    series: data?.series || null,
+    hasDeadline: Boolean(data && 'deadlineAt' in data),
+    deadlineAt: data?.deadlineAt ?? null,
+  };
 }
 
 /** A finished game from a room's archive (for replays). Resolves the state or null. */
@@ -493,6 +552,8 @@ export async function createReplayLink(roomId, gameId) {
   try {
     const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/share/${encodeURIComponent(gameId)}`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
     });
     if (!res.ok) return null;
     const data = await res.json();

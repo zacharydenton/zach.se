@@ -199,7 +199,7 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary) {
   nextPlayer.score += moveResult.totalScore;
 
   const prevScorelessTurns = next.consecutiveScorelessTurns;
-  next.consecutiveScorelessTurns = 0;
+  next.consecutiveScorelessTurns = moveResult.totalScore === 0 ? prevScorelessTurns + 1 : 0;
 
   const wordNames = moveResult.words.map((w) => w.word);
   next.lastMove = {
@@ -230,7 +230,7 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary) {
   next.seq += 1;
   next.turn = 1 - playerIndex;
 
-  // Check if player emptied rack with empty bag
+  // Check if player emptied rack with empty bag, or hit 6 consecutive 0-pt turns (e.g. two-blank play)
   const wentOut = nextPlayer.rack.length === 0 && next.bag.length === 0;
   if (wentOut) {
     if (next.mode === 'challenge') {
@@ -239,6 +239,8 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary) {
     } else {
       finalizeGame(next, 'went_out', playerIndex);
     }
+  } else if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS && next.mode !== 'challenge') {
+    finalizeGame(next, 'scoreless_turns', null);
   }
 
   return { ok: true, state: next, moveResult };
@@ -256,8 +258,9 @@ export function acceptPendingEndGame(state, playerIndex) {
   }
   const next = structuredClone(state);
   next.pendingEndGame = false;
+  const wentOutIndex = next.lastMove?.playerIndex ?? (1 - playerIndex);
   if (next.lastMove) next.lastMove.challengeable = false;
-  finalizeGame(next, 'went_out', next.lastMove.playerIndex);
+  finalizeGame(next, 'went_out', wentOutIndex);
   next.seq += 1;
   return { ok: true, state: next };
 }
@@ -371,8 +374,6 @@ export function applyChallenge(state, challengerIndex, dictionary, rng = rngFor(
     next.seq += 1;
     if (wasPendingEnd) {
       finalizeGame(next, 'went_out', offenderIndex);
-    } else if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS) {
-      finalizeGame(next, 'scoreless_turns', null);
     } else {
       next.turn = 1 - challengerIndex;
     }

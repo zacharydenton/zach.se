@@ -7,14 +7,15 @@
 // - Native RFC 8291/8292 Web Push notifications when opponent is absent/offline
 
 import { DurableObject } from 'cloudflare:workers';
-import { sendWebPush, isValidPushSubscription } from './webpush.js';
+import { sendWebPush, isValidPushSubscription, isCryptographicallyValidPushSubscription } from './webpush.js';
 import { loadDictionaries, loadedDictionary } from './dictionary.js';
 import { lexiconOf } from '../../../static/scrabble/js/lexicons.js';
 import { applyActions, MAX_ACTIONS_PER_SYNC } from '../../../static/scrabble/js/replay.js';
-import { validateGameState } from '../../../static/scrabble/js/state-schema.js';
 import { applyTimeout } from '../../../static/scrabble/js/game.js';
 import {
   corsHeaders,
+  isAllowedOrigin,
+  safePlayerKey,
   buildNotificationPayload,
   updateRoomSeries,
   formatPublicRoomSeries,
@@ -36,7 +37,6 @@ import {
   nextAlarmAt,
   dueTimerEvent,
   GAME_ID_RE,
-  REPLAY_ID_RE,
   REPLAY_TTL_MS,
   newReplayId,
   replayCopy,
@@ -48,8 +48,10 @@ const ROOM_ROUTE_RE = new RegExp(`^/room/(${ROOM_ID_PATTERN})/(ws|state|move|pus
 const REPLAY_ROUTE_RE = /^\/replay\/([A-Za-z0-9_-]{22})$/;
 const MAX_MOVE_BODY_BYTES = 64 * 1024;
 const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
+const MAX_WS_MESSAGE_BYTES = 16 * 1024;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 function jsonResponse(data, status, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -63,14 +65,37 @@ async function readJsonBounded(request, maxBytes) {
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     return { ok: false, status: 413, error: 'Payload too large' };
   }
-  let text;
+  let text = '';
   try {
-    text = await request.text();
+    if (request.body?.getReader) {
+      const reader = request.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          return { ok: false, status: 413, error: 'Payload too large' };
+        }
+        chunks.push(value);
+      }
+      const combined = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        combined.set(c, offset);
+        offset += c.byteLength;
+      }
+      text = textDecoder.decode(combined);
+    } else {
+      text = await request.text();
+      if (textEncoder.encode(text).byteLength > maxBytes) {
+        return { ok: false, status: 413, error: 'Payload too large' };
+      }
+    }
   } catch {
     return { ok: false, status: 400, error: 'Invalid body' };
-  }
-  if (textEncoder.encode(text).byteLength > maxBytes) {
-    return { ok: false, status: 413, error: 'Payload too large' };
   }
   try {
     return { ok: true, data: JSON.parse(text) };
@@ -87,9 +112,21 @@ function withCors(doRes, cors) {
 
 export default {
   async fetch(request, env) {
-    const cors = corsHeaders(request.headers.get('Origin') || '', env.ALLOWED_ORIGINS);
+    const origin = request.headers.get('Origin') || '';
+    const cors = corsHeaders(origin, env.ALLOWED_ORIGINS);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
+    }
+
+    // Block cross-site simple-request CSRF on all state-changing POST endpoints
+    if (request.method === 'POST') {
+      if (origin && !isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) {
+        return jsonResponse({ error: 'Origin not allowed' }, 403, cors);
+      }
+      const ct = (request.headers.get('Content-Type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        return jsonResponse({ error: 'Content-Type must be application/json' }, 415, cors);
+      }
     }
 
     const url = new URL(request.url);
@@ -125,6 +162,9 @@ export default {
     }
 
     const [, roomId, action] = match;
+    if (action === 'ws' && !isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) {
+      return jsonResponse({ error: 'Origin not allowed' }, 403, cors);
+    }
     const stub = env.SCRABBLE_ROOMS.get(env.SCRABBLE_ROOMS.idFromName(roomId.toUpperCase()));
 
     const doRes = await stub.fetch(request);
@@ -141,6 +181,7 @@ export class ScrabbleRoom extends DurableObject {
     this.ctx = ctx;
     this.env = env;
     this.singletonMarked = false;
+    this._pendingShares = new Map();
 
     // Reply to client keepalive pings at the edge without waking this hibernated Durable Object
     if (typeof WebSocketRequestResponsePair !== 'undefined') {
@@ -224,27 +265,45 @@ export class ScrabbleRoom extends DurableObject {
     await this._scheduleAlarm();
   }
 
-  // The player to move ran out of time: they forfeit. Both players hear about it.
+  // The player to move ran out of time: they forfeit (unless only pendingEndGame acceptance remained).
   async _applyTimeout(state) {
     const loser = state.turn;
     const res = applyTimeout(state, loser);
-    if (!res.ok) return;
+    if (!res.ok) {
+      await this.ctx.storage.delete('turnClock');
+      return;
+    }
     const roomId = state.roomId;
-    await this._commitState(roomId, res.state, null, null, { recordHiscores: false });
+    const isForfeit = res.state.endSummary?.reason === 'timeout';
+    await this._commitState(roomId, res.state, null, null, { recordHiscores: !isForfeit });
     const [loserName, winnerName] = [state.players[loser].name, state.players[1 - loser].name];
-    await this._notifyOpponentIfAbsent(roomId, 1 - loser, {
-      title: `You win vs ${loserName}`,
-      body: `${loserName} ran out of time`,
-    }, 'update');
-    await this._notifyOpponentIfAbsent(roomId, loser, {
-      title: `Time's up vs ${winnerName}`,
-      body: 'You ran out of time and forfeited the game',
-    }, 'update');
+    if (isForfeit) {
+      await this._notifyOpponentIfAbsent(roomId, 1 - loser, {
+        title: `You win vs ${loserName}`,
+        body: `${loserName} ran out of time`,
+      }, 'update');
+      await this._notifyOpponentIfAbsent(roomId, loser, {
+        title: `Time's up vs ${winnerName}`,
+        body: 'You ran out of time and forfeited the game',
+      }, 'update');
+    } else {
+      const [s0, s1] = res.state.endSummary?.finalScores || [res.state.players[0].score, res.state.players[1].score];
+      await this._notifyOpponentIfAbsent(roomId, 1 - loser, {
+        title: `Game over vs ${loserName}`,
+        body: `Final score ${s0}–${s1}`,
+      }, 'update');
+      await this._notifyOpponentIfAbsent(roomId, loser, {
+        title: `Game over vs ${winnerName}`,
+        body: `Final score ${s0}–${s1}`,
+      }, 'update');
+    }
   }
 
-  _getPresenceMap() {
+  _getPresenceMap(excludeWs = null) {
     const map = { 0: 'offline', 1: 'offline' };
     for (const ws of this.ctx.getWebSockets()) {
+      if (ws === excludeWs) continue;
+      if (typeof ws.readyState === 'number' && ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
       const att = ws.deserializeAttachment() || {};
       const idx = att.playerIndex;
       if (idx !== 0 && idx !== 1) continue;
@@ -273,8 +332,8 @@ export class ScrabbleRoom extends DurableObject {
     }
   }
 
-  _broadcastPresence() {
-    this._broadcast({ type: 'ROOM_PRESENCE', presence: this._getPresenceMap() });
+  _broadcastPresence(excludeWs = null) {
+    this._broadcast({ type: 'ROOM_PRESENCE', presence: this._getPresenceMap(excludeWs) }, excludeWs);
   }
 
   _sendPush(subscription, payload) {
@@ -318,15 +377,27 @@ export class ScrabbleRoom extends DurableObject {
 
   // Store a verified state, update series/hiscores, broadcast it, and push the opponent if away.
   // byPlayer null: a server-made change (move timer), broadcast to both players.
-  async _commitState(roomId, nextState, byPlayer, notify, { recordHiscores }) {
+  async _commitState(roomId, nextState, byPlayer, notify, { recordHiscores, steps = null }) {
     await this.ctx.storage.put('gameState', nextState);
     const clock = startTurnClock(nextState, Date.now());
     if (clock) await this.ctx.storage.put('turnClock', clock);
     else await this.ctx.storage.delete('turnClock');
-    if (nextState.status === 'finished') await this._archiveGame(nextState);
 
-    const existingSeries = await this.ctx.storage.get('roomSeries');
-    const { series, changed: seriesChanged } = updateRoomSeries(existingSeries, nextState);
+    const statesToProcess = Array.isArray(steps) && steps.length > 0 ? steps : [nextState];
+    let series = await this.ctx.storage.get('roomSeries');
+    let seriesChanged = false;
+    const hiscoreEvents = [];
+
+    for (const st of statesToProcess) {
+      if (st.status === 'finished') await this._archiveGame(st);
+      const upd = updateRoomSeries(series, st);
+      series = upd.series;
+      if (upd.changed) seriesChanged = true;
+      if (recordHiscores) {
+        const ev = extractHiscoreEvent(st);
+        if (ev) hiscoreEvents.push(ev);
+      }
+    }
     if (seriesChanged) {
       await this.ctx.storage.put('roomSeries', series);
     }
@@ -334,29 +405,34 @@ export class ScrabbleRoom extends DurableObject {
 
     await this._touchTtl();
     const deadlineAt = await this._deadlineAt(nextState);
-    this._broadcast({ type: 'STATE_SYNC', gameState: nextState, series: publicSeries, deadlineAt }, null,
-      byPlayer === null ? null : 1 - byPlayer);
+    // Broadcast to all connected room sockets (same-seat tabs ignore <=seq; other devices sync)
+    this._broadcast({ type: 'STATE_SYNC', gameState: nextState, series: publicSeries, deadlineAt });
 
-    const hiscoreEvent = recordHiscores ? extractHiscoreEvent(nextState) : null;
-    if (hiscoreEvent) {
+    if (hiscoreEvents.length > 0) {
       const globalStub = this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME));
       this.ctx.waitUntil(
-        globalStub
-          .fetch(
-            new Request('https://internal/__hiscores/record', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(hiscoreEvent),
-            })
-          )
-          .catch(() => {})
+        (async () => {
+          for (const ev of hiscoreEvents) {
+            await globalStub
+              .fetch(
+                new Request('https://internal/__hiscores/record', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(ev),
+                })
+              )
+              .catch(() => {});
+          }
+        })()
       );
     }
 
-    let push = { pushed: false, reason: 'no_notify' };
+    const push = { pushed: false, reason: notify && byPlayer !== null ? 'queued' : 'no_notify' };
     if (notify && byPlayer !== null) {
       const theirTurn = nextState.status === 'playing' && nextState.turn === 1 - byPlayer;
-      push = await this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, notify, theirTurn ? 'turn' : 'update');
+      this.ctx.waitUntil(
+        this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, notify, theirTurn ? 'turn' : 'update').catch(() => {})
+      );
     }
     return { publicSeries, push, deadlineAt };
   }
@@ -383,11 +459,32 @@ export class ScrabbleRoom extends DurableObject {
     return this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_PUSH_DIR_DO_NAME));
   }
 
+  // Load push directory from per-player keys (migrating legacy monolithic `pushDirectory` once).
+  async _loadDirectory() {
+    const legacy = await this.ctx.storage.get('pushDirectory');
+    if (legacy?.players && typeof legacy.players === 'object') {
+      const entries = Object.entries(legacy.players).filter(([k]) => safePlayerKey(k));
+      if (entries.length) {
+        const batch = {};
+        for (const [k, v] of entries) batch[`push:${k}`] = v;
+        await this.ctx.storage.put(batch);
+      }
+      await this.ctx.storage.delete('pushDirectory');
+    }
+    const map = await this.ctx.storage.list({ prefix: 'push:' });
+    const players = {};
+    for (const [storageKey, rec] of map.entries()) {
+      const k = storageKey.slice(5);
+      if (safePlayerKey(k)) players[k] = rec;
+    }
+    return { players };
+  }
+
   async _handleDirectory(request, url) {
     await this._markSingleton();
 
     if (url.pathname === '/push/players' && request.method === 'GET') {
-      const dir = await this.ctx.storage.get('pushDirectory');
+      const dir = await this._loadDirectory();
       return jsonResponse({ players: listPushPlayers(dir) }, 200);
     }
 
@@ -395,19 +492,19 @@ export class ScrabbleRoom extends DurableObject {
       const parsed = await readJsonBounded(request, MAX_PUSH_SUB_BODY_BYTES);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
       const body = parsed.data || {};
-      const current = await this.ctx.storage.get('pushDirectory');
 
       if (body.subscription === null) {
+        const current = await this._loadDirectory();
         const res = await unregisterPushPlayer(current, {
           name: body.name,
           ownerKey: body.ownerKey,
           endpoint: body.endpoint,
         });
         if (!res.ok) return jsonResponse({ ok: false, reason: res.reason }, 403);
-        if (res.changed) await this.ctx.storage.put('pushDirectory', res.dir);
+        if (res.changed && res.key) await this.ctx.storage.delete(`push:${res.key}`);
         return jsonResponse({ ok: true, subscribed: false }, 200);
       }
-      if (!isValidPushSubscription(body.subscription)) {
+      if (!(await isCryptographicallyValidPushSubscription(body.subscription))) {
         return jsonResponse({ error: 'Invalid or disallowed PushSubscription' }, 400);
       }
       const cleanSub = {
@@ -417,15 +514,24 @@ export class ScrabbleRoom extends DurableObject {
           auth: body.subscription.keys.auth,
         },
       };
+      const current = await this._loadDirectory();
       const res = await registerPushPlayer(current, {
         name: body.name,
         subscription: cleanSub,
         ownerKey: body.ownerKey,
       });
       if (!res.ok) {
-        return jsonResponse({ ok: false, reason: res.reason }, res.reason === 'name_taken' ? 409 : 400);
+        const status = res.reason === 'name_taken' ? 409 : res.reason === 'directory_full' ? 507 : 400;
+        return jsonResponse({ ok: false, reason: res.reason }, status);
       }
-      await this.ctx.storage.put('pushDirectory', res.dir);
+      // Write only this player's key (and remove any stale key evicted by registerPushPlayer)
+      const prevKeys = Object.keys(current.players);
+      for (const k of prevKeys) {
+        if (!Object.prototype.hasOwnProperty.call(res.dir.players, k)) {
+          await this.ctx.storage.delete(`push:${k}`);
+        }
+      }
+      await this.ctx.storage.put(`push:${res.key}`, res.dir.players[res.key]);
       return jsonResponse({ ok: true, subscribed: true, ownerKey: res.ownerKey }, 200);
     }
 
@@ -438,11 +544,13 @@ export class ScrabbleRoom extends DurableObject {
       if (typeof roomId !== 'string' || !ROOM_ID_RE.test(roomId)) {
         return jsonResponse({ error: 'Invalid roomId' }, 400);
       }
-      const targetKey = typeof toName === 'string' ? toName.trim().toLowerCase() : '';
+      const targetKey = safePlayerKey(toName);
       if (!targetKey) return jsonResponse({ error: 'Invalid target player' }, 400);
 
-      const dir = await this.ctx.storage.get('pushDirectory');
-      const rec = dir?.players?.[targetKey];
+      // Ensure any legacy monolithic directory is migrated before single-key lookup
+      if (await this.ctx.storage.get('pushDirectory')) await this._loadDirectory();
+      const storageKey = `push:${targetKey}`;
+      const rec = await this.ctx.storage.get(storageKey);
       if (!rec || !isValidPushSubscription(rec.subscription)) {
         return jsonResponse({ ok: false, pushed: false, reason: 'not_subscribed' }, 404);
       }
@@ -459,16 +567,23 @@ export class ScrabbleRoom extends DurableObject {
         return jsonResponse({ ok: false, pushed: false, reason: 'vapid_unconfigured' }, 503);
       }
 
+      // Persist rate limit BEFORE awaiting external push fetch to prevent concurrent bypass
+      const sub = rec.subscription;
+      await this.ctx.storage.put(storageKey, {
+        ...rec,
+        lastPingAt: now,
+        pingTimestamps: [...rl.recent, now],
+      });
+
       try {
-        const result = await this._sendPush(rec.subscription, buildPingPayload({ fromName, roomId, kind: kind || 'invite' }));
+        const result = await this._sendPush(sub, buildPingPayload({ fromName, roomId, kind: kind || 'invite' }));
         if (result.expired) {
-          delete dir.players[targetKey];
-          await this.ctx.storage.put('pushDirectory', dir);
+          const latest = await this.ctx.storage.get(storageKey);
+          if (latest?.subscription?.endpoint === sub.endpoint) {
+            await this.ctx.storage.delete(storageKey);
+          }
           return jsonResponse({ ok: false, pushed: false, reason: 'subscription_expired' }, 410);
         }
-        rec.lastPingAt = now;
-        rec.pingTimestamps = [...rl.recent, now];
-        await this.ctx.storage.put('pushDirectory', dir);
         return jsonResponse({ ok: result.ok, pushed: result.ok, status: result.status }, result.ok ? 200 : 502);
       } catch (err) {
         return jsonResponse({ ok: false, pushed: false, error: err?.message || 'push_failed' }, 502);
@@ -568,19 +683,35 @@ export class ScrabbleRoom extends DurableObject {
       const gameId = action.slice(6);
       const game = await this._finishedGame(gameId);
       if (!game) return jsonResponse({ ok: false, error: 'Game not found' }, 404);
-      let replayId = await this.ctx.storage.get(`replayId:${gameId}`);
-      if (!replayId) {
-        replayId = newReplayId();
-        const stub = this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(`replay:${replayId}`));
-        const res = await stub.fetch(new Request('https://internal/__replay/put', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(replayCopy(game)),
-        }));
-        if (!res.ok) return jsonResponse({ ok: false, error: 'Could not save replay' }, 502);
-        await this.ctx.storage.put(`replayId:${gameId}`, replayId);
+      let pending = this._pendingShares.get(gameId);
+      if (!pending) {
+        pending = (async () => {
+          let replayId = await this.ctx.storage.get(`replayId:${gameId}`);
+          if (replayId) {
+            const checkStub = this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(`replay:${replayId}`));
+            const exists = await checkStub.fetch(new Request('https://internal/__replay', { method: 'GET' })).catch(() => null);
+            if (exists?.ok) return { ok: true, replayId };
+          }
+          replayId = newReplayId();
+          const stub = this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(`replay:${replayId}`));
+          const res = await stub.fetch(new Request('https://internal/__replay/put', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(replayCopy(game)),
+          }));
+          if (!res.ok) return { ok: false, error: 'Could not save replay', status: 502 };
+          await this.ctx.storage.put(`replayId:${gameId}`, replayId);
+          return { ok: true, replayId };
+        })();
+        this._pendingShares.set(gameId, pending);
+        pending.finally(() => {
+          if (this._pendingShares.get(gameId) === pending) this._pendingShares.delete(gameId);
+        });
       }
-      return jsonResponse({ ok: true, replayId }, 200);
+      const result = await pending;
+      return result.ok
+        ? jsonResponse({ ok: true, replayId: result.replayId }, 200)
+        : jsonResponse({ ok: false, error: result.error }, result.status || 502);
     }
 
     if (action === 'state' && request.method === 'GET') {
@@ -602,35 +733,43 @@ export class ScrabbleRoom extends DurableObject {
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
 
       const body = parsed.data;
-      const playerIndex = body?.playerIndex === 1 ? 1 : 0;
+      if (body?.playerIndex !== 0 && body?.playerIndex !== 1) {
+        return jsonResponse({ error: 'Invalid playerIndex' }, 400);
+      }
+      const playerIndex = body.playerIndex;
       const playerName = typeof body?.playerName === 'string' ? body.playerName.trim() : '';
       const ownerKey = typeof body?.ownerKey === 'string' ? body.ownerKey : undefined;
+      const callerEndpoint = typeof body?.endpoint === 'string' ? body.endpoint : undefined;
 
-      // Mirror into the global directory (ownership rules apply there); returns any issued owner key
-      const mirrorToDirectory = async (subOrNull, endpoint) => {
-        if (!playerName) return null;
+      // Mirror into the global directory (ownership rules apply there); never forward server-stored endpoints
+      const mirrorToDirectory = async (subOrNull) => {
+        if (!playerName) return { ownerKey: null, nameTaken: false };
         try {
           const res = await this._directoryStub().fetch(
             new Request('https://internal/push/register', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: playerName, subscription: subOrNull, ownerKey, endpoint }),
+              body: JSON.stringify({
+                name: playerName,
+                subscription: subOrNull,
+                ownerKey,
+                endpoint: subOrNull === null ? callerEndpoint : undefined,
+              }),
             })
           );
           const data = await res.json().catch(() => null);
-          return data?.ownerKey || null;
+          return { ownerKey: data?.ownerKey || null, nameTaken: res.status === 409 };
         } catch {
-          return null;
+          return { ownerKey: null, nameTaken: false };
         }
       };
 
       if (body?.subscription === null) {
-        const prevSub = await this.ctx.storage.get(`sub:${playerIndex}`);
         await this.ctx.storage.delete(`sub:${playerIndex}`);
-        await mirrorToDirectory(null, prevSub?.endpoint);
+        await mirrorToDirectory(null);
         return jsonResponse({ ok: true, subscribed: false }, 200);
       }
-      if (!isValidPushSubscription(body?.subscription)) {
+      if (!(await isCryptographicallyValidPushSubscription(body?.subscription))) {
         return jsonResponse({ error: 'Invalid or disallowed PushSubscription' }, 400);
       }
       const cleanSub = {
@@ -642,15 +781,18 @@ export class ScrabbleRoom extends DurableObject {
       };
       await this.ctx.storage.put(`sub:${playerIndex}`, cleanSub);
       await this._touchTtl();
-      const issuedKey = await mirrorToDirectory(cleanSub);
-      return jsonResponse({ ok: true, subscribed: true, ownerKey: issuedKey }, 200);
+      const { ownerKey: issuedKey, nameTaken } = await mirrorToDirectory(cleanSub);
+      return jsonResponse({ ok: true, subscribed: true, ownerKey: issuedKey, nameTaken }, 200);
     }
 
     // 3b. POST ping opponent in this room (nudge / rematch). Sender name comes from stored state.
     if (action === 'ping' && request.method === 'POST') {
       const parsed = await readJsonBounded(request, 2048);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
-      const byPlayer = parsed.data?.byPlayer === 1 ? 1 : 0;
+      if (parsed.data?.byPlayer !== 0 && parsed.data?.byPlayer !== 1) {
+        return jsonResponse({ error: 'Invalid byPlayer' }, 400);
+      }
+      const byPlayer = parsed.data.byPlayer;
       const opponentIndex = 1 - byPlayer;
       const kind = parsed.data?.kind === 'rematch' ? 'rematch' : 'nudge';
       const gameState = await this.ctx.storage.get('gameState');
@@ -681,13 +823,18 @@ export class ScrabbleRoom extends DurableObject {
         return jsonResponse({ ok: false, pushed: false, reason: 'vapid_unconfigured' }, 503);
       }
 
+      // Persist rate limit BEFORE awaiting external push fetch to prevent concurrent bypass
+      await this.ctx.storage.put(rlKey, { lastPingAt: now, pingTimestamps: [...rl.recent, now] });
+
       try {
         const result = await this._sendPush(sub, buildPingPayload({ fromName, roomId, kind }));
         if (result.expired) {
-          await this.ctx.storage.delete(`sub:${opponentIndex}`);
+          const latest = await this.ctx.storage.get(`sub:${opponentIndex}`);
+          if (latest?.endpoint === sub.endpoint) {
+            await this.ctx.storage.delete(`sub:${opponentIndex}`);
+          }
           return jsonResponse({ ok: false, pushed: false, reason: 'subscription_expired' }, 410);
         }
-        await this.ctx.storage.put(rlKey, { lastPingAt: now, pingTimestamps: [...rl.recent, now] });
         return jsonResponse({ ok: result.ok, pushed: result.ok, status: result.status }, result.ok ? 200 : 502);
       } catch (err) {
         return jsonResponse({ ok: false, pushed: false, error: err?.message || 'push_failed' }, 502);
@@ -716,7 +863,10 @@ export class ScrabbleRoom extends DurableObject {
       const parsed = await readJsonBounded(request, MAX_MOVE_BODY_BYTES);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
       const body = parsed.data || {};
-      const byPlayer = body.byPlayer === 1 ? 1 : 0;
+      if (body.byPlayer !== 0 && body.byPlayer !== 1) {
+        return jsonResponse({ error: 'Invalid byPlayer' }, 400);
+      }
+      const byPlayer = body.byPlayer;
       const { baseGameId = null, baseSeq = 0, finalGameId, finalSeq, actions } = body;
       if (
         (baseGameId !== null && typeof baseGameId !== 'string') ||
@@ -730,23 +880,21 @@ export class ScrabbleRoom extends DurableObject {
         return jsonResponse({ error: 'Invalid move request' }, 400);
       }
 
-      const current = (await this.ctx.storage.get('gameState')) || null;
-      const conflict = (reason, extra = {}) =>
-        jsonResponse({ ok: false, stale: true, reason, gameState: current, presence: this._getPresenceMap(), ...extra }, 409);
-
-      // Idempotent retry: the response to an earlier attempt was lost
-      if (current && current.gameId === finalGameId && current.seq === finalSeq) {
-        return jsonResponse({ ok: true, duplicate: true, seq: current.seq, gameState: current }, 200);
+      // Preload dictionaries BEFORE the authoritative read+verify+write so DecompressionStream
+      // cannot open a TOCTOU window between checking `baseMatches` and committing `gameState`.
+      const peek = (await this.ctx.storage.get('gameState')) || null;
+      const lexicons = [];
+      let curMode = peek?.mode || null;
+      let curLex = peek ? lexiconOf(peek) : null;
+      for (const a of actions) {
+        if (a?.type === 'NEW_GAME') {
+          curMode = a.state?.mode || 'auto';
+          curLex = lexiconOf(a.state);
+        } else if (a?.type === 'CHALLENGE' || (a?.type === 'PLAY' && curMode !== 'challenge')) {
+          if (curLex) lexicons.push(curLex);
+        }
       }
-      const baseMatches =
-        baseGameId === null ? !current : Boolean(current && current.gameId === baseGameId && current.seq === baseSeq);
-      if (!baseMatches) return conflict('base_mismatch');
-
-      // Load the word list of every game these actions touch (the current one and any rematch)
-      const needsDictionary = actions.some((a) => a?.type === 'PLAY' || a?.type === 'CHALLENGE');
-      if (needsDictionary) {
-        const lexicons = [lexiconOf(current)];
-        for (const a of actions) if (a?.type === 'NEW_GAME') lexicons.push(lexiconOf(a.state));
+      if (lexicons.length > 0) {
         try {
           await loadDictionaries(lexicons);
         } catch {
@@ -754,12 +902,38 @@ export class ScrabbleRoom extends DurableObject {
         }
       }
 
-      const res = applyActions(current, actions, { dictionaries: loadedDictionary, roomId });
+      // Re-read authoritative state after async dictionary load (no non-storage awaits until write)
+      const current = (await this.ctx.storage.get('gameState')) || null;
+      const conflict = (reason, extra = {}) =>
+        jsonResponse({ ok: false, stale: true, reason, gameState: current, presence: this._getPresenceMap(), ...extra }, 409);
+
+      // Idempotent retry: the response to an earlier attempt was lost
+      if (current && current.gameId === finalGameId && current.seq === finalSeq) {
+        const [roomSeries, deadlineAt] = await Promise.all([
+          this.ctx.storage.get('roomSeries'),
+          this._deadlineAt(current),
+        ]);
+        return jsonResponse({
+          ok: true,
+          duplicate: true,
+          seq: current.seq,
+          gameState: current,
+          series: formatPublicRoomSeries(roomSeries),
+          presence: this._getPresenceMap(),
+          deadlineAt,
+        }, 200);
+      }
+      const baseMatches =
+        baseGameId === null ? !current : Boolean(current && current.gameId === baseGameId && current.seq === baseSeq);
+      if (!baseMatches) return conflict('base_mismatch');
+
+      const res = applyActions(current, actions, { dictionaries: loadedDictionary, roomId, byPlayer });
       if (!res.ok) return conflict('rejected', { error: res.error, index: res.index });
       if (res.state.gameId !== finalGameId || res.state.seq !== finalSeq) return conflict('result_mismatch');
 
       const { publicSeries, push, deadlineAt } = await this._commitState(roomId, res.state, byPlayer, body.notify, {
         recordHiscores: true,
+        steps: res.steps,
       });
       return jsonResponse({
         ok: true,
@@ -787,12 +961,15 @@ export class ScrabbleRoom extends DurableObject {
   }
 
   async webSocketMessage(ws, message) {
+    const rawLen = typeof message === 'string' ? textEncoder.encode(message).byteLength : message?.byteLength || 0;
+    if (rawLen > MAX_WS_MESSAGE_BYTES) return;
     let msg;
     try {
-      msg = JSON.parse(typeof message === 'string' ? message : new TextDecoder().decode(message));
+      msg = JSON.parse(typeof message === 'string' ? message : textDecoder.decode(message));
     } catch {
       return;
     }
+    if (!msg || typeof msg !== 'object') return;
 
     const att = ws.deserializeAttachment() || { playerIndex: 0, present: true };
 
@@ -812,8 +989,8 @@ export class ScrabbleRoom extends DurableObject {
       return;
     }
 
-    // Relay peer messages (CALL_*, etc.) directly to the other player
-    if (msg.type === 'RELAY') {
+    // Relay peer call signals (CALL_*) directly to the other player
+    if (msg.type === 'RELAY' && typeof msg.data?.type === 'string' && msg.data.type.startsWith('CALL_')) {
       this._broadcast(
         { type: 'RELAY', from: att.playerIndex, data: msg.data },
         ws,
@@ -824,11 +1001,11 @@ export class ScrabbleRoom extends DurableObject {
 
   async webSocketClose(ws) {
     try { ws.close(); } catch { /* ignore */ }
-    this._broadcastPresence();
+    this._broadcastPresence(ws);
   }
 
   async webSocketError(ws) {
     try { ws.close(); } catch { /* ignore */ }
-    this._broadcastPresence();
+    this._broadcastPresence(ws);
   }
 }

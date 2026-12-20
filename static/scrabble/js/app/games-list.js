@@ -3,7 +3,7 @@
 
 import { sortGames, myIndexOf, isMyTurn, saveGame, removeGame } from '../games-store.js';
 import { AI_DIFFICULTIES } from '../ai.js';
-import { CloudRoomSession, WORKER_ORIGIN } from '../cloud-room.js';
+import { sendRoomActions, WORKER_ORIGIN } from '../cloud-room.js';
 import { lexiconOf, lexiconLabel } from '../lexicons.js';
 import { validateGameState } from '../state-schema.js';
 import { kvSet } from '../archive.js';
@@ -120,11 +120,15 @@ export class GamesList {
   }
 
   async _refreshOneGame(entry) {
+    const key = `room:${entry.roomId.toUpperCase()}`;
+    const stillIdleAndSaved = () => {
+      if (this.roomId && this.roomId.toUpperCase() === entry.roomId.toUpperCase()) return false;
+      return Boolean(this._savedGames()[key]);
+    };
     const me = myIndexOf(entry);
-    // 1. Deliver moves made offline in this game
+    // 1. Deliver moves made offline in this game (without attaching global WS/DOM listeners)
     if (entry.outbox?.actions?.length && entry.state && entry.outbox.actions.length <= 16) {
-      const room = new CloudRoomSession({ roomId: entry.roomId, playerIndex: me });
-      const res = await room.sendActions({
+      const res = await sendRoomActions(entry.roomId, me, {
         baseGameId: entry.outbox.baseGameId,
         baseSeq: entry.outbox.baseSeq,
         actions: entry.outbox.actions,
@@ -132,6 +136,7 @@ export class GamesList {
         finalSeq: entry.state.seq,
         notify: entry.outbox.notify || null,
       });
+      if (!stillIdleAndSaved()) return;
       const server = validateGameState(res.gameState) ? res.gameState : null;
       // A conflict where the server already has our final position means an earlier send got through
       const delivered = res.ok || (server && server.gameId === entry.state.gameId && server.seq >= entry.state.seq);
@@ -144,8 +149,9 @@ export class GamesList {
     if (entry.outbox?.actions?.length) return;
     // 2. Pick up the opponent's moves (and the move timer)
     const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(entry.roomId)}/state`);
-    if (!res.ok) return;
+    if (!res.ok || !stillIdleAndSaved()) return;
     const data = await res.json();
+    if (!stillIdleAndSaved()) return;
     const remote = data?.gameState;
     const deadlineAt = Number.isFinite(data?.deadlineAt) ? data.deadlineAt : null;
     if (!remote || !validateGameState(remote)) return;

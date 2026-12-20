@@ -85,7 +85,8 @@ export function encodeLanSignal({ role, sdp, name = 'Player', mode = 'auto' }) {
       // a=candidate:<foundation> <comp> <proto> <prio> <ip> <port> typ <type> ...
       const parts = line.slice(12).trim().split(/\s+/);
       const proto = (parts[2] || '').toLowerCase();
-      const ip = parts[4] || '';
+      const rawIp = parts[4] || '';
+      const ip = rawIp.includes('%') ? rawIp.split('%')[0] : rawIp;
       const port = Number(parts[5]);
       const typIdx = parts.indexOf('typ');
       const typ = typIdx >= 0 ? parts[typIdx + 1] : '';
@@ -93,6 +94,7 @@ export function encodeLanSignal({ role, sdp, name = 'Player', mode = 'auto' }) {
         proto === 'udp' &&
         (typ === 'host' || typ === 'srflx') &&
         ip &&
+        isCandidateHost(ip) &&
         ip !== '127.0.0.1' &&
         ip !== '::1' &&
         ip !== '0.0.0.0' &&
@@ -119,6 +121,10 @@ export function encodeLanSignal({ role, sdp, name = 'Player', mode = 'auto' }) {
     seen.add(key);
     cands.push(c.ip.includes(':') ? `[${c.ip}]:${c.port}` : `${c.ip}:${c.port}`);
     if (cands.length >= 3) break;
+  }
+
+  if (cands.length === 0) {
+    throw new Error('No local network address found for LAN pairing');
   }
 
   const fpB64 = bytesToB64Url(hexColonToBytes(fp));

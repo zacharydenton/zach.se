@@ -102,9 +102,11 @@ export function validateGameState(state) {
   if (state.turnLimitHours !== undefined && ![0, 24, 72].includes(state.turnLimitHours)) return false;
 
   const seen = new Set();
+  const letterCounts = Object.create(null);
   const take = (t) => {
     if (seen.has(t.id)) return false;
     seen.add(t.id);
+    letterCounts[t.letter] = (letterCounts[t.letter] || 0) + 1;
     return true;
   };
 
@@ -132,6 +134,9 @@ export function validateGameState(state) {
     if (!isValidTile(t) || t.assignedLetter || !take(t)) return false;
   }
   if (seen.size !== TOTAL_TILES) return false;
+  for (const [letter, info] of Object.entries(TILE_DISTRIBUTION)) {
+    if (letterCounts[letter] !== info.count) return false;
+  }
 
   if (!isValidLastMove(state.lastMove)) return false;
   if (!Array.isArray(state.history) || state.history.length > MAX_HISTORY) return false;
@@ -146,19 +151,25 @@ export function validateGameState(state) {
 export function isFreshGame(state) {
   if (!validateGameState(state)) return false;
   if (state.seq !== 1 || state.status !== 'playing' || state.history.length !== 0) return false;
-  if (state.lastMove !== null || state.consecutiveScorelessTurns !== 0 || state.pendingEndGame) return false;
+  if (state.lastMove !== null || state.endSummary !== null || state.consecutiveScorelessTurns !== 0 || state.pendingEndGame) {
+    return false;
+  }
   if (state.board.some((row) => row.some((c) => c !== null))) return false;
-  return state.players.every((p) => p.score === 0 && p.rack.length === RACK_SIZE);
+  return state.players.every((p) => p.score === 0 && p.rack.length === RACK_SIZE && p.rack.every((t) => !t.assignedLetter));
 }
 
 /**
  * Validate a per-player view (serializeForPlayer output) received from a LAN host.
  */
 export function validatePlayerView(view) {
-  if (!view || typeof view !== 'object') return false;
+  if (!view || typeof view !== 'object' || Array.isArray(view)) return false;
   if (typeof view.gameId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(view.gameId)) return false;
   if (view.mode !== 'auto' && view.mode !== 'challenge') return false;
-  if (!isInt(view.seq) || !isInt(view.bagCount) || view.bagCount < 0 || view.bagCount > TOTAL_TILES) return false;
+  if (view.lexicon !== undefined && !isLexicon(view.lexicon)) return false;
+  if (view.turnLimitHours !== undefined && ![0, 24, 72].includes(view.turnLimitHours)) return false;
+  if (!isInt(view.seq) || view.seq < 1 || !isInt(view.bagCount) || view.bagCount < 0 || view.bagCount > TOTAL_TILES) {
+    return false;
+  }
   if (view.status !== 'playing' && view.status !== 'finished') return false;
   if (!isIdx(view.turn) || !isIdx(view.myIndex)) return false;
   if (typeof view.pendingEndGame !== 'boolean') return false;
@@ -169,12 +180,18 @@ export function validatePlayerView(view) {
   }
   if (!Array.isArray(view.myRack) || view.myRack.length > RACK_SIZE || !view.myRack.every(isValidTile)) return false;
   if (!Array.isArray(view.players) || view.players.length !== 2) return false;
-  for (const p of view.players) {
-    if (!p || !isName(p.name) || !isInt(p.score) || !isInt(p.rackCount)) return false;
-    if (p.rack !== undefined && !(Array.isArray(p.rack) && p.rack.every(isValidTile))) return false;
+  for (let i = 0; i < 2; i++) {
+    const p = view.players[i];
+    if (!p || typeof p !== 'object' || p.index !== i || !isName(p.name) || !isInt(p.score)) return false;
+    if (!isInt(p.rackCount) || p.rackCount < 0 || p.rackCount > RACK_SIZE) return false;
+    if (p.rack !== undefined && !(Array.isArray(p.rack) && p.rack.length <= RACK_SIZE && p.rack.every(isValidTile))) {
+      return false;
+    }
   }
   if (!isValidLastMove(view.lastMove)) return false;
-  if (!Array.isArray(view.history) || !view.history.every(isValidHistoryEntry)) return false;
+  if (!Array.isArray(view.history) || view.history.length > MAX_HISTORY || !view.history.every(isValidHistoryEntry)) {
+    return false;
+  }
   if (!isValidEndSummary(view.endSummary)) return false;
   return true;
 }

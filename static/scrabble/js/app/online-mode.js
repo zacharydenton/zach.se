@@ -166,6 +166,7 @@ export class OnlineMode {
 
   _destroyRoom() {
     this.outbox = null;
+    this.syncInFlight = false;
     this.deadlineAt = null;
     this._renderTimerChip();
     this.syncRetryDelay = 1500;

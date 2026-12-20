@@ -28,8 +28,9 @@ export function base64UrlDecode(str) {
   if (typeof str !== 'string' || !/^[A-Za-z0-9_-]+={0,2}$/.test(str)) {
     throw new Error('Invalid base64url string');
   }
-  const pad = '='.repeat((4 - (str.length % 4)) % 4);
-  const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const bare = str.replace(/=+$/, '');
+  const pad = '='.repeat((4 - (bare.length % 4)) % 4);
+  const b64 = (bare + pad).replace(/-/g, '+').replace(/_/g, '/');
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -79,6 +80,39 @@ export function isValidPushSubscription(sub) {
   }
 }
 
+/**
+ * Verify that `sub` is both structurally valid and has a genuine P-256 curve point.
+ */
+export async function isCryptographicallyValidPushSubscription(sub) {
+  if (!isValidPushSubscription(sub)) return false;
+  try {
+    const p256dh = base64UrlDecode(sub.keys.p256dh);
+    await crypto.subtle.importKey('raw', p256dh, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const vapidKeyCache = new Map();
+
+async function getVapidPrivateKey(privateKeyJwk) {
+  const cacheKey = typeof privateKeyJwk === 'string' ? privateKeyJwk : JSON.stringify(privateKeyJwk);
+  let key = vapidKeyCache.get(cacheKey);
+  if (!key) {
+    const jwk = typeof privateKeyJwk === 'string' ? JSON.parse(privateKeyJwk) : privateKeyJwk;
+    key = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign']
+    );
+    if (vapidKeyCache.size >= 4) vapidKeyCache.clear();
+    vapidKeyCache.set(cacheKey, key);
+  }
+  return key;
+}
 function concatBytes(...arrays) {
   let total = 0;
   for (const a of arrays) total += a.length;
@@ -113,14 +147,7 @@ export async function createVapidAuthHeader({ endpoint, subject, publicKeyB64, p
   const payloadB64 = base64UrlEncode(te.encode(JSON.stringify({ aud, exp, sub: subject })));
   const signingInput = `${headerB64}.${payloadB64}`;
 
-  const jwk = typeof privateKeyJwk === 'string' ? JSON.parse(privateKeyJwk) : privateKeyJwk;
-  const privKey = await crypto.subtle.importKey(
-    'jwk',
-    jwk,
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['sign']
-  );
+  const privKey = await getVapidPrivateKey(privateKeyJwk);
 
   // Web Crypto ECDSA produces raw 64-byte IEEE P1363 (r || s), matching ES256 JWT
   const sig = new Uint8Array(
@@ -200,7 +227,13 @@ export async function sendWebPush({ subscription, payload, vapidPublicKey, vapid
     return { ok: false, status: 0, expired: true };
   }
 
-  const body = await encryptWebPushPayload(subscription, payload);
+  let body;
+  try {
+    body = await encryptWebPushPayload(subscription, payload);
+  } catch (err) {
+    if (err?.name === 'DataError') return { ok: false, status: 0, expired: true };
+    throw err;
+  }
   const authHeader = await createVapidAuthHeader({
     endpoint: subscription.endpoint,
     subject: vapidSubject,
@@ -210,6 +243,8 @@ export async function sendWebPush({ subscription, payload, vapidPublicKey, vapid
 
   const res = await fetch(subscription.endpoint, {
     method: 'POST',
+    redirect: 'manual',
+    signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
     headers: {
       Authorization: authHeader,
       'Content-Encoding': 'aes128gcm',
@@ -220,6 +255,9 @@ export async function sendWebPush({ subscription, payload, vapidPublicKey, vapid
     body,
   });
 
+  try {
+    await res.body?.cancel();
+  } catch { /* ignore */ }
   const expired = res.status === 404 || res.status === 410;
   return { ok: res.ok, status: res.status, expired };
 }

@@ -24,7 +24,7 @@ export class StudyMode {
     const dictionary = await getDictionary(lexicon);
     const archive = await listArchivedGames(100).catch(() => []);
     const study = loadStudy();
-    return { lexicon, dictionary, study, cards: buildCards({ dictionary, archive, rejected: study.rejected }) };
+    return { lexicon, dictionary, study, cards: buildCards({ dictionary, archive, rejected: study.rejected, lexicon }) };
   }
 
   async _renderStudyCard() {

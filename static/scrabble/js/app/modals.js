@@ -135,7 +135,12 @@ export class Modals {
 
   _openMenuModal() {
     if (!this.view) return;
-    const localLabels = { passplay: 'Pass & Play', 'lan-host': 'LAN', 'lan-guest': 'LAN' };
+    const localLabels = {
+      passplay: 'Pass & Play',
+      'lan-host': 'LAN',
+      'lan-guest': 'LAN',
+      puzzle: this.puzzle?.number ? `Daily #${this.puzzle.number}` : 'Daily puzzle',
+    };
     this.infoRoomCode.textContent = this.isAiGame
       ? (AI_DIFFICULTIES[this.aiDifficulty]?.name || 'AI')
       : (localLabels[this.localKind] || this.roomId || '----');

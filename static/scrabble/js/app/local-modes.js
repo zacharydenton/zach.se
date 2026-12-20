@@ -20,7 +20,7 @@ export class LocalModes {
     this.aiDifficulty = AI_DIFFICULTIES[difficulty] ? difficulty : 'medium';
     const aiCfg = AI_DIFFICULTIES[this.aiDifficulty];
     this.matchTarget = null;
-    if (this.aiDifficulty === 'matched') this._loadPlayerLevel();
+    this.matchTargetPromise = this.aiDifficulty === 'matched' ? this._loadPlayerLevel() : null;
 
     this.myIndex = 0;
     this.myName = name || 'P1';
@@ -48,7 +48,7 @@ export class LocalModes {
   // The matched AI aims at the player's average points per turn over their last 10 AI games
   async _loadPlayerLevel() {
     try {
-      this.matchTarget = playerLevel(await listArchivedGames(50));
+      this.matchTarget = playerLevel(await listArchivedGames());
     } catch {
       this.matchTarget = null;
     }
@@ -179,6 +179,10 @@ export class LocalModes {
       }
     }
 
+    if (this.aiDifficulty === 'matched' && this.matchTargetPromise) {
+      await this.matchTargetPromise;
+      if (!this.isAiGame || this.canonicalState !== state) return;
+    }
     const aiName = state.players[1]?.name || 'AI';
     const act = chooseAiAction(state, 1, dict, this.aiDifficulty, Math.random, {
       targetPerTurn: this.matchTarget ?? DEFAULT_TARGET_PER_TURN,

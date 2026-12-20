@@ -13,7 +13,7 @@
         $if(noindex)$
         <meta name="robots" content="noindex">
         $endif$
-        <title>Zach Denton</title>
+        <link rel="alternate" type="application/atom+xml" title="Zach Denton" href="/rss.xml">
         <link rel="stylesheet" href="/css/main.css">
         $if(math)$
         <link rel="stylesheet" href="/katex/katex.min.css">
@@ -34,10 +34,12 @@
         $if(front)$
         <script src="/js/main.js"></script>
         $else$
+        <main>
         $body$
+        </main>
         <footer class="site-footer">
             <div class="site-footer-contents">
-                <h1 class="site-title"><a class="site-title-link" href="/">Zach<br>Denton</a></h1>
+                <div class="site-title"><a class="site-title-link" href="/">Zach<br>Denton</a></div>
                 <nav class="site-nav">
                     <ul class="site-nav-list">
                         <li><a href="/about/">About</a></li>

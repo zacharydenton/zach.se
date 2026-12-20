@@ -193,7 +193,11 @@ export class LanLobby {
       this.busy = false;
       this._setStep(err?.message || 'Invalid LAN code');
       this.onToast?.('Invalid LAN code');
-      if (this.role === 'host') this.qrPanel.classList.remove('hidden');
+      if (this.role === 'host') {
+        this.qrPanel.classList.remove('hidden');
+      } else {
+        this._startScanner();
+      }
     }
   }
 

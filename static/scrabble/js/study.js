@@ -14,6 +14,33 @@ export const SESSION_SIZE = 10;
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const sorted = (s) => [...s].sort().join('');
+const listCache = new WeakMap();
+
+function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function getShortWords(dictionary) {
+  if (!dictionary?.words) return { twos: [], threes: [] };
+  let cached = listCache.get(dictionary);
+  if (!cached) {
+    const twos = [];
+    const threes = [];
+    for (const w of dictionary.words) {
+      if (w.length === 2) twos.push(w);
+      else if (w.length === 3 && /[JQXZ]/.test(w)) threes.push(w);
+    }
+    twos.sort();
+    threes.sort();
+    cached = { twos, threes };
+    listCache.set(dictionary, cached);
+  }
+  return cached;
+}
 
 export function todayIndex(now = Date.now()) {
   const d = new Date(now);
@@ -22,11 +49,11 @@ export function todayIndex(now = Date.now()) {
 
 // ---------- Storage ----------
 
-export function loadStudy(storage = globalThis.localStorage) {
+export function loadStudy(storage = defaultStorage()) {
   try {
     const raw = JSON.parse(storage?.getItem(STORAGE_KEY) || '{}');
     return {
-      cards: raw.cards && typeof raw.cards === 'object' ? raw.cards : {},
+      cards: raw.cards && typeof raw.cards === 'object' && !Array.isArray(raw.cards) ? raw.cards : {},
       rejected: Array.isArray(raw.rejected) ? raw.rejected.filter((w) => /^[A-Z]{2,15}$/.test(w)) : [],
     };
   } catch {
@@ -34,14 +61,14 @@ export function loadStudy(storage = globalThis.localStorage) {
   }
 }
 
-function saveStudy(study, storage = globalThis.localStorage) {
+function saveStudy(study, storage = defaultStorage()) {
   try {
     storage?.setItem(STORAGE_KEY, JSON.stringify(study));
   } catch { /* ignore */ }
 }
 
 /** Remember words the dictionary rejected for this player (they become "Valid?" cards). */
-export function logRejectedWords(words, storage = globalThis.localStorage) {
+export function logRejectedWords(words, storage = defaultStorage()) {
   const study = loadStudy(storage);
   for (const w of words || []) {
     const word = String(w).toUpperCase();
@@ -52,7 +79,7 @@ export function logRejectedWords(words, storage = globalThis.localStorage) {
 }
 
 /** Move a card between boxes: right answers go up a box (at least to box 2, due tomorrow), wrong ones back to box 1. */
-export function recordAnswer(cardId, correct, today = todayIndex(), storage = globalThis.localStorage) {
+export function recordAnswer(cardId, correct, today = todayIndex(), storage = defaultStorage()) {
   const study = loadStudy(storage);
   const prev = study.cards[cardId] || { box: 0 };
   const box = correct ? Math.min(5, Math.max(2, prev.box + 1)) : 1;
@@ -116,28 +143,39 @@ export function nearMiss(word, dictionary) {
 
 /**
  * Every card the player could study now. archive: archived games (newest first, with optional `review`).
+ * When `lexicon` is provided, card IDs are scoped per lexicon so switching word lists doesn't mix schedules.
  * Returns [{ id, kind, word?, rack?, answer, source: 'mine' | 'list' }].
  */
-export function buildCards({ dictionary, archive = [], rejected = [] }) {
+export function buildCards({ dictionary, archive = [], rejected = [], lexicon = '' }) {
   const cards = new Map();
   const add = (card) => { if (!cards.has(card.id)) cards.set(card.id, card); };
   const played = playedWords(archive);
-  const all = dictionary?.words ? [...dictionary.words] : [];
+  const validPrefix = lexicon ? `valid:${lexicon}:` : 'valid:';
+  const anagramPrefix = lexicon ? `anagram:${lexicon}:` : 'anagram:';
 
   for (const m of missedBingos(archive)) {
-    add({ id: `anagram:${sorted(m.rack)}`, kind: 'anagram', rack: m.rack, answer: m.answer, source: 'mine' });
+    if (!dictionary?.isValidWord(m.answer)) continue;
+    add({ id: `${anagramPrefix}${sorted(m.rack)}`, kind: 'anagram', rack: m.rack, answer: m.answer, source: 'mine' });
   }
 
   for (const w of [...rejected, ...challengedOff(archive)]) {
-    if (!dictionary.isValidWord(w)) add({ id: `valid:${w}`, kind: 'valid', word: w, answer: false, source: 'mine' });
+    if (dictionary && !dictionary.isValidWord(w)) {
+      add({ id: `${validPrefix}${w}`, kind: 'valid', word: w, answer: false, source: 'mine' });
+    }
   }
 
-  const twos = all.filter((w) => w.length === 2 && !played.has(w)).sort();
-  const threes = all.filter((w) => w.length === 3 && /[JQXZ]/.test(w) && !played.has(w)).sort();
-  for (const w of [...twos, ...threes]) {
-    add({ id: `valid:${w}`, kind: 'valid', word: w, answer: true, source: 'list' });
+  const { twos, threes } = getShortWords(dictionary);
+  for (const w of twos) {
+    if (played.has(w)) continue;
+    add({ id: `${validPrefix}${w}`, kind: 'valid', word: w, answer: true, source: 'list' });
     const fake = nearMiss(w, dictionary);
-    if (fake) add({ id: `valid:${fake}`, kind: 'valid', word: fake, answer: false, source: 'list' });
+    if (fake) add({ id: `${validPrefix}${fake}`, kind: 'valid', word: fake, answer: false, source: 'list' });
+  }
+  for (const w of threes) {
+    if (played.has(w)) continue;
+    add({ id: `${validPrefix}${w}`, kind: 'valid', word: w, answer: true, source: 'list' });
+    const fake = nearMiss(w, dictionary);
+    if (fake) add({ id: `${validPrefix}${fake}`, kind: 'valid', word: fake, answer: false, source: 'list' });
   }
   return [...cards.values()];
 }

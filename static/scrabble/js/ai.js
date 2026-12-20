@@ -162,58 +162,151 @@ export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = Infi
   }
 
   const moves = [];
+  const seenSingleMoves = new Set();
   const empty = isBoardEmpty(board);
+  const blanksInRack = rack.filter((t) => t.isBlank);
+  const realByLetter = new Map();
+  for (const t of rack) {
+    if (!t.isBlank) {
+      let arr = realByLetter.get(t.letter);
+      if (!arr) { arr = []; realByLetter.set(t.letter, arr); }
+      arr.push(t);
+    }
+  }
 
-  function buildPlacements(word, sr, sc, dr, dc) {
-    const usedIds = new Set();
-    const placements = [];
+  // Generate placement variants for a candidate word. Normally returns a single placement;
+  // when a word repeats a letter for which the rack holds BOTH real tile(s) and a blank,
+  // also generates alternate real-vs-blank assignments so higher-scoring DL/TL/cross-word
+  // placements are never missed.
+  function buildPlacementVariants(word, sr, sc, dr, dc) {
+    const slots = [];
+    const byChar = new Map();
     for (let i = 0; i < word.length; i++) {
       const r = sr + dr * i;
       const c = sc + dc * i;
       if (board[r][c] !== null) continue;
       const ch = word[i];
-      let tile = rack.find((t) => !t.isBlank && t.letter === ch && !usedIds.has(t.id));
-      let assignedLetter;
-      if (!tile) {
-        tile = rack.find((t) => t.isBlank && !usedIds.has(t.id));
-        assignedLetter = ch;
-      }
-      if (!tile) return null;
-      usedIds.add(tile.id);
-      placements.push({
-        row: r,
-        col: c,
-        tileId: tile.id,
-        assignedLetter,
-        tile: assignedLetter ? { ...tile, assignedLetter } : tile,
-      });
+      const idx = slots.length;
+      slots.push({ row: r, col: c, ch });
+      let list = byChar.get(ch);
+      if (!list) { list = []; byChar.set(ch, list); }
+      list.push(idx);
     }
-    if (placements.length === 0) return null;
-    return { placements, usedIds };
+    if (slots.length === 0) return [];
+
+    // Check if any repeated letter mixes real tiles and blanks
+    const ambigChars = [];
+    for (const [ch, idxs] of byChar.entries()) {
+      const realCount = realByLetter.get(ch)?.length || 0;
+      if (realCount > 0 && realCount < idxs.length) ambigChars.push(ch);
+    }
+
+    const buildOne = (blankSlotSet) => {
+      const usedIds = new Set();
+      const placements = [];
+      for (let s = 0; s < slots.length; s++) {
+        const { row, col, ch } = slots[s];
+        let tile = null;
+        let assignedLetter;
+        if (!blankSlotSet?.has(s)) {
+          const reals = realByLetter.get(ch);
+          if (reals) tile = reals.find((t) => !usedIds.has(t.id)) || null;
+        }
+        if (!tile) {
+          tile = blanksInRack.find((t) => !usedIds.has(t.id)) || null;
+          assignedLetter = ch;
+        }
+        if (!tile) return null;
+        usedIds.add(tile.id);
+        placements.push({
+          row,
+          col,
+          tileId: tile.id,
+          assignedLetter,
+          tile: assignedLetter ? { ...tile, assignedLetter } : tile,
+        });
+      }
+      return { placements, usedIds };
+    };
+
+    if (ambigChars.length === 0) {
+      const single = buildOne(null);
+      return single ? [single] : [];
+    }
+
+    // Enumerate which occurrence(s) of each ambiguous letter receive a blank (small: <= 2 blanks total)
+    let combos = [new Set()];
+    for (const ch of ambigChars) {
+      const idxs = byChar.get(ch);
+      const blanksNeeded = idxs.length - (realByLetter.get(ch)?.length || 0);
+      const nextCombos = [];
+      const choose = (start, need, picked) => {
+        if (need === 0) {
+          for (const base of combos) {
+            const s = new Set(base);
+            for (const p of picked) s.add(p);
+            nextCombos.push(s);
+          }
+          return;
+        }
+        for (let j = start; j <= idxs.length - need; j++) {
+          picked.push(idxs[j]);
+          choose(j + 1, need - 1, picked);
+          picked.pop();
+        }
+      };
+      choose(0, blanksNeeded, []);
+      combos = nextCombos;
+    }
+
+    const variants = [];
+    for (const bs of combos) {
+      const built = buildOne(bs);
+      if (built) variants.push(built);
+    }
+    return variants;
   }
 
   function recordCandidate(word, sr, sc, dr, dc) {
-    const built = buildPlacements(word, sr, sc, dr, dc);
-    if (!built) return;
-    const evalRes = validateAndScoreMove(board, built.placements);
-    if (!evalRes.valid) return;
+    const variants = buildPlacementVariants(word, sr, sc, dr, dc);
+    if (variants.length === 0) return;
+
+    let bestBuilt = null;
+    let bestEval = null;
+    for (const built of variants) {
+      const evalRes = validateAndScoreMove(board, built.placements);
+      if (!evalRes.valid) continue;
+      if (!bestEval || evalRes.totalScore > bestEval.totalScore) {
+        bestBuilt = built;
+        bestEval = evalRes;
+      }
+    }
+    if (!bestBuilt || !bestEval) return;
+
+    // Deduplicate single-tile double-hook plays emitted in both row and column passes
+    if (bestBuilt.placements.length === 1) {
+      const p = bestBuilt.placements[0];
+      const key = `${p.row},${p.col}:${p.tileId}:${p.assignedLetter || ''}`;
+      if (seenSingleMoves.has(key)) return;
+      seenSingleMoves.add(key);
+    }
 
     let keptBlank = 0;
     let keptS = 0;
     for (const t of rack) {
-      if (built.usedIds.has(t.id)) continue;
+      if (bestBuilt.usedIds.has(t.id)) continue;
       if (t.isBlank) keptBlank++;
       else if (t.letter === 'S') keptS++;
     }
 
     moves.push({
       word,
-      score: evalRes.totalScore,
-      isBingo: evalRes.isBingo,
-      usedCount: built.placements.length,
+      score: bestEval.totalScore,
+      isBingo: bestEval.isBingo,
+      usedCount: bestBuilt.placements.length,
       keptBlank,
       keptS,
-      placements: built.placements.map((p) => ({
+      placements: bestBuilt.placements.map((p) => ({
         row: p.row,
         col: p.col,
         tileId: p.tileId,
@@ -262,9 +355,9 @@ export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = Infi
   const crossH = computeCrossChecks(board, 0, 1, dictionary);
   const crossV = computeCrossChecks(board, 1, 0, dictionary);
 
-  // Interleave rows and columns from center outward so time-budget cutoff never favors one axis
+  // Interleave rows and columns (center + Triple-Word edges early so time-budget never starves TWs)
   const lineTasks = [];
-  const order = [7, 6, 8, 5, 9, 4, 10, 3, 11, 2, 12, 1, 13, 0, 14];
+  const order = [7, 0, 14, 6, 8, 5, 9, 4, 10, 3, 11, 2, 12, 1, 13];
   for (const idx of order) {
     lineTasks.push({ dr: 0, dc: 1, lineIdx: idx, crossChecks: crossH });
     lineTasks.push({ dr: 1, dc: 0, lineIdx: idx, crossChecks: crossV });

@@ -131,6 +131,10 @@ export class LanMode {
   _handleLanDisconnect() {
     const kind = this.localKind;
     if (kind !== 'lan-host' && kind !== 'lan-guest') return;
+    if (this.canonicalState?.status === 'finished' || this.view?.status === 'finished') {
+      this.showToast('Peer disconnected');
+      return;
+    }
     this.showToast('LAN disconnected — re-pair to continue');
     if (kind === 'lan-host' && this.canonicalState) {
       // Saved match keeps the game; re-pair resumes it

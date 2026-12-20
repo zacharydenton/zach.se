@@ -36,14 +36,14 @@ body {
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  -moz-font-feature-settings: "liga" on;
+  font-feature-settings: "liga" 1;
   line-height: @line-height-base;
   min-height: 100vh;
 }
 
 a {
   color: @link-color;
-  text-decoration-skip: ink;
+  text-decoration-skip-ink: auto;
 
   &:hover {
     color: @link-color-hover;
@@ -78,11 +78,8 @@ hr {
 
 code, kbd, pre, samp {
   font-family: @font-family-monospace;
-  hyphens: none;
-}
-
-code, kbd, pre, samp {
   font-size: @scale-down-1;
+  hyphens: none;
 }
 
 pre {
@@ -98,13 +95,13 @@ pre {
     font-size: 1em;
   }
 
-  .sourceLine { color: @foreground; }
-  .cf, .kw, .im, .bu { color: @keyword; }
+  .sourceLine, code > span { color: @foreground; }
+  .cf, .kw, .im, .bu, .pp, .ex { color: @keyword; }
   .dt { color: @datatype; }
   .dv, .bn, .fl { color: @number; }
   .ch, .st { color: @string; }
   .co { color: @comment; }
-  .ot, .op { color: @other; }
+  .ot, .op, .at { color: @other; }
   .fu { color: @keyword; }
   .al, .er { color: @error; }
 }
@@ -210,6 +207,12 @@ figure {
   will-change: transform;
   animation: rotate 90s infinite linear;
   animation-direction: alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .space, .circle {
+    animation: none;
+  }
 }
 
 @keyframes rotate {

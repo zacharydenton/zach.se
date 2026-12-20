@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Dictionary, gunzipToString, decodeFrontCoded } from '../../static/scrabble/js/dictionary.js';
-import { createGame, serializeForPlayer, applyPass, applySwap } from '../../static/scrabble/js/game.js';
+import { createGame, serializeForPlayer, applyPass, applySwap, seededRng } from '../../static/scrabble/js/game.js';
 import { validateGameState } from '../../static/scrabble/js/state-schema.js';
 import { applyAction } from '../../static/scrabble/js/replay.js';
 import { chooseAiAction } from '../../static/scrabble/js/ai.js';
@@ -117,22 +117,42 @@ test('analysis: boards rebuilt from history match the real board; unseen tiles a
   assert.equal(u.vowels + u.consonants + u.blanks, u.total);
 });
 
-test('analysis: challenged-off plays are removed when rebuilding boards', () => {
-  let s = Object.assign(createGame({ roomId: 'ABCD-EFGH', mode: 'challenge' }), { guestJoined: true });
-  const rack = s.players[s.turn].rack;
-  const t0 = rack.find((t) => !t.isBlank), t1 = rack.find((t) => !t.isBlank && t !== t0);
-  const phony = applyAction(s, { type: 'PLAY', playerIndex: s.turn, placements: [
-    { row: 7, col: 7, tileId: t0.id }, { row: 7, col: 8, tileId: t1.id },
-  ] }, { dictionary: collins });
+test('analysis: challenged-off plays are removed when rebuilding boards and excluded from metrics', () => {
+  // Deterministic phony: force a known invalid 2-letter play ('QZ') so challenge_success always runs
+  let s = Object.assign(createGame({ roomId: 'ABCD-EFGH', mode: 'challenge', rng: seededRng('challenge-phony-1') }), {
+    guestJoined: true,
+  });
+  const me = s.turn;
+  const pullLetter = (ch) => {
+    const inRack = s.players[me].rack.find((t) => !t.isBlank && t.letter === ch);
+    if (inRack) return inRack;
+    const bagIdx = s.bag.findIndex((t) => !t.isBlank && t.letter === ch);
+    const [fromBag] = s.bag.splice(bagIdx, 1);
+    const swapOut = s.players[me].rack.find((t) => t.letter !== 'Q' && t.letter !== 'Z');
+    s.players[me].rack = s.players[me].rack.filter((t) => t.id !== swapOut.id);
+    s.bag.push(swapOut);
+    s.players[me].rack.push(fromBag);
+    return fromBag;
+  };
+  const qTile = pullLetter('Q');
+  const zTile = pullLetter('Z');
+  const phony = applyAction(s, {
+    type: 'PLAY',
+    playerIndex: me,
+    placements: [{ row: 7, col: 7, tileId: qTile.id }, { row: 7, col: 8, tileId: zTile.id }],
+  }, { dictionary: collins });
   assert.ok(phony.ok, phony.error);
   s = phony.state;
   const ch = applyAction(s, { type: 'CHALLENGE', playerIndex: s.turn }, { dictionary: collins });
   assert.ok(ch.ok);
-  if (ch.state.history.at(-1).type === 'challenge_success') {
-    assert.equal(boardsFromHistory(ch.state.history).final.flat().filter(Boolean).length, 0);
-  } else {
-    assert.equal(boardsFromHistory(ch.state.history).final.flat().filter(Boolean).length, 2);
-  }
+  assert.equal(ch.state.history.at(-1).type, 'challenge_success');
+  assert.equal(boardsFromHistory(ch.state.history).final.flat().filter(Boolean).length, 0);
+  // Challenged-off phony play must contribute 0 points to pointsPerTurn and review summary
+  assert.equal(pointsPerTurn(ch.state.history, me), 0);
+  const rev = reviewGame(ch.state.history, collins, { timeBudgetMs: 1000 });
+  assert.equal(rev[0].challengedOff, true);
+  assert.equal(rev[0].played.score, 0);
+  assert.equal(summarizeReview(rev, me).played, 0);
 });
 
 test('review: best plays are at least as good as played moves; summary adds up', () => {
@@ -590,4 +610,46 @@ test('replay links: random ids, and the shared copy carries no room code', () =>
   assert.equal(copy.gameId, g.gameId);
   assert.equal(validateGameState(copy), true);
   assert.equal(g.roomId, 'RLU5-K2KR'); // original untouched
+});
+
+test('study: filters cross-lexicon missed bingos and scopes card IDs when lexicon is given', () => {
+  // Find a 7-letter Collins-only word not in NWL
+  let collinsOnly7 = null;
+  for (const w of collins.words) {
+    if (w.length === 7 && !nwl.isValidWord(w)) { collinsOnly7 = w; break; }
+  }
+  assert.ok(collinsOnly7);
+  const archive = [{
+    myIndex: 0,
+    state: { history: [] },
+    review: [{ playerIndex: 0, rack: collinsOnly7, best: { word: collinsOnly7, isBingo: true }, played: { isBingo: false } }],
+  }];
+  const nwlCards = buildCards({ dictionary: nwl, archive, lexicon: 'nwl' });
+  assert.equal(nwlCards.some((c) => c.kind === 'anagram' && c.answer === collinsOnly7), false);
+  assert.ok(nwlCards.some((c) => c.id === 'valid:nwl:OK' && c.answer === true));
+  const collinsCards = buildCards({ dictionary: collins, archive, lexicon: 'collins' });
+  assert.ok(collinsCards.some((c) => c.kind === 'anagram' && c.answer === collinsOnly7));
+  assert.ok(collinsCards.some((c) => c.id === 'valid:collins:EE' && c.answer === true));
+});
+
+test('storage resilience: handles blocked localStorage getter and corrupt JSON shapes', () => {
+  assert.deepEqual(loadProgress({ getItem: () => '{"results":null}' }), { results: {} });
+  assert.deepEqual(loadProgress({ getItem: () => '{"results":[]}' }), { results: {} });
+  assert.equal(starsFor(10, 0), 0);
+  const loaded = loadGames((e) => e, { getItem: () => '{"version":1,"games":[]}', setItem() {}, removeItem() {} });
+  assert.deepEqual(loaded, {});
+  // Blocked globalThis.localStorage getter must not throw
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    get() { throw new DOMException('Blocked', 'SecurityError'); },
+    configurable: true,
+  });
+  try {
+    assert.deepEqual(loadProgress(), { results: {} });
+    assert.deepEqual(loadStudy(), { cards: {}, rejected: [] });
+    assert.deepEqual(loadGames((e) => e), {});
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'localStorage', origDesc);
+    else delete globalThis.localStorage;
+  }
 });

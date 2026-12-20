@@ -84,7 +84,7 @@ export function scorePuzzleMove(board, placements, dictionary) {
 
 /** 1-5 stars for a score against the puzzle's best. */
 export function starsFor(score, best) {
-  if (!score) return 0;
+  if (!score || !best || best <= 0) return 0;
   const ratio = score / best;
   if (ratio >= 1) return 5;
   if (ratio >= 0.85) return 4;
@@ -104,23 +104,33 @@ export function shareText(number, score, best) {
 
 // ---------- Progress (localStorage) ----------
 
-export function loadProgress(storage = globalThis.localStorage) {
+function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadProgress(storage = defaultStorage()) {
   try {
     const raw = JSON.parse(storage?.getItem(STORAGE_KEY) || '{}');
-    return raw && typeof raw.results === 'object' ? raw : { results: {} };
+    return raw && raw.results && typeof raw.results === 'object' && !Array.isArray(raw.results)
+      ? raw
+      : { results: {} };
   } catch {
     return { results: {} };
   }
 }
 
-function saveProgress(progress, storage = globalThis.localStorage) {
+function saveProgress(progress, storage = defaultStorage()) {
   try {
     storage?.setItem(STORAGE_KEY, JSON.stringify(progress));
   } catch { /* ignore */ }
 }
 
 /** Record an attempt; keeps the best score and its words. Returns the day's result. */
-export function recordAttempt(date, { score, words }, storage = globalThis.localStorage) {
+export function recordAttempt(date, { score, words }, storage = defaultStorage()) {
   const progress = loadProgress(storage);
   const prev = progress.results[date] || { best: 0, words: [], attempts: 0, revealed: false };
   const next = { ...prev, attempts: prev.attempts + 1 };
@@ -133,7 +143,7 @@ export function recordAttempt(date, { score, words }, storage = globalThis.local
   return next;
 }
 
-export function markRevealed(date, storage = globalThis.localStorage) {
+export function markRevealed(date, storage = defaultStorage()) {
   const progress = loadProgress(storage);
   const prev = progress.results[date] || { best: 0, words: [], attempts: 0 };
   progress.results[date] = { ...prev, revealed: true };

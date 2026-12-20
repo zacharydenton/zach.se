@@ -6,9 +6,24 @@
       "headers": [{
         "key": "Cache-Control",
         "value": "no-cache"
+      }, {
+        "key": "X-Content-Type-Options",
+        "value": "nosniff"
+      }, {
+        "key": "Referrer-Policy",
+        "value": "strict-origin-when-cross-origin"
+      }, {
+        "key": "X-Frame-Options",
+        "value": "SAMEORIGIN"
       }]
     }, {
-      "source": "**/*.@(jpg|jpeg|png|gif|svg|webp|ico|woff|woff2|ttf|otf|eot)",
+      "source": "**/*.@(jpg|jpeg|png|gif|svg|webp|ico)",
+      "headers": [{
+        "key": "Cache-Control",
+        "value": "public, max-age=86400, stale-while-revalidate=604800"
+      }]
+    }, {
+      "source": "**/*.@(woff|woff2|ttf|otf|eot)",
       "headers": [{
         "key": "Cache-Control",
         "value": "public, max-age=2628000, immutable"

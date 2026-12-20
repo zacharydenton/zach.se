@@ -497,8 +497,12 @@ try {
   }
 } catch (e) {
   results.push('ERROR ' + (e.stack || e).toString().split('\n').slice(0, 3).join(' | '));
+  process.exitCode = 1;
 } finally {
   console.log(results.join('\n'));
   console.log('page errors:', errors.length ? errors : 'none');
+  if (results.some((r) => r.startsWith('FAIL ') || r.startsWith('ERROR ')) || errors.length > 0) {
+    process.exitCode = 1;
+  }
   await browser.close();
 }

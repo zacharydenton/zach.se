@@ -32,7 +32,7 @@ export class SoundFX {
     else if (kind === 'submit') navigator.vibrate?.([14, 24, 14]);
 
     const ctx = this._ensureCtx();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== 'running') return;
 
     const now = ctx.currentTime;
     if (kind === 'place' || kind === 'select') {

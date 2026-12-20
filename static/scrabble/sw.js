@@ -1,6 +1,6 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v37';
+const CACHE_NAME = 'zach-scrabble-v38';
 
 // The app cannot run offline without every one of these: install fails (keeping the previous
 // worker and its cache) unless all of them were fetched fresh.
@@ -131,8 +131,11 @@ self.addEventListener('fetch', (event) => {
 
   // Network-first for HTML/CSS/JS so updates always land online, falling back to cache offline
   const isNavigate = req.mode === 'navigate';
+  const netReq = req.cache === 'only-if-cached' && req.mode !== 'same-origin'
+    ? req
+    : new Request(req, { cache: 'no-cache' });
   event.respondWith(
-    fetch(req)
+    fetch(netReq)
       .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
@@ -187,13 +190,13 @@ self.addEventListener('push', (event) => {
 
 // ---------- Home-screen badge: games waiting on you (shared with the app via IndexedDB kv) ----------
 
-function kvStore(mode, fn) {
-  return new Promise((resolve) => {
+async function markTurn(roomId) {
+  const games = await new Promise((resolve) => {
     let req;
     try {
       req = indexedDB.open('zach-scrabble', 1);
     } catch {
-      resolve(null);
+      resolve([`room:${roomId}`]);
       return;
     }
     req.onupgradeneeded = () => {
@@ -203,28 +206,29 @@ function kvStore(mode, fn) {
       }
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
     };
-    req.onerror = () => resolve(null);
+    req.onerror = () => resolve([`room:${roomId}`]);
     req.onsuccess = () => {
       const db = req.result;
       try {
-        const tx = db.transaction('kv', mode);
-        const out = fn(tx.objectStore('kv'));
-        tx.oncomplete = () => { db.close(); resolve(out?.result ?? null); };
-        tx.onerror = () => { db.close(); resolve(null); };
+        const tx = db.transaction('kv', 'readwrite');
+        const store = tx.objectStore('kv');
+        let next = [`room:${roomId}`];
+        const getReq = store.get('myTurnGames');
+        getReq.onsuccess = () => {
+          const cur = getReq.result;
+          next = Array.isArray(cur) ? cur.filter((k) => typeof k === 'string') : [];
+          const key = `room:${roomId}`;
+          if (!next.includes(key)) next.push(key);
+          store.put(next, 'myTurnGames');
+        };
+        tx.oncomplete = () => { db.close(); resolve(next); };
+        tx.onerror = tx.onabort = () => { db.close(); resolve(next); };
       } catch {
         db.close();
-        resolve(null);
+        resolve([`room:${roomId}`]);
       }
     };
   });
-}
-
-async function markTurn(roomId) {
-  const current = await kvStore('readonly', (store) => store.get('myTurnGames'));
-  const games = Array.isArray(current) ? current.filter((k) => typeof k === 'string') : [];
-  const key = `room:${roomId}`;
-  if (!games.includes(key)) games.push(key);
-  await kvStore('readwrite', (store) => store.put(games, 'myTurnGames'));
   try {
     if (self.navigator.setAppBadge) await self.navigator.setAppBadge(games.length);
   } catch { /* unsupported */ }
@@ -238,11 +242,14 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl = sanitizeSameOriginUrl(event.notification.data?.url);
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
       for (const client of clients) {
         if (client.url.includes('/scrabble') && 'focus' in client) {
-          if (targetUrl && client.url !== targetUrl && 'navigate' in client) {
-            return client.navigate(targetUrl).then((c) => c?.focus?.());
+          if (targetUrl && client.url !== targetUrl) {
+            if ('navigate' in client) {
+              await client.navigate(targetUrl).catch(() => {});
+            }
+            client.postMessage({ type: 'open', url: targetUrl });
           }
           return client.focus();
         }

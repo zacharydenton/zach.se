@@ -87,8 +87,26 @@ export function rankMoves(board, rack, dictionary, { timeBudgetMs = 3000 } = {})
  * Review every turn of a finished game. For each play/swap/pass: what was played and the best play.
  * onProgress(done, total) is called after each analysed turn.
  */
+/** Return the Set of history indices for `play` entries that were subsequently challenged off. */
+function challengedOffPlayIndices(history) {
+  const reverted = new Set();
+  const list = history || [];
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (e.type !== 'challenge_success') continue;
+    for (let j = i - 1; j >= 0; j--) {
+      if (list[j].type === 'play' && list[j].playerIndex === e.targetIndex && !reverted.has(j)) {
+        reverted.add(j);
+        break;
+      }
+    }
+  }
+  return reverted;
+}
+
 export function reviewGame(history, dictionary, { onProgress, timeBudgetMs = 3000 } = {}) {
   const { before } = boardsFromHistory(history);
+  const reverted = challengedOffPlayIndices(history);
   const turns = history
     .map((entry, i) => ({ entry, i }))
     .filter(({ entry }) => ['play', 'swap', 'pass'].includes(entry.type) && typeof entry.rackBefore === 'string');
@@ -96,15 +114,22 @@ export function reviewGame(history, dictionary, { onProgress, timeBudgetMs = 300
   turns.forEach(({ entry, i }, n) => {
     const rack = rackFromLetters(entry.rackBefore);
     const best = rankMoves(before[i], rack, dictionary, { timeBudgetMs })[0] || null;
-    const played = entry.type === 'play' ? entry.score : 0;
+    const wasReverted = entry.type === 'play' && reverted.has(i);
+    const played = entry.type === 'play' && !wasReverted ? entry.score : 0;
     out.push({
       index: i,
       seq: entry.seq,
       playerIndex: entry.playerIndex,
       type: entry.type,
       rack: entry.rackBefore,
+      challengedOff: wasReverted,
       played: entry.type === 'play'
-        ? { words: entry.words, score: entry.score, isBingo: Boolean(entry.isBingo), placements: entry.placements }
+        ? {
+            words: entry.words,
+            score: wasReverted ? 0 : entry.score,
+            isBingo: wasReverted ? false : Boolean(entry.isBingo),
+            placements: entry.placements,
+          }
         : null,
       best: best
         ? {
@@ -131,10 +156,11 @@ export function summarizeReview(turns, playerIndex) {
   let played = 0, best = 0, bingosAvailable = 0, bingosFound = 0;
   for (const t of turns) {
     if (t.playerIndex !== playerIndex) continue;
-    played += t.played?.score || 0;
-    best += Math.max(t.best?.score || 0, t.played?.score || 0);
+    const pScore = t.challengedOff ? 0 : (t.played?.score || 0);
+    played += pScore;
+    best += Math.max(t.best?.score || 0, pScore);
     if (t.best?.isBingo) bingosAvailable++;
-    if (t.played?.isBingo) bingosFound++;
+    if (!t.challengedOff && t.played?.isBingo) bingosFound++;
   }
   return {
     played,
@@ -147,14 +173,17 @@ export function summarizeReview(turns, playerIndex) {
 
 /**
  * A player's points per turn in one game (their scored plays ÷ their turns, swaps and passes included).
- * Returns null when they had no turns.
+ * Challenged-off phony plays count as 0 points. Returns null when they had no turns.
  */
 export function pointsPerTurn(history, playerIndex) {
+  const reverted = challengedOffPlayIndices(history);
   let points = 0, turns = 0;
-  for (const h of history || []) {
+  const list = history || [];
+  for (let i = 0; i < list.length; i++) {
+    const h = list[i];
     if (h.playerIndex !== playerIndex || !['play', 'swap', 'pass'].includes(h.type)) continue;
     turns++;
-    if (h.type === 'play') points += h.score || 0;
+    if (h.type === 'play' && !reverted.has(i)) points += h.score || 0;
   }
   return turns ? points / turns : null;
 }

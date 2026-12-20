@@ -84,14 +84,11 @@ function makeRng(seed = 42) {
   };
 }
 
-let loadedDict;
+const loadedDict = new Dictionary(
+  decodeFrontCoded(await gunzipToString(new Uint8Array(await fs.readFile(WORDS_GZ_PATH))))
+);
 
 test('Dictionary: decompresses words.gz and validates SOWPODS words', async () => {
-  const rawGz = await fs.readFile(WORDS_GZ_PATH);
-  const encoded = await gunzipToString(new Uint8Array(rawGz));
-  const words = decodeFrontCoded(encoded);
-  loadedDict = new Dictionary(words);
-
   assert.ok(loadedDict.isLoaded());
   assert.ok(loadedDict.size > 250000, `Expected >250k words, got ${loadedDict.size}`);
   for (const valid of ['AA', 'QI', 'ZA', 'XI', 'DA', 'FE', 'SCRABBLE', 'QUARTZ', 'COLOUR', 'COLOR']) {
@@ -250,8 +247,7 @@ test('Game Engine: Auto-validate, Swap, Pass endgame, and Guest serialization pr
       { row: 7, col: 7, tileId: 200 },
       { row: 7, col: 8, tileId: 202 },
     ],
-    loadedDict,
-    rng
+    loadedDict
   );
   assert.equal(badRes.ok, false);
   assert.match(badRes.error, /Not in dictionary/);
@@ -264,8 +260,7 @@ test('Game Engine: Auto-validate, Swap, Pass endgame, and Guest serialization pr
       { row: 7, col: 7, tileId: 200 },
       { row: 7, col: 8, tileId: 201 },
     ],
-    loadedDict,
-    rng
+    loadedDict
   );
   assert.equal(okRes.ok, true);
   state = okRes.state;

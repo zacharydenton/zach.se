@@ -259,7 +259,9 @@ export function validateAndScoreMove(board, placements) {
  * Validate dictionary membership for words returned by validateAndScoreMove.
  */
 export function findInvalidWords(words, dictionary) {
-  if (!dictionary || !dictionary.isLoaded()) return [];
+  if (!dictionary || !dictionary.isLoaded()) {
+    return words.map((w) => w.word);
+  }
   const invalid = [];
   for (const w of words) {
     if (!dictionary.isValidWord(w.word)) {

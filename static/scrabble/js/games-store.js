@@ -16,10 +16,20 @@ export function gameKey({ role, roomId }) {
   return null;
 }
 
+function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function readRaw(storage) {
   try {
     const raw = JSON.parse(storage?.getItem(KEY) || 'null');
-    return raw && typeof raw === 'object' && raw.games && typeof raw.games === 'object' ? raw.games : {};
+    return raw && typeof raw === 'object' && raw.games && typeof raw.games === 'object' && !Array.isArray(raw.games)
+      ? raw.games
+      : {};
   } catch {
     return {};
   }
@@ -28,22 +38,26 @@ function readRaw(storage) {
 function writeRaw(games, storage) {
   try {
     storage?.setItem(KEY, JSON.stringify({ version: 1, games }));
-  } catch { /* quota or private mode: ignore */ }
+    return true;
+  } catch { /* quota or private mode: ignore */
+    return false;
+  }
 }
 
 /**
  * All saved games, keyed by slot. `validate(entry)` returns a cleaned entry or null (dropped).
  * The single save from older versions is moved in once.
  */
-export function loadGames(validate, storage = globalThis.localStorage) {
+export function loadGames(validate, storage = defaultStorage()) {
   const games = readRaw(storage);
   let changed = false;
+  let migratedLegacy = false;
   try {
     const legacy = JSON.parse(storage?.getItem(LEGACY_KEY) || 'null');
     if (legacy) {
       const key = gameKey(legacy);
       if (key && !games[key]) games[key] = legacy;
-      storage.removeItem(LEGACY_KEY);
+      migratedLegacy = true;
       changed = true;
     }
   } catch {
@@ -55,12 +69,14 @@ export function loadGames(validate, storage = globalThis.localStorage) {
     if (clean) out[key] = clean;
     else changed = true;
   }
-  if (changed) writeRaw(out, storage);
+  if (changed && writeRaw(out, storage) && migratedLegacy) {
+    try { storage?.removeItem(LEGACY_KEY); } catch { /* ignore */ }
+  }
   return out;
 }
 
 /** Save one game (replacing its slot). Keeps at most MAX_ONLINE_GAMES online rooms (oldest dropped). */
-export function saveGame(entry, storage = globalThis.localStorage) {
+export function saveGame(entry, storage = defaultStorage()) {
   const key = gameKey(entry);
   if (!key) return;
   const games = readRaw(storage);
@@ -71,7 +87,7 @@ export function saveGame(entry, storage = globalThis.localStorage) {
   writeRaw(games, storage);
 }
 
-export function removeGame(key, storage = globalThis.localStorage) {
+export function removeGame(key, storage = defaultStorage()) {
   if (!key) return;
   const games = readRaw(storage);
   if (!(key in games)) return;

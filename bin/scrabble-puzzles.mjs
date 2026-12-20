@@ -35,10 +35,15 @@ if (isMainThread) {
   };
   const start = opt('--start', '2026-12-01');
   const days = Number(opt('--days', 760));
-  const threads = Math.max(1, Number(opt('--threads', os.availableParallelism?.() || os.cpus().length)));
+  if (!Number.isInteger(days) || days < 1) {
+    throw new Error(`--days must be a positive integer (got ${days})`);
+  }
+  const rawThreads = Number(opt('--threads', os.availableParallelism?.() || os.cpus().length));
+  const threads = Math.max(1, Math.min(days, Number.isFinite(rawThreads) ? Math.floor(rawThreads) : 1));
   const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
 
-  const chunks = Array.from({ length: threads }, (_, t) => dates.filter((_, i) => i % threads === t));
+  const chunks = Array.from({ length: threads }, (_, t) => dates.filter((_, i) => i % threads === t))
+    .filter((c) => c.length > 0);
   const t0 = Date.now();
   let done = 0;
   const results = await Promise.all(chunks.map((chunk) => new Promise((resolve, reject) => {
@@ -113,27 +118,28 @@ if (isMainThread) {
         const moves = rankMoves(s.board, rack);
         const best = moves[0];
         if (turn >= target && best && s.bag.length >= 7) {
-          const close = moves.filter((m) => m.score >= best.score * 0.75).length;
-          if (best.score >= 40 && close >= 3) {
+          if (best.score >= 40) {
             const letterOf = (id) => rack.find((t) => t.id === id).letter;
             const seen = new Set();
-            const top = [];
+            const distinct = [];
             for (const m of moves) {
               const cm = compactMove(s.board, { ...m, rackLetter: letterOf });
               const key = `${cm.w}:${cm.r}:${cm.c}:${cm.d}`;
               if (seen.has(key)) continue;
               seen.add(key);
-              top.push(cm);
-              if (top.length === 5) break;
+              distinct.push(cm);
             }
-            return {
-              d: date,
-              b: boardString(s.board),
-              r: rack.map((t) => (t.isBlank ? '_' : t.letter)).join(''),
-              n: s.bag.length,
-              best: best.score,
-              top,
-            };
+            const close = distinct.filter((m) => m.s >= best.score * 0.75).length;
+            if (close >= 3) {
+              return {
+                d: date,
+                b: boardString(s.board),
+                r: rack.map((t) => (t.isBlank ? '_' : t.letter)).join(''),
+                n: s.bag.length,
+                best: best.score,
+                top: distinct.slice(0, 5),
+              };
+            }
           }
         }
         const res = best ? applyPlay(s, s.turn, best.placements, both) : applyPass(s, s.turn);

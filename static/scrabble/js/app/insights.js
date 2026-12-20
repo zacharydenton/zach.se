@@ -52,15 +52,19 @@ export class Insights {
       this.hintBtn.disabled = true;
       try {
         const moves = await findBestMoves(this.view.board, this.view.myRack, lexiconOf(this.view), 1);
-        if (this.hintState?.key !== key) return;
+        const curKey = this.view ? `${this.view.gameId}:${this.view.seq}:${this.view.myIndex}` : null;
+        if (this.hintState?.key !== key || curKey !== key) return;
         this.hintState.best = moves[0] || null;
       } catch {
-        this.showToast('Hint unavailable');
-        this.hintState = null;
+        if (this.hintState?.key === key) {
+          this.showToast('Hint unavailable');
+          this.hintState = null;
+        }
         return;
       } finally {
         this.hintBtn.disabled = false;
       }
+      if (!this.view) return;
       this.hintsUsed.set(this.view.gameId, (this.hintsUsed.get(this.view.gameId) || 0) + 1);
     }
     const { best } = this.hintState;

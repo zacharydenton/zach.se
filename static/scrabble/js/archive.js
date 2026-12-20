@@ -22,8 +22,17 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { dbPromise = null; };
+      db.onversionchange = () => {
+        try { db.close(); } catch { /* ignore */ }
+        dbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('IndexedDB blocked'));
   });
   dbPromise.catch(() => { dbPromise = null; });
   return dbPromise;
@@ -48,14 +57,24 @@ function run(storeName, mode, fn) {
  */
 export async function archiveGame(entry) {
   if (!entry?.gameId || !entry.state) return;
-  const prev = await getArchivedGame(entry.gameId).catch(() => null);
-  const record = {
-    ...prev,
-    ...entry,
-    finishedAt: prev?.finishedAt || entry.finishedAt || Date.now(),
-    hintsUsed: Math.max(prev?.hintsUsed || 0, entry.hintsUsed || 0),
-  };
-  await run('games', 'readwrite', (store) => store.put(record));
+  await openDb().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction('games', 'readwrite');
+    const store = tx.objectStore('games');
+    const getReq = store.get(entry.gameId);
+    getReq.onsuccess = () => {
+      const prev = getReq.result || null;
+      const record = {
+        ...prev,
+        ...entry,
+        finishedAt: prev?.finishedAt || entry.finishedAt || Date.now(),
+        hintsUsed: Math.max(prev?.hintsUsed || 0, entry.hintsUsed || 0),
+      };
+      store.put(record);
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  }));
   await pruneArchive();
 }
 
@@ -78,23 +97,46 @@ export function listArchivedGames(limit = MAX_GAMES) {
     };
     tx.oncomplete = () => resolve(out);
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   }));
 }
 
-/** Merge extra fields (e.g. a computed review) into an archived game. */
+/** Merge extra fields (e.g. a computed review) into an archived game atomically. */
 export async function updateArchivedGame(gameId, patch) {
-  const prev = await getArchivedGame(gameId);
-  if (!prev) return;
-  await run('games', 'readwrite', (store) => store.put({ ...prev, ...patch }));
+  await openDb().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction('games', 'readwrite');
+    const store = tx.objectStore('games');
+    const getReq = store.get(gameId);
+    getReq.onsuccess = () => {
+      const prev = getReq.result;
+      if (!prev) return;
+      store.put({ ...prev, ...patch });
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  }));
 }
 
 async function pruneArchive() {
-  const all = await listArchivedGames(Infinity);
-  const stale = all.slice(MAX_GAMES);
-  if (stale.length === 0) return;
-  await run('games', 'readwrite', (store) => {
-    for (const g of stale) store.delete(g.gameId);
-  });
+  const count = await run('games', 'readonly', (store) => store.count());
+  if (count <= MAX_GAMES) return;
+  await openDb().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction('games', 'readwrite');
+    const store = tx.objectStore('games');
+    const req = store.index('finishedAt').openKeyCursor(null, 'prev');
+    let seen = 0;
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      seen++;
+      if (seen > MAX_GAMES) store.delete(cursor.primaryKey);
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  }));
 }
 
 export function kvGet(key) {

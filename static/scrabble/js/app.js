@@ -76,6 +76,20 @@ class ScrabbleApp {
     });
     navigator.serviceWorker?.addEventListener?.('message', (e) => {
       if (e.data?.type === 'turn') this._refreshRemoteGames({ force: true });
+      else if (e.data?.type === 'open' && typeof e.data.url === 'string') {
+        try {
+          const u = new URL(e.data.url, window.location.href);
+          if (u.origin === window.location.origin && u.hash && u.hash !== window.location.hash) {
+            window.location.hash = u.hash;
+          } else {
+            this._handleHashNavigation();
+          }
+        } catch { /* ignore */ }
+      }
+    });
+    window.addEventListener('hashchange', () => this._handleHashNavigation());
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') this._closeTopModal();
     });
 
     this._bindDom();
@@ -564,6 +578,28 @@ class ScrabbleApp {
     };
     this.callPip.addEventListener('pointerup', endDrag);
     this.callPip.addEventListener('pointercancel', endDrag);
+
+    window.addEventListener('resize', () => this._clampCallPip());
+  }
+
+  _clampCallPip() {
+    if (!this.callPip || this.callPip.classList.contains('hidden') || !this.callPip.style.left) return;
+    const parentRect = this.callPip.parentElement?.getBoundingClientRect();
+    const pipRect = this.callPip.getBoundingClientRect();
+    if (!parentRect || !pipRect.width) return;
+    const curLeft = parseFloat(this.callPip.style.left) || 0;
+    const curTop = parseFloat(this.callPip.style.top) || 0;
+    const nx = Math.max(6, Math.min(Math.max(6, parentRect.width - pipRect.width - 6), curLeft));
+    const ny = Math.max(6, Math.min(Math.max(6, parentRect.height - pipRect.height - 6), curTop));
+    this.callPip.style.left = `${nx}px`;
+    this.callPip.style.top = `${ny}px`;
+  }
+
+  _resetCallPipPosition() {
+    if (!this.callPip) return;
+    this.callPip.style.left = '';
+    this.callPip.style.top = '';
+    this.callPip.style.right = '';
   }
 
   _renderCallState(st) {
@@ -578,8 +614,10 @@ class ScrabbleApp {
 
     const showPip = st === 'calling' || st === 'connecting' || st === 'active';
     this.callPip.classList.toggle('hidden', !showPip);
+    if (!showPip) this._resetCallPipPosition();
     this.callPeerLabel.textContent = st === 'calling' ? 'Calling…' : st === 'connecting' ? 'Connecting…' : oppName;
     this._renderCallControls();
+    if (showPip) this._clampCallPip();
   }
 
   _renderCallControls() {
@@ -675,15 +713,114 @@ class ScrabbleApp {
     this.menuPassBtn?.classList.toggle('hidden', isPuzzle);
   }
 
+  _handleHashNavigation() {
+    const replayLink = getReplayFromLocation();
+    if (replayLink) {
+      this._openReplay(replayLink);
+      return;
+    }
+    const urlRoom = getRoomFromLocation();
+    if (!urlRoom) return;
+    if (this.roomId && !this.isLocalGame && this.roomId.toUpperCase() === urlRoom.toUpperCase()) return;
+    const saved = this._loadSavedMatch(`room:${urlRoom.toUpperCase()}`);
+    if (saved) {
+      this._resumeSavedMatch(`room:${urlRoom.toUpperCase()}`);
+    } else {
+      this._enterMode(null, null);
+      this.gameScreen.classList.add('hidden');
+      this.lobbyUI.show();
+      this.lobbyUI.showGuestInvite(urlRoom, false);
+    }
+  }
+
+  _closeAllModals() {
+    if (this.blankCallbacks) {
+      const cbs = this.blankCallbacks;
+      this._closeBlankModal();
+      cbs?.onCancel?.();
+    } else {
+      this.blankModal?.classList.add('hidden');
+    }
+    if (this.replay?.timer) {
+      clearInterval(this.replay.timer);
+      this.replay.timer = null;
+    }
+    this.replay = null;
+    this.studySession = null;
+    for (const modal of [
+      this.swapModal,
+      this.menuModal,
+      this.defModal,
+      this.gameoverModal,
+      this.hiscoresModal,
+      this.trackerModal,
+      this.reviewModal,
+      this.replayModal,
+      this.puzzleModal,
+      this.studyModal,
+      this.passplayModal,
+      this.settingsModal,
+      this.gamesModal,
+      this.aiModal,
+    ]) {
+      modal?.classList.add('hidden');
+    }
+  }
+
+  _closeTopModal() {
+    if (this.blankModal && !this.blankModal.classList.contains('hidden')) {
+      const cbs = this.blankCallbacks;
+      this._closeBlankModal();
+      cbs?.onCancel?.();
+      return;
+    }
+    if (this.replayModal && !this.replayModal.classList.contains('hidden')) {
+      this._closeReplay();
+      return;
+    }
+    if (this.studyModal && !this.studyModal.classList.contains('hidden')) {
+      this._closeStudy();
+      return;
+    }
+    const closable = [
+      this.defModal,
+      this.trackerModal,
+      this.swapModal,
+      this.reviewModal,
+      this.puzzleModal,
+      this.hiscoresModal,
+      this.passplayModal,
+      this.aiModal,
+      this.gamesModal,
+      this.settingsModal,
+      this.menuModal,
+      this.gameoverModal,
+    ];
+    for (const modal of closable) {
+      if (modal && !modal.classList.contains('hidden')) {
+        modal.classList.add('hidden');
+        return;
+      }
+    }
+  }
+
   // Common reset before entering any game mode
   _enterMode(localKind, role) {
+    this.call?.endCall(true);
     this._destroyRoom();
     this._closeLan();
     this._clearAiTimer();
     this._hidePassShield();
+    this._closeAllModals();
+    this.boardUI?.clearPending();
+    this.boardUI?.setInspectedCells([]);
+    this.boardUI?.resetZoom(false);
     this.localKind = localKind;
     this.role = role;
     if (localKind !== 'ai') this.aiDifficulty = null;
+    this.roomId = null;
+    this.hintState = null;
+    this.puzzle = null;
     this.lastRenderedSeq = 0;
     this.displayedScores = [0, 0];
     this.pushEnabled = false;
@@ -757,9 +894,9 @@ class ScrabbleApp {
       return res;
     }
 
-    if (type === 'ACTION_PLAY' && !silent) {
+    if (!silent) {
       this.boardUI.clearPending();
-      this.sound.play('submit');
+      if (type === 'ACTION_PLAY') this.sound.play('submit');
     }
 
     if (this.isLocalGame) {
@@ -995,19 +1132,14 @@ class ScrabbleApp {
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => this.toastEl.classList.add('hidden'), 2200);
   }
-
-  _escape(str) {
-    return String(str ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
 }
 
 mixin(ScrabbleApp, PushUi, Modals, LocalModes, LanMode, OnlineMode, Insights, PuzzleMode, ReplayMode, StudyMode, GamesList);
 
 window.addEventListener('DOMContentLoaded', () => {
-  window.__scrabbleApp = new ScrabbleApp();
+  const app = new ScrabbleApp();
+  const host = window.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || window.location.search.includes('debug=1')) {
+    window.__scrabbleApp = app;
+  }
 });

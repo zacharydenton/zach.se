@@ -511,6 +511,12 @@ export class BoardUI {
     window.addEventListener('pointermove', (e) => this._onGlobalPointerMove(e), { passive: false });
     window.addEventListener('pointerup', (e) => this._onGlobalPointerUp(e));
     window.addEventListener('pointercancel', (e) => this._onGlobalPointerUp(e));
+    window.addEventListener('blur', () => {
+      this.pointers.clear();
+      this.pinchStart = null;
+      this.pan = null;
+      this._cancelDrag();
+    });
 
     // Wheel zoom for desktop
     this.viewportEl.addEventListener(
