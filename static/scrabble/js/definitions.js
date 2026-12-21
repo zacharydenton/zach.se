@@ -56,8 +56,17 @@ function stripHtml(html) {
   return String(html).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 
+const DEF_TIMEOUT_MS = 6000;
+
+function fetchWithTimeout(url, ms = DEF_TIMEOUT_MS) {
+  if (typeof AbortController === 'undefined') return fetch(url);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
 async function fetchFromFreeDict(lower) {
-  const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(lower)}`);
+  const res = await fetchWithTimeout(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(lower)}`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`FreeDict ${res.status}`);
   const data = await res.json();
@@ -83,7 +92,7 @@ async function fetchFromFreeDict(lower) {
 }
 
 async function fetchFromWiktionary(lower) {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(lower)}`
   );
   if (res.status === 404) return null;

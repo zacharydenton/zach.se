@@ -1,9 +1,16 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v43';
+const CACHE_NAME = 'zach-scrabble-v44';
+
+// Heavy, rarely changing word lists: reuse from an older zach-scrabble-* cache on upgrade
+// instead of re-downloading ~607 KB on every release over a slow cellular link.
+const REUSABLE_URLS = new Set([
+  './data/words.gz',
+  './data/words-nwl.gz',
+]);
 
 // The app cannot run offline without every one of these: install fails (keeping the previous
-// worker and its cache) unless all of them were fetched fresh.
+// worker and its cache) unless all of them were fetched or carried over.
 const CORE_URLS = [
   './',
   './index.html',
@@ -59,14 +66,44 @@ const OPTIONAL_URLS = [
   './icons/icon-512.png',
 ];
 
+async function findInOldCaches(url) {
+  const keys = (await caches.keys()).filter((k) => k.startsWith('zach-scrabble-') && k !== CACHE_NAME);
+  for (const key of keys) {
+    const oldCache = await caches.open(key);
+    const hit = await oldCache.match(url, { ignoreSearch: true });
+    if (hit && hit.ok) return hit;
+  }
+  return null;
+}
+
+async function precacheUrl(cache, url) {
+  if (REUSABLE_URLS.has(url)) {
+    const carried = await findInOldCaches(url).catch(() => null);
+    if (carried) {
+      await cache.put(url, carried.clone());
+      return;
+    }
+  }
+  const res = await fetch(new Request(url, { cache: 'reload' }));
+  if (!res.ok) throw new Error(`Precache failed (${res.status}) for ${url}`);
+  await cache.put(url, res);
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      // cache: 'reload' bypasses the HTTP cache so a new worker never precaches stale files
-      await cache.addAll(CORE_URLS.map((u) => new Request(u, { cache: 'reload' })));
+      // Precache with bounded concurrency (4) so slow mobile links don't stall or drop sockets
+      const queue = CORE_URLS.slice();
+      const workers = Array.from({ length: 4 }, async () => {
+        while (queue.length) {
+          const url = queue.shift();
+          await precacheUrl(cache, url);
+        }
+      });
+      await Promise.all(workers);
       await Promise.allSettled(
-        OPTIONAL_URLS.map((u) => cache.add(new Request(u, { cache: 'reload' })))
+        OPTIONAL_URLS.map((u) => precacheUrl(cache, u))
       );
       await self.skipWaiting();
     })()
@@ -100,6 +137,15 @@ async function matchFromCache(request, isNavigate) {
   return undefined;
 }
 
+const NAV_TIMEOUT_MS = 2500;
+
+function fetchWithTimeout(request, ms) {
+  if (typeof AbortController === 'undefined') return fetch(request);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return fetch(request, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -108,46 +154,46 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (!url.pathname.includes('/scrabble')) return;
 
-  const isStaticAsset =
-    /\/data\/words(-[a-z]+)?\.gz$/.test(url.pathname) ||
-    url.pathname.includes('/icons/');
+  const isNavigate = req.mode === 'navigate';
 
-  // Cache-first for heavy static dictionary & icons
-  if (isStaticAsset) {
+  // Navigation (index.html): network-first with a fast 2.5s timeout so slow/lie-fi connections
+  // render the cached app shell quickly instead of staring at a blank screen.
+  if (isNavigate) {
+    const netReq = req.cache === 'only-if-cached' && req.mode !== 'same-origin'
+      ? req
+      : new Request(req, { cache: 'no-cache' });
     event.respondWith(
-      matchFromCache(req, false).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
+      fetchWithTimeout(netReq, NAV_TIMEOUT_MS)
+        .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
             caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
           }
           return res;
-        });
-      })
+        })
+        .catch(async () => {
+          const cached = await matchFromCache(req, true);
+          if (cached) return cached;
+          return new Response('Offline', { status: 503, statusText: 'Offline' });
+        })
     );
     return;
   }
 
-  // Network-first for HTML/CSS/JS so updates always land online, falling back to cache offline
-  const isNavigate = req.mode === 'navigate';
-  const netReq = req.cache === 'only-if-cached' && req.mode !== 'same-origin'
-    ? req
-    : new Request(req, { cache: 'no-cache' });
+  // Versioned app shell assets (JS modules, CSS, dictionaries, puzzles, icons):
+  // Cache-first from the active versioned CACHE_NAME so startup is instant (0 network waterfall)
+  // on poor connections while staying 100% version-consistent across deploys.
   event.respondWith(
-    fetch(netReq)
-      .then((res) => {
+    matchFromCache(req, false).then((cached) => {
+      if (cached) return cached;
+      return fetch(req).then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
         }
         return res;
-      })
-      .catch(async () => {
-        const cached = await matchFromCache(req, isNavigate);
-        if (cached) return cached;
-        return new Response('Offline', { status: 503, statusText: 'Offline' });
-      })
+      }).catch(() => new Response('Offline', { status: 503, statusText: 'Offline' }));
+    })
   );
 });
 

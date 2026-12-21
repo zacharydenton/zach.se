@@ -394,13 +394,12 @@ export class ScrabbleRoom extends DurableObject {
 
   // Store a verified state, update series/hiscores, broadcast it, and push the opponent if away.
   // byPlayer null: a server-made change (move timer), broadcast to both players.
-  async _commitState(roomId, nextState, byPlayer, notify, { recordHiscores, steps = null }) {
-    await this.ctx.storage.put('gameState', nextState);
-    const clock = startTurnClock(nextState, Date.now());
-    if (clock) await this.ctx.storage.put('turnClock', clock);
-    else await this.ctx.storage.delete('turnClock');
-
+  async _commitState(roomId, nextState, byPlayer, notify, { recordHiscores, steps = null, delta = null, excludeWs = null }) {
+    const now = Date.now();
+    const clock = startTurnClock(nextState, now);
+    const expiresAt = now + ROOM_TTL_MS;
     const statesToProcess = Array.isArray(steps) && steps.length > 0 ? steps : [nextState];
+
     let series = await this.ctx.storage.get('roomSeries');
     let seriesChanged = false;
     const hiscoreEvents = [];
@@ -415,15 +414,55 @@ export class ScrabbleRoom extends DurableObject {
         if (ev) hiscoreEvents.push(ev);
       }
     }
-    if (seriesChanged) {
-      await this.ctx.storage.put('roomSeries', series);
-    }
-    const publicSeries = formatPublicRoomSeries(series);
 
-    await this._touchTtl();
-    const deadlineAt = await this._deadlineAt(nextState);
-    // Broadcast to all connected room sockets (same-seat tabs ignore <=seq; other devices sync)
-    this._broadcast({ type: 'STATE_SYNC', gameState: nextState, series: publicSeries, deadlineAt });
+    const batch = { gameState: nextState, expiresAt };
+    if (clock) batch.turnClock = clock;
+    if (seriesChanged) batch.roomSeries = series;
+    await this.ctx.storage.put(batch);
+    if (!clock) await this.ctx.storage.delete('turnClock');
+
+    const publicSeries = formatPublicRoomSeries(series);
+    const deadline = turnDeadline(nextState, clock, this._hourMs());
+    const deadlineAt = deadline?.deadlineAt ?? null;
+
+    // Broadcast compact ~250-byte ACTION_SYNC deltas to v2 clients (100x smaller than full state)
+    // and full STATE_SYNC to legacy clients or for NEW_GAME/CHALLENGE/timer transitions.
+    const canSendDelta = Boolean(
+      delta &&
+      Array.isArray(delta.actions) &&
+      delta.actions.length > 0 &&
+      delta.actions.every((a) => a.type !== 'NEW_GAME' && a.type !== 'CHALLENGE')
+    );
+    const deltaRaw = canSendDelta
+      ? JSON.stringify({
+          type: 'ACTION_SYNC',
+          baseGameId: delta.baseGameId,
+          baseSeq: delta.baseSeq,
+          actions: delta.actions,
+          finalGameId: nextState.gameId,
+          finalSeq: nextState.seq,
+          byPlayer,
+          series: publicSeries,
+          deadlineAt,
+        })
+      : null;
+    let fullRaw = null;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === excludeWs) continue;
+      const att = ws.deserializeAttachment() || {};
+      const payload = deltaRaw && Number(att.proto) >= 2
+        ? deltaRaw
+        : (fullRaw || (fullRaw = JSON.stringify({ type: 'STATE_SYNC', gameState: nextState, series: publicSeries, deadlineAt })));
+      try {
+        ws.send(payload);
+      } catch {
+        // Ignore dead socket; webSocketClose cleans up
+      }
+    }
+
+    // Schedule alarm & side-effects asynchronously so the move ACK returns immediately
+    const alarmAt = nextAlarmAt(deadline, expiresAt);
+    this.ctx.waitUntil(this.ctx.storage.setAlarm(alarmAt).catch(() => {}));
 
     if (hiscoreEvents.length > 0) {
       const globalStub = this.env.SCRABBLE_ROOMS.get(this.env.SCRABBLE_ROOMS.idFromName(GLOBAL_HISCORES_DO_NAME));
@@ -454,6 +493,98 @@ export class ScrabbleRoom extends DurableObject {
       );
     }
     return { publicSeries, push, deadlineAt };
+  }
+
+  // Shared move verification & commit used by both HTTP POST /move and WebSocket MOVE frames
+  async _processMove(roomId, byPlayer, body, { excludeWs = null, compact = false } = {}) {
+    if (byPlayer !== 0 && byPlayer !== 1) {
+      return { status: 400, data: { error: 'Invalid byPlayer' } };
+    }
+    const { baseGameId = null, baseSeq = 0, finalGameId, finalSeq, actions } = body || {};
+    if (
+      (baseGameId !== null && typeof baseGameId !== 'string') ||
+      !Number.isSafeInteger(baseSeq) ||
+      typeof finalGameId !== 'string' ||
+      !Number.isSafeInteger(finalSeq) ||
+      !Array.isArray(actions) ||
+      actions.length === 0 ||
+      actions.length > MAX_ACTIONS_PER_SYNC
+    ) {
+      return { status: 400, data: { error: 'Invalid move request' } };
+    }
+
+    // Preload dictionaries BEFORE the authoritative read+verify+write so DecompressionStream
+    // cannot open a TOCTOU window between checking `baseMatches` and committing `gameState`.
+    const peek = (await this.ctx.storage.get('gameState')) || null;
+    const lexicons = [];
+    let curMode = peek?.mode || null;
+    let curLex = peek ? lexiconOf(peek) : null;
+    for (const a of actions) {
+      if (a?.type === 'NEW_GAME') {
+        curMode = a.state?.mode || 'auto';
+        curLex = lexiconOf(a.state);
+      } else if (a?.type === 'CHALLENGE' || (a?.type === 'PLAY' && curMode !== 'challenge')) {
+        if (curLex) lexicons.push(curLex);
+      }
+    }
+    if (lexicons.length > 0) {
+      try {
+        await loadDictionaries(lexicons);
+      } catch {
+        return { status: 503, data: { error: 'Dictionary unavailable' } };
+      }
+    }
+
+    // Re-read authoritative state after async dictionary load (no non-storage awaits until write)
+    const current = (await this.ctx.storage.get('gameState')) || null;
+    const conflict = (reason, extra = {}) => ({
+      status: 409,
+      data: { ok: false, stale: true, reason, gameState: current, presence: this._getPresenceMap(), ...extra },
+    });
+
+    // Idempotent retry: the response to an earlier attempt was lost
+    if (current && current.gameId === finalGameId && current.seq === finalSeq) {
+      const [roomSeries, deadlineAt] = await Promise.all([
+        this.ctx.storage.get('roomSeries'),
+        this._deadlineAt(current),
+      ]);
+      const data = {
+        ok: true,
+        duplicate: true,
+        gameId: current.gameId,
+        seq: current.seq,
+        series: formatPublicRoomSeries(roomSeries),
+        presence: this._getPresenceMap(),
+        deadlineAt,
+      };
+      if (!compact) data.gameState = current;
+      return { status: 200, data };
+    }
+    const baseMatches =
+      baseGameId === null ? !current : Boolean(current && current.gameId === baseGameId && current.seq === baseSeq);
+    if (!baseMatches) return conflict('base_mismatch');
+
+    const res = applyActions(current, actions, { dictionaries: loadedDictionary, roomId, byPlayer });
+    if (!res.ok) return conflict('rejected', { error: res.error, index: res.index });
+    if (res.state.gameId !== finalGameId || res.state.seq !== finalSeq) return conflict('result_mismatch');
+
+    const { publicSeries, push, deadlineAt } = await this._commitState(roomId, res.state, byPlayer, body.notify, {
+      recordHiscores: true,
+      steps: res.steps,
+      delta: { baseGameId, baseSeq, actions },
+      excludeWs,
+    });
+    const data = {
+      ok: true,
+      gameId: res.state.gameId,
+      seq: res.state.seq,
+      series: publicSeries,
+      presence: this._getPresenceMap(),
+      push,
+      deadlineAt,
+    };
+    if (!compact) data.gameState = res.state;
+    return { status: 200, data };
   }
 
   // Keep finished games (last 20) for replays; deleted with the room when it expires. Shared replay
@@ -698,26 +829,54 @@ export class ScrabbleRoom extends DurableObject {
       }
       const playerIndex = url.searchParams.get('player') === '1' ? 1 : 0;
       const present = url.searchParams.get('present') !== '0';
+      const proto = url.searchParams.get('v') === '2' ? 2 : 1;
+      const clientGameId = url.searchParams.get('gameId') || '';
+      const clientSeq = Number(url.searchParams.get('seq') || 0);
 
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ playerIndex, present });
+      server.serializeAttachment({ playerIndex, present, proto, roomId });
 
-      // Send current room state, ongoing series, & presence to the newly joined socket immediately
+      // Send current room state, ongoing series, & presence to the newly joined socket immediately.
+      // When reconnecting with the exact same (gameId, seq), send a ~180B unchanged ack instead of 30 KB.
       const [gameState, roomSeries] = await Promise.all([
         this.ctx.storage.get('gameState'),
         this.ctx.storage.get('roomSeries'),
       ]);
+      // Pre-warm the room's lexicon dictionary in the background so the next move has 0ms cold-start
+      if (gameState && gameState.mode !== 'challenge') {
+        this.ctx.waitUntil(loadDictionaries([lexiconOf(gameState)]).catch(() => {}));
+      }
       const presence = this._getPresenceMap();
+      const deadlineAt = await this._deadlineAt(gameState || null);
+      const isUnchanged = Boolean(
+        proto >= 2 &&
+        gameState &&
+        clientGameId &&
+        gameState.gameId === clientGameId &&
+        gameState.seq === clientSeq
+      );
       try {
-        server.send(JSON.stringify({
-          type: 'ROOM_INIT',
-          gameState: gameState || null,
-          series: formatPublicRoomSeries(roomSeries),
-          presence,
-          deadlineAt: await this._deadlineAt(gameState || null),
-        }));
+        server.send(JSON.stringify(
+          isUnchanged
+            ? {
+                type: 'ROOM_INIT',
+                unchanged: true,
+                gameId: gameState.gameId,
+                seq: gameState.seq,
+                series: formatPublicRoomSeries(roomSeries),
+                presence,
+                deadlineAt,
+              }
+            : {
+                type: 'ROOM_INIT',
+                gameState: gameState || null,
+                series: formatPublicRoomSeries(roomSeries),
+                presence,
+                deadlineAt,
+              }
+        ));
       } catch { /* ignore */ }
 
       this._broadcastPresence();
@@ -773,11 +932,24 @@ export class ScrabbleRoom extends DurableObject {
         this.ctx.storage.get('gameState'),
         this.ctx.storage.get('roomSeries'),
       ]);
+      const deadlineAt = await this._deadlineAt(gameState || null);
+      const clientGameId = url.searchParams.get('gameId') || '';
+      const clientSeq = Number(url.searchParams.get('seq') || 0);
+      if (gameState && clientGameId && gameState.gameId === clientGameId && gameState.seq === clientSeq) {
+        return jsonResponse({
+          unchanged: true,
+          gameId: gameState.gameId,
+          seq: gameState.seq,
+          series: formatPublicRoomSeries(roomSeries),
+          presence: this._getPresenceMap(),
+          deadlineAt,
+        }, 200);
+      }
       return jsonResponse({
         gameState: gameState || null,
         series: formatPublicRoomSeries(roomSeries),
         presence: this._getPresenceMap(),
-        deadlineAt: await this._deadlineAt(gameState || null),
+        deadlineAt,
       }, 200);
     }
 
@@ -917,87 +1089,8 @@ export class ScrabbleRoom extends DurableObject {
       const parsed = await readJsonBounded(request, MAX_MOVE_BODY_BYTES);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
       const body = parsed.data || {};
-      if (body.byPlayer !== 0 && body.byPlayer !== 1) {
-        return jsonResponse({ error: 'Invalid byPlayer' }, 400);
-      }
-      const byPlayer = body.byPlayer;
-      const { baseGameId = null, baseSeq = 0, finalGameId, finalSeq, actions } = body;
-      if (
-        (baseGameId !== null && typeof baseGameId !== 'string') ||
-        !Number.isSafeInteger(baseSeq) ||
-        typeof finalGameId !== 'string' ||
-        !Number.isSafeInteger(finalSeq) ||
-        !Array.isArray(actions) ||
-        actions.length === 0 ||
-        actions.length > MAX_ACTIONS_PER_SYNC
-      ) {
-        return jsonResponse({ error: 'Invalid move request' }, 400);
-      }
-
-      // Preload dictionaries BEFORE the authoritative read+verify+write so DecompressionStream
-      // cannot open a TOCTOU window between checking `baseMatches` and committing `gameState`.
-      const peek = (await this.ctx.storage.get('gameState')) || null;
-      const lexicons = [];
-      let curMode = peek?.mode || null;
-      let curLex = peek ? lexiconOf(peek) : null;
-      for (const a of actions) {
-        if (a?.type === 'NEW_GAME') {
-          curMode = a.state?.mode || 'auto';
-          curLex = lexiconOf(a.state);
-        } else if (a?.type === 'CHALLENGE' || (a?.type === 'PLAY' && curMode !== 'challenge')) {
-          if (curLex) lexicons.push(curLex);
-        }
-      }
-      if (lexicons.length > 0) {
-        try {
-          await loadDictionaries(lexicons);
-        } catch {
-          return jsonResponse({ error: 'Dictionary unavailable' }, 503);
-        }
-      }
-
-      // Re-read authoritative state after async dictionary load (no non-storage awaits until write)
-      const current = (await this.ctx.storage.get('gameState')) || null;
-      const conflict = (reason, extra = {}) =>
-        jsonResponse({ ok: false, stale: true, reason, gameState: current, presence: this._getPresenceMap(), ...extra }, 409);
-
-      // Idempotent retry: the response to an earlier attempt was lost
-      if (current && current.gameId === finalGameId && current.seq === finalSeq) {
-        const [roomSeries, deadlineAt] = await Promise.all([
-          this.ctx.storage.get('roomSeries'),
-          this._deadlineAt(current),
-        ]);
-        return jsonResponse({
-          ok: true,
-          duplicate: true,
-          seq: current.seq,
-          gameState: current,
-          series: formatPublicRoomSeries(roomSeries),
-          presence: this._getPresenceMap(),
-          deadlineAt,
-        }, 200);
-      }
-      const baseMatches =
-        baseGameId === null ? !current : Boolean(current && current.gameId === baseGameId && current.seq === baseSeq);
-      if (!baseMatches) return conflict('base_mismatch');
-
-      const res = applyActions(current, actions, { dictionaries: loadedDictionary, roomId, byPlayer });
-      if (!res.ok) return conflict('rejected', { error: res.error, index: res.index });
-      if (res.state.gameId !== finalGameId || res.state.seq !== finalSeq) return conflict('result_mismatch');
-
-      const { publicSeries, push, deadlineAt } = await this._commitState(roomId, res.state, byPlayer, body.notify, {
-        recordHiscores: true,
-        steps: res.steps,
-      });
-      return jsonResponse({
-        ok: true,
-        seq: res.state.seq,
-        gameState: res.state,
-        series: publicSeries,
-        presence: this._getPresenceMap(),
-        push,
-        deadlineAt,
-      }, 200);
+      const out = await this._processMove(roomId, body.byPlayer, body, { compact: Boolean(body.compact) });
+      return jsonResponse(out.data, out.status);
     }
 
     return jsonResponse({ error: 'Method not allowed' }, 405);
@@ -1016,7 +1109,7 @@ export class ScrabbleRoom extends DurableObject {
 
   async webSocketMessage(ws, message) {
     const rawLen = typeof message === 'string' ? textEncoder.encode(message).byteLength : message?.byteLength || 0;
-    if (rawLen > MAX_WS_MESSAGE_BYTES) return;
+    if (rawLen > MAX_MOVE_BODY_BYTES) return;
     let msg;
     try {
       msg = JSON.parse(typeof message === 'string' ? message : textDecoder.decode(message));
@@ -1025,7 +1118,7 @@ export class ScrabbleRoom extends DurableObject {
     }
     if (!msg || typeof msg !== 'object') return;
 
-    const att = ws.deserializeAttachment() || { playerIndex: 0, present: true };
+    const att = ws.deserializeAttachment() || { playerIndex: 0, present: true, proto: 1 };
 
     if (msg.type === 'PING') {
       try { ws.send(JSON.stringify({ type: 'PONG' })); } catch { /* ignore */ }
@@ -1036,12 +1129,23 @@ export class ScrabbleRoom extends DurableObject {
       const nextPresent = Boolean(msg.present);
       if (att.present === nextPresent) return;
       ws.serializeAttachment({
-        playerIndex: att.playerIndex,
+        ...att,
         present: nextPresent,
       });
       this._broadcastPresence();
       return;
     }
+
+    // Fast path: submit move actions directly over the already-open WebSocket (0 TCP/TLS/CORS RTTs)
+    if (msg.type === 'MOVE' && typeof att.roomId === 'string') {
+      const out = await this._processMove(att.roomId, att.playerIndex, msg, { excludeWs: ws, compact: true });
+      try {
+        ws.send(JSON.stringify({ type: 'MOVE_ACK', id: msg.id ?? null, status: out.status, ...out.data }));
+      } catch { /* ignore */ }
+      return;
+    }
+
+    if (rawLen > MAX_WS_MESSAGE_BYTES) return;
 
     // Relay peer call signals (CALL_*) directly to the other player
     if (msg.type === 'RELAY' && typeof msg.data?.type === 'string' && msg.data.type.startsWith('CALL_')) {

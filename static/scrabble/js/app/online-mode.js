@@ -3,10 +3,14 @@
 import { lexiconOf } from '../lexicons.js';
 import { createGame, serializeForPlayer } from '../game.js';
 import { generateRoomCode } from '../room-code.js';
-import { applyAction } from '../replay.js';
+import { applyAction, applyActions } from '../replay.js';
 import { validateGameState, isFreshGame } from '../state-schema.js';
-import { CloudRoomSession, WORKER_ORIGIN } from '../cloud-room.js';
+import { CloudRoomSession, fetchRoomState } from '../cloud-room.js';
 import { timeLeft } from './games-list.js';
+
+// Server-verified ACTION_SYNC deltas already passed authoritative dictionary checks on the Worker,
+// so replaying them locally never blocks waiting for a slow client dictionary download.
+const TRUSTED_SERVER_DICT = Object.freeze({ isLoaded: () => true, isValidWord: () => true });
 
 export class OnlineMode {
   _startAsHost({ name, mode, resumeRoomId = null, resumeState = null, resumeOutbox = null }) {
@@ -167,6 +171,8 @@ export class OnlineMode {
   _destroyRoom() {
     this.outbox = null;
     this.syncInFlight = false;
+    this.hasServerInit = false;
+    this.wsGraceDone = false;
     this.deadlineAt = null;
     this._renderTimerChip();
     this.syncRetryDelay = 1500;
@@ -174,10 +180,27 @@ export class OnlineMode {
       clearTimeout(this.syncRetryTimer);
       this.syncRetryTimer = null;
     }
+    this._clearFallbackTimers();
     this._rejectSyncWaiters();
     if (this.room) {
       this.room.destroy();
       this.room = null;
+    }
+    this._renderSyncChip();
+  }
+
+  _clearFallbackTimers() {
+    if (this.wsInitFallbackTimer) {
+      clearTimeout(this.wsInitFallbackTimer);
+      this.wsInitFallbackTimer = null;
+    }
+    if (this.wsFallbackPollTimer) {
+      clearInterval(this.wsFallbackPollTimer);
+      this.wsFallbackPollTimer = null;
+    }
+    if (this.wsGraceTimer) {
+      clearTimeout(this.wsGraceTimer);
+      this.wsGraceTimer = null;
     }
   }
 
@@ -186,12 +209,31 @@ export class OnlineMode {
   }
 
   _connectRoom() {
+    this.hasServerInit = false;
+    this.wsGraceDone = false;
+    this._clearFallbackTimers();
     this.room = new CloudRoomSession({
       roomId: this.roomId,
       playerIndex: this.myIndex,
       isPresent: () => this._isPresent(),
+      getVersion: () => (
+        this.canonicalState && !this.outbox
+          ? { gameId: this.canonicalState.gameId, seq: this.canonicalState.seq }
+          : null
+      ),
       onConnectionChange: (st) => {
         this.lobbyUI.setRelayStatus({ connectedBrokers: st === 'connected' ? 1 : 0, totalBrokers: 1 });
+        if (st === 'connected') {
+          this._stopHttpFallbackPoll();
+          if (this.outbox && !this.syncInFlight) {
+            this.syncRetryDelay = 1500;
+            this._flushOutbox(false);
+          }
+        } else if (st === 'reconnecting') {
+          this.wsGraceDone = true;
+          this._startHttpFallbackPoll();
+        }
+        this._renderSyncChip();
       },
       onPresence: (presence) => {
         this.opponentPresence = presence?.[1 - this.myIndex] || 'offline';
@@ -200,8 +242,16 @@ export class OnlineMode {
         this.roomSeries = this._sanitizeSeries(series);
         this._renderSeriesUi();
       },
-      onInit: (serverState) => this._handleRoomInit(serverState),
+      onInit: (serverState, _presence, meta) => {
+        this.hasServerInit = true;
+        if (this.wsInitFallbackTimer) {
+          clearTimeout(this.wsInitFallbackTimer);
+          this.wsInitFallbackTimer = null;
+        }
+        this._handleRoomInit(serverState, meta);
+      },
       onStateSync: (serverState) => this._handleIncomingState(serverState),
+      onActionSync: (delta) => this._handleActionSync(delta),
       onDeadline: (at) => this._setDeadline(at),
       onRelay: (msg) => {
         if (msg?.type && msg.type.startsWith('CALL_')) {
@@ -210,31 +260,137 @@ export class OnlineMode {
       },
     });
     this.room.start();
+
+    // If WebSocket handshake is slow or blocked (flaky cellular / captive Wi-Fi), fall back to
+    // HTTPS room state within 2.5s so guests can join and games sync without waiting on WS.
+    this.wsInitFallbackTimer = setTimeout(() => {
+      this.wsInitFallbackTimer = null;
+      if (!this.room || this.room.state === 'connected') return;
+      this.wsGraceDone = true;
+      this._renderSyncChip();
+      this._httpFallbackSync();
+      this._startHttpFallbackPoll();
+    }, 2500);
+
+    this._renderSyncChip();
     this._syncExistingPushSubscription();
+  }
+
+  _startHttpFallbackPoll() {
+    if (this.wsFallbackPollTimer || !this.roomId || this.isLocalGame) return;
+    this.wsFallbackPollTimer = setInterval(() => {
+      if (!this.room || this.room.state === 'connected') {
+        this._stopHttpFallbackPoll();
+        return;
+      }
+      if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+      this._httpFallbackSync();
+    }, 8000);
+  }
+
+  _stopHttpFallbackPoll() {
+    if (this.wsFallbackPollTimer) {
+      clearInterval(this.wsFallbackPollTimer);
+      this.wsFallbackPollTimer = null;
+    }
+  }
+
+  async _httpFallbackSync() {
+    const roomId = this.roomId;
+    if (!roomId || this.isLocalGame || navigator.onLine === false) return;
+    try {
+      const cur = !this.outbox ? this.canonicalState : null;
+      const data = await fetchRoomState(roomId, cur ? { gameId: cur.gameId, seq: cur.seq } : {});
+      if (!data || this.roomId !== roomId) return;
+      if (data.series) {
+        this.roomSeries = this._sanitizeSeries(data.series);
+        this._renderSeriesUi();
+      }
+      if ('deadlineAt' in data) this._setDeadline(data.deadlineAt ?? null);
+      if (data.unchanged) {
+        this.hasServerInit = true;
+        return;
+      }
+      if (!this.hasServerInit) {
+        if (data.gameState) this.hasServerInit = true;
+        this._handleRoomInit(data.gameState || null);
+      } else if (data.gameState) {
+        this._handleIncomingState(data.gameState);
+      }
+    } catch { /* ignore */ }
+  }
+
+  _renderSyncChip() {
+    const chip = this.syncChip;
+    if (!chip) return;
+    if (!this.roomId || this.isLocalGame) {
+      chip.classList.add('hidden');
+      return;
+    }
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const pendingCount = this.outbox?.actions?.length || 0;
+    const wsState = this.room?.state || 'idle';
+
+    let label = '';
+    let level = '';
+    if (offline) {
+      label = pendingCount ? `Offline · ${pendingCount} unsent` : 'Offline';
+      level = 'offline';
+    } else if (pendingCount && this.syncInFlight) {
+      label = 'Syncing…';
+      level = 'syncing';
+    } else if (pendingCount) {
+      label = `Retry sync (${pendingCount})`;
+      level = 'offline';
+    } else if (wsState !== 'connected' && this.wsGraceDone) {
+      label = 'Reconnecting…';
+      level = 'syncing';
+    }
+
+    chip.classList.toggle('hidden', !label);
+    if (!label) return;
+    chip.textContent = label;
+    chip.classList.toggle('offline', level === 'offline');
+    chip.classList.toggle('syncing', level === 'syncing');
+  }
+
+  _manualRetrySync() {
+    if (!this.roomId || this.isLocalGame) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.showToast('No internet connection');
+      return;
+    }
+    this.syncRetryDelay = 1500;
+    this.room?.probeOrReconnect({ forceReconnect: this.room.state !== 'connected' });
+    if (this.outbox && !this.syncInFlight) {
+      this._flushOutbox(true);
+    } else {
+      this._refreshCurrentRoom();
+    }
+    this._renderSyncChip();
   }
 
   // Pull the latest server state for the currently open room (used when tapping a notification
   // for the room we're already viewing, or when a push arrives while a socket was sleeping).
-  async _refreshCurrentRoom({ openGameOverOnFinished = false } = {}) {
+  async _refreshCurrentRoom({ openGameOverOnFinished = false, forceFull = false } = {}) {
     const roomId = this.roomId;
-    if (!roomId || this.isLocalGame || !navigator.onLine) return;
+    if (!roomId || this.isLocalGame || navigator.onLine === false) return;
     if (this.room && this.room.state !== 'connected') {
-      this.room.backoffMs = 1000;
-      this.room._connectWs();
+      this.room.probeOrReconnect({ forceReconnect: true });
     }
     try {
-      const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/state`);
-      if (!res.ok || this.roomId !== roomId) return;
-      const data = await res.json();
-      if (this.roomId !== roomId) return;
-      if (data?.series) {
+      const cur = !forceFull && !this.outbox ? this.canonicalState : null;
+      const data = await fetchRoomState(roomId, cur ? { gameId: cur.gameId, seq: cur.seq } : {});
+      if (!data || this.roomId !== roomId) return;
+      if (data.series) {
         this.roomSeries = this._sanitizeSeries(data.series);
         this._renderSeriesUi();
       }
-      if ('deadlineAt' in (data || {})) this._setDeadline(data.deadlineAt ?? null);
-      if (data?.gameState && validateGameState(data.gameState)) {
-        const cur = this.canonicalState;
-        const newer = !cur || data.gameState.gameId !== cur.gameId || data.gameState.seq > cur.seq;
+      if ('deadlineAt' in data) this._setDeadline(data.deadlineAt ?? null);
+      if (!data.unchanged && data.gameState && validateGameState(data.gameState)) {
+        this.hasServerInit = true;
+        const local = this.canonicalState;
+        const newer = !local || data.gameState.gameId !== local.gameId || data.gameState.seq > local.seq;
         if (newer) {
           this._handleIncomingState(data.gameState);
           return;
@@ -246,7 +402,11 @@ export class OnlineMode {
     } catch { /* ignore */ }
   }
 
-  _handleRoomInit(serverState) {
+  _handleRoomInit(serverState, meta = {}) {
+    if (meta?.unchanged && this.canonicalState && this.canonicalState.gameId === meta.gameId && this.canonicalState.seq === meta.seq) {
+      if (this.outbox) this._flushOutbox();
+      return;
+    }
     if (serverState && !validateGameState(serverState)) {
       this.showToast('Room data is invalid');
       return;
@@ -302,6 +462,25 @@ export class OnlineMode {
     this._applySyncedState(serverState);
   }
 
+  _handleActionSync(delta) {
+    if (!delta || !Array.isArray(delta.actions) || delta.actions.length === 0) return;
+    const cur = this.canonicalState;
+    if (cur && delta.finalGameId === cur.gameId && delta.finalSeq <= cur.seq) return;
+    if (cur && !this.outbox && cur.gameId === delta.baseGameId && cur.seq === delta.baseSeq) {
+      const res = applyActions(cur, delta.actions, {
+        dictionary: TRUSTED_SERVER_DICT,
+        roomId: this.roomId,
+        byPlayer: delta.byPlayer,
+      });
+      if (res.ok && res.state.gameId === delta.finalGameId && res.state.seq === delta.finalSeq) {
+        this._applySyncedState(res.state);
+        return;
+      }
+    }
+    // Missed an earlier move or local outbox diverged: pull authoritative full state
+    this._refreshCurrentRoom({ forceFull: true });
+  }
+
   _handleIncomingState(serverState) {
     if (!serverState || !validateGameState(serverState)) return;
     const cur = this.canonicalState;
@@ -350,6 +529,7 @@ export class OnlineMode {
     this.canonicalState = nextState;
     this.syncRetryDelay = 1500;
     this._saveMatch();
+    this._renderSyncChip();
     this._flushOutbox(true);
   }
 
@@ -370,6 +550,7 @@ export class OnlineMode {
     const sentCount = job.actions.length;
     const room = this.room;
     this.syncInFlight = true;
+    this._renderSyncChip();
     try {
       const res = await room.sendActions({
         baseGameId: job.baseGameId,
@@ -386,11 +567,15 @@ export class OnlineMode {
         if (this.outbox === job) {
           if (job.actions.length === sentCount) {
             this.outbox = null;
-          } else if (serverState) {
-            // More actions were queued while this request was in flight: rebase them on the server state
+          } else {
+            // More actions were queued while this request was in flight: rebase them on the server's exact committed (gameId, seq)
+            const nextGameId = serverState?.gameId ?? res.gameId ?? null;
+            const nextSeq = serverState?.seq ?? res.seq ?? null;
             job.actions.splice(0, sentCount);
-            job.baseGameId = serverState.gameId;
-            job.baseSeq = serverState.seq;
+            if (nextGameId && Number.isSafeInteger(nextSeq)) {
+              job.baseGameId = nextGameId;
+              job.baseSeq = nextSeq;
+            }
           }
         }
         this.syncRetryDelay = 1500;
@@ -436,6 +621,7 @@ export class OnlineMode {
     } finally {
       if (room === this.room) {
         this.syncInFlight = false;
+        this._renderSyncChip();
         if (this.outbox && !this.syncRetryTimer && (this.outbox !== job || job.actions.length > 0)) {
           this._flushOutbox(false);
         }

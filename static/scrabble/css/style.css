@@ -1267,16 +1267,29 @@ button:focus-visible {
 }
 
 .player-pill {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
-  opacity: 0.62;
-  transition: opacity 0.18s ease;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition: opacity 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
 }
 
-#hud-p1 { justify-content: flex-end; }
-.player-pill.active-turn { opacity: 1; }
+#hud-p0 { justify-self: start; }
+#hud-p1 { justify-self: end; justify-content: flex-end; }
+
+.player-pill.waiting-turn {
+  opacity: 0.36;
+}
+
+.player-pill.active-turn {
+  opacity: 1;
+  background: var(--accent-soft);
+  border-color: var(--border);
+}
 
 .turn-dot {
   width: 7px;
@@ -1297,7 +1310,10 @@ button:focus-visible {
   text-overflow: ellipsis;
 }
 
-.player-pill.active-turn .player-name { color: var(--text); }
+.player-pill.active-turn .player-name {
+  color: var(--text);
+  font-weight: 700;
+}
 
 .player-score {
   font-size: 18px;
@@ -1306,6 +1322,16 @@ button:focus-visible {
   color: var(--text);
   display: inline-block;
   transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease;
+}
+
+.player-pill.waiting-turn .player-score {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.player-pill.active-turn .player-score {
+  color: var(--text);
+  font-weight: 800;
 }
 
 .player-score.score-bump {
@@ -1351,6 +1377,7 @@ button:focus-visible {
   padding: 4px 6px;
   position: relative;
   overflow: hidden;
+  touch-action: none;
 }
 
 .board-viewport {
@@ -1850,6 +1877,7 @@ button:focus-visible {
   font-family: var(--font-sans);
   box-shadow: 0 2px 10px var(--shadow-md);
   cursor: pointer;
+  touch-action: manipulation;
   z-index: 15;
   transition: transform 0.1s ease, background 0.15s ease, color 0.15s ease;
 }
@@ -2652,7 +2680,31 @@ button.bag-chip::after { content: ' ›'; }
 .study-result { font-size: 16px; }
 .study-result strong { font-size: 30px; }
 
-/* ==================== MOVE TIMER ==================== */
+/* ==================== MOVE TIMER & SYNC STATUS ==================== */
+.sync-chip {
+  align-self: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sync-chip.offline {
+  color: var(--amber);
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+.sync-chip.syncing {
+  color: var(--muted);
+  border-color: var(--border-strong);
+}
+.sync-chip:active { opacity: 0.75; }
+
 .timer-chip {
   align-self: center;
   padding: 3px 8px;

@@ -3,7 +3,7 @@
 
 import { sortGames, myIndexOf, isMyTurn, saveGame, removeGame } from '../games-store.js';
 import { AI_DIFFICULTIES } from '../ai.js';
-import { sendRoomActions, WORKER_ORIGIN } from '../cloud-room.js';
+import { sendRoomActions, fetchRoomState } from '../cloud-room.js';
 import { lexiconOf, lexiconLabel } from '../lexicons.js';
 import { validateGameState } from '../state-schema.js';
 import { kvSet } from '../archive.js';
@@ -108,12 +108,32 @@ export class GamesList {
   }
 
   // Fetch the latest state of every saved online room and send any queued moves. Lobby only.
+  // Bounded concurrency (2) avoids saturating poor cellular links when multiple games are saved.
   async _refreshRemoteGames({ force = false } = {}) {
     if (!navigator.onLine || this.roomId || this.localKind) return;
     if (!force && Date.now() - (this.lastGamesRefresh || 0) < REFRESH_MIN_MS) return;
     this.lastGamesRefresh = Date.now();
-    const online = Object.entries(this._savedGames()).filter(([key]) => key.startsWith('room:'));
-    await Promise.all(online.map(([, entry]) => this._refreshOneGame(entry).catch(() => {})));
+    const online = Object.entries(this._savedGames())
+      .filter(([key]) => key.startsWith('room:'))
+      .map(([, entry]) => entry)
+      // Prioritize rooms with unsent moves, then active games, then most recently touched
+      .sort((a, b) => {
+        const aOut = a.outbox?.actions?.length ? 1 : 0;
+        const bOut = b.outbox?.actions?.length ? 1 : 0;
+        if (aOut !== bOut) return bOut - aOut;
+        const aPlay = a.state?.status === 'playing' ? 1 : 0;
+        const bPlay = b.state?.status === 'playing' ? 1 : 0;
+        if (aPlay !== bPlay) return bPlay - aPlay;
+        return (b.savedAt || 0) - (a.savedAt || 0);
+      });
+    const queue = online.slice();
+    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+      while (queue.length && !this.roomId && !this.localKind) {
+        const entry = queue.shift();
+        await this._refreshOneGame(entry).catch(() => {});
+      }
+    });
+    await Promise.all(workers);
     if (this.roomId || this.localKind) return; // a game was opened meanwhile
     this._renderGamesList();
     this._updateBadge();
@@ -147,15 +167,19 @@ export class GamesList {
       return;
     }
     if (entry.outbox?.actions?.length) return;
-    // 2. Pick up the opponent's moves (and the move timer)
-    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(entry.roomId)}/state`);
-    if (!res.ok || !stillIdleAndSaved()) return;
-    const data = await res.json();
-    if (!stillIdleAndSaved()) return;
-    const remote = data?.gameState;
-    const deadlineAt = Number.isFinite(data?.deadlineAt) ? data.deadlineAt : null;
-    if (!remote || !validateGameState(remote)) return;
+    // 2. Pick up the opponent's moves (and the move timer); skip 30 KB payload when unchanged
     const local = entry.state;
+    const data = await fetchRoomState(entry.roomId, local ? { gameId: local.gameId, seq: local.seq } : {});
+    if (!data || !stillIdleAndSaved()) return;
+    const deadlineAt = Number.isFinite(data?.deadlineAt) ? data.deadlineAt : null;
+    if (data.unchanged) {
+      if (deadlineAt !== entry.deadlineAt) {
+        saveGame({ ...entry, deadlineAt });
+      }
+      return;
+    }
+    const remote = data?.gameState;
+    if (!remote || !validateGameState(remote)) return;
     const newer = !local || remote.gameId !== local.gameId || remote.seq > local.seq;
     if (!newer && deadlineAt === entry.deadlineAt) return;
     saveGame({ ...entry, state: newer ? remote : local, deadlineAt, savedAt: newer ? Date.now() : entry.savedAt });

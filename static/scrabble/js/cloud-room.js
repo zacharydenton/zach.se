@@ -20,6 +20,30 @@ export const VAPID_PUBLIC_KEY =
 
 const OWNER_KEY_STORAGE = 'zach_scrabble_push_owner_keys';
 
+const DEFAULT_FETCH_TIMEOUT_MS = 10000;
+const MOVE_FETCH_TIMEOUT_MS = 12000;
+const STATE_FETCH_TIMEOUT_MS = 8000;
+const WS_CONNECT_TIMEOUT_MS = 10000;
+const WS_PING_INTERVAL_MS = 20000;
+const WS_PONG_TIMEOUT_MS = 8000;
+const WS_RESUME_PONG_TIMEOUT_MS = 5000;
+const WS_MOVE_ACK_TIMEOUT_MS = 5000;
+const MAX_KEEPALIVE_BYTES = 56 * 1024;
+
+/**
+ * Fetch with an AbortController deadline so stalled/lie-fi TCP sockets fail fast and retry
+ * instead of hanging for 60-300s.
+ */
+export function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+  if (typeof AbortController === 'undefined' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return fetch(url, options);
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const nextOpts = { ...options, signal: ctrl.signal };
+  return fetch(url, nextOpts).finally(() => clearTimeout(timer));
+}
+
 // Owner keys prove this device registered a name in the push directory (per lowercase name)
 function getOwnerKey(name) {
   try {
@@ -105,7 +129,7 @@ export async function enableRoomWebPush(roomId, playerIndex, { prompt = true, pl
   const subRes = await getOrCreatePushSubscription({ prompt });
   if (!subRes.ok) return subRes;
 
-  const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
+  const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -130,7 +154,7 @@ export async function disableRoomWebPush(roomId, playerIndex, playerName = '') {
     endpoint = sub?.endpoint;
   } catch { /* ignore */ }
   try {
-    await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
+    await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -154,7 +178,7 @@ export async function enableLobbyWebPush(playerName, { prompt = true } = {}) {
   const subRes = await getOrCreatePushSubscription({ prompt });
   if (!subRes.ok) return subRes;
 
-  const res = await fetch(`${WORKER_ORIGIN}/push/register`, {
+  const res = await fetchWithTimeout(`${WORKER_ORIGIN}/push/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, ownerKey: getOwnerKey(name), subscription: subRes.subscription.toJSON() }),
@@ -175,7 +199,7 @@ export async function disableLobbyWebPush(playerName) {
     endpoint = (await reg?.pushManager?.getSubscription())?.endpoint;
   } catch { /* ignore */ }
   try {
-    await fetch(`${WORKER_ORIGIN}/push/register`, {
+    await fetchWithTimeout(`${WORKER_ORIGIN}/push/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, ownerKey: getOwnerKey(name), endpoint, subscription: null }),
@@ -184,7 +208,7 @@ export async function disableLobbyWebPush(playerName) {
 }
 
 export async function fetchPushPlayers() {
-  const res = await fetch(`${WORKER_ORIGIN}/push/players`);
+  const res = await fetchWithTimeout(`${WORKER_ORIGIN}/push/players`, {}, STATE_FETCH_TIMEOUT_MS);
   if (!res.ok) return [];
   const data = await res.json().catch(() => ({}));
   return Array.isArray(data?.players) ? data.players.map((p) => p.name).filter(Boolean) : [];
@@ -195,7 +219,7 @@ export async function fetchPushPlayers() {
  */
 export async function inviteToRoom(roomId, toName) {
   try {
-    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/invite`, {
+    const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/invite`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ toName }),
@@ -209,7 +233,7 @@ export async function inviteToRoom(roomId, toName) {
 
 export async function pingRoomOpponent(roomId, { byPlayer, kind = 'nudge' }) {
   try {
-    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/ping`, {
+    const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/ping`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ byPlayer, kind }),
@@ -222,9 +246,22 @@ export async function pingRoomOpponent(roomId, { byPlayer, kind = 'nudge' }) {
 }
 
 export async function fetchGlobalHiscores() {
-  const res = await fetch(`${WORKER_ORIGIN}/hiscores`);
+  const res = await fetchWithTimeout(`${WORKER_ORIGIN}/hiscores`, {}, DEFAULT_FETCH_TIMEOUT_MS);
   if (!res.ok) throw new Error(`Hiscores failed (${res.status})`);
   return res.json();
+}
+
+export async function fetchRoomState(roomId, { gameId = null, seq = 0, timeoutMs = STATE_FETCH_TIMEOUT_MS } = {}) {
+  const qs = gameId && Number.isSafeInteger(seq) && seq > 0
+    ? `?gameId=${encodeURIComponent(gameId)}&seq=${seq}`
+    : '';
+  const res = await fetchWithTimeout(
+    `${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/state${qs}`,
+    {},
+    timeoutMs
+  );
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
 }
 
 /**
@@ -236,8 +273,10 @@ export class CloudRoomSession {
     roomId,
     playerIndex,
     isPresent,
+    getVersion,
     onInit,
     onStateSync,
+    onActionSync,
     onDeadline,
     onSeries,
     onPresence,
@@ -247,8 +286,10 @@ export class CloudRoomSession {
     this.roomId = roomId;
     this.playerIndex = playerIndex;
     this.isPresentFn = isPresent;
+    this.getVersionFn = getVersion;
     this.onInit = onInit;
     this.onStateSync = onStateSync;
+    this.onActionSync = onActionSync;
     this.onDeadline = onDeadline;
     this.onSeries = onSeries;
     this.onPresence = onPresence;
@@ -260,15 +301,22 @@ export class CloudRoomSession {
     this.destroyed = false;
     this.listenersAttached = false;
     this.reconnectTimer = null;
+    this.connectTimer = null;
     this.pingTimer = null;
     this.pongTimer = null;
     this.backoffMs = 1000;
     this.lastSentPresent = null;
+    this.nextMoveId = 1;
+    this.pendingMoves = new Map(); // id -> { resolve, reject, timer }
 
     this._onVisibility = () => this._handleVisibility();
     this._onFocus = () => this.sendPresence(true);
     this._onBlur = () => this.sendPresence(false);
     this._onPageHide = () => this.sendPresence(false);
+    this._onOnline = () => this.probeOrReconnect();
+    this._onOffline = () => {
+      if (!this.destroyed && this.state === 'connected') this._setState('reconnecting');
+    };
   }
 
   _setState(next) {
@@ -285,6 +333,8 @@ export class CloudRoomSession {
       window.addEventListener('focus', this._onFocus);
       window.addEventListener('blur', this._onBlur);
       window.addEventListener('pagehide', this._onPageHide);
+      window.addEventListener('online', this._onOnline);
+      window.addEventListener('offline', this._onOffline);
     }
     this._connectWs();
   }
@@ -296,9 +346,13 @@ export class CloudRoomSession {
     this._setState(this.state === 'idle' ? 'connecting' : 'reconnecting');
 
     const initialPresent = Boolean(this.isPresentFn?.());
+    const ver = this.getVersionFn?.();
+    const verQs = ver?.gameId && Number.isSafeInteger(ver.seq) && ver.seq > 0
+      ? `&gameId=${encodeURIComponent(ver.gameId)}&seq=${ver.seq}`
+      : '';
     const wsUrl =
       `${WORKER_ORIGIN.replace(/^http/, 'ws')}/room/${encodeURIComponent(this.roomId)}/ws` +
-      `?player=${this.playerIndex}&present=${initialPresent ? '1' : '0'}`;
+      `?player=${this.playerIndex}&present=${initialPresent ? '1' : '0'}&v=2${verQs}`;
 
     let ws;
     try {
@@ -309,9 +363,22 @@ export class CloudRoomSession {
     }
     this.ws = ws;
 
+    // Guard against half-open/stalled handshakes on lie-fi cellular networks
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (this.destroyed || this.ws !== ws || ws.readyState === WebSocket.OPEN) return;
+      this._detachSocket();
+      this._setState('reconnecting');
+      this._scheduleReconnect();
+    }, WS_CONNECT_TIMEOUT_MS);
+
     // Every handler is bound to this specific socket: events from a replaced socket are ignored
     ws.onopen = () => {
       if (this.destroyed || this.ws !== ws) return;
+      if (this.connectTimer) {
+        clearTimeout(this.connectTimer);
+        this.connectTimer = null;
+      }
       this.backoffMs = 1000;
       this.lastSentPresent = initialPresent;
       this._setState('connected');
@@ -323,17 +390,9 @@ export class CloudRoomSession {
       if (this.pingTimer) clearInterval(this.pingTimer);
       this.pingTimer = setInterval(() => {
         if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
-          ws.send('{"type":"PING"}');
-          if (!this.pongTimer) {
-            this.pongTimer = setTimeout(() => {
-              this.pongTimer = null;
-              if (this.ws === ws) {
-                try { ws.close(); } catch { /* ignore */ }
-              }
-            }, 15000);
-          }
+          this._sendPing(ws, WS_PONG_TIMEOUT_MS);
         }
-      }, 25000);
+      }, WS_PING_INTERVAL_MS);
     };
 
     ws.onmessage = (evt) => {
@@ -353,12 +412,23 @@ export class CloudRoomSession {
       if (msg.type === 'ROOM_INIT') {
         if (msg.series) this.onSeries?.(msg.series);
         this.onPresence?.(msg.presence);
-        this.onInit?.(msg.gameState, msg.presence);
+        this.onInit?.(msg.gameState ?? null, msg.presence, { unchanged: Boolean(msg.unchanged), gameId: msg.gameId, seq: msg.seq });
         this.onDeadline?.(msg.deadlineAt ?? null);
       } else if (msg.type === 'STATE_SYNC') {
         if (msg.series) this.onSeries?.(msg.series);
         this.onStateSync?.(msg.gameState, { force: false });
         this.onDeadline?.(msg.deadlineAt ?? null);
+      } else if (msg.type === 'ACTION_SYNC') {
+        if (msg.series) this.onSeries?.(msg.series);
+        this.onActionSync?.(msg);
+        this.onDeadline?.(msg.deadlineAt ?? null);
+      } else if (msg.type === 'MOVE_ACK') {
+        const pending = this.pendingMoves.get(msg.id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.pendingMoves.delete(msg.id);
+          pending.resolve(msg);
+        }
       } else if (msg.type === 'ROOM_PRESENCE') {
         this.onPresence?.(msg.presence);
       } else if (msg.type === 'RELAY') {
@@ -373,6 +443,7 @@ export class CloudRoomSession {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this._clearTimers();
+      this._failPendingMoves('ws_closed');
       this.ws = null;
       this.lastSentPresent = null;
       if (!this.destroyed) {
@@ -382,8 +453,17 @@ export class CloudRoomSession {
     };
   }
 
+  _failPendingMoves(reason) {
+    for (const [id, p] of this.pendingMoves) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+      this.pendingMoves.delete(id);
+    }
+  }
+
   // Detach and close the current socket (if any) so its late events can't affect a newer one
   _detachSocket() {
+    this._failPendingMoves('ws_detached');
     const old = this.ws;
     if (!old) return;
     this.ws = null;
@@ -394,10 +474,53 @@ export class CloudRoomSession {
     try { old.close(); } catch { /* ignore */ }
   }
 
+  _sendPing(ws, timeoutMs = WS_PONG_TIMEOUT_MS) {
+    if (this.destroyed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send('{"type":"PING"}');
+    } catch {
+      this._detachSocket();
+      this._setState('reconnecting');
+      this._scheduleReconnect();
+      return;
+    }
+    if (!this.pongTimer) {
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = null;
+        if (this.ws === ws) {
+          this._detachSocket();
+          this._setState('reconnecting');
+          this._scheduleReconnect();
+        }
+      }, timeoutMs);
+    }
+  }
+
+  /**
+   * Called on network recovery or manual retry: immediately probes a possibly half-open
+   * socket (with a tight 5s pong deadline) or reconnects right away if disconnected.
+   */
+  probeOrReconnect({ forceReconnect = false } = {}) {
+    if (this.destroyed) return;
+    const ws = this.ws;
+    const rs = ws?.readyState;
+    if (!forceReconnect && rs === WebSocket.OPEN) {
+      this._sendPing(ws, WS_RESUME_PONG_TIMEOUT_MS);
+      return;
+    }
+    if (!forceReconnect && rs === WebSocket.CONNECTING) return;
+    this.backoffMs = 1000;
+    this._connectWs();
+  }
+
   _clearTimers() {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.connectTimer) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
     }
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
@@ -411,21 +534,25 @@ export class CloudRoomSession {
 
   _scheduleReconnect() {
     if (this.destroyed || this.reconnectTimer) return;
-    const delay = this.backoffMs;
-    this.backoffMs = Math.min(6000, Math.round(this.backoffMs * 1.5));
+    const base = this.backoffMs;
+    this.backoffMs = Math.min(10000, Math.round(this.backoffMs * 1.6));
+    const jitter = Math.round(base * (0.8 + Math.random() * 0.4));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this._connectWs();
-    }, delay);
+    }, jitter);
   }
 
   _handleVisibility() {
     if (this.destroyed) return;
     const present = Boolean(this.isPresentFn?.());
     if (present) {
-      const rs = this.ws?.readyState;
+      const ws = this.ws;
+      const rs = ws?.readyState;
       if (rs === WebSocket.OPEN) {
         this.sendPresence(true);
+        // Verify a backgrounded socket wasn't silently dropped by carrier NAT
+        this._sendPing(ws, WS_RESUME_PONG_TIMEOUT_MS);
       } else if (rs !== WebSocket.CONNECTING) {
         // No socket, or one that is closing/closed: reconnect now instead of waiting for backoff
         this.backoffMs = 1000;
@@ -462,12 +589,65 @@ export class CloudRoomSession {
   }
 
   /**
+   * Fast path: send move actions directly over the already-open WebSocket (0 TCP/TLS/CORS RTTs).
+   * Rejects quickly if the socket isn't open, drops, or doesn't ACK in 5s so caller falls back to HTTP.
+   */
+  _sendActionsViaWs(payload) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('ws_not_open'));
+    const id = this.nextMoveId++;
+    const raw = JSON.stringify({ type: 'MOVE', id, ...payload });
+    if (raw.length > 60 * 1024) return Promise.reject(new Error('ws_too_large'));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingMoves.delete(id);
+        reject(new Error('ws_ack_timeout'));
+      }, WS_MOVE_ACK_TIMEOUT_MS);
+      this.pendingMoves.set(id, { resolve, reject, timer });
+      try {
+        ws.send(raw);
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingMoves.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  /**
    * Send actions applied locally (on top of base gameId/seq) for the server to replay and store.
+   * Uses the open WebSocket when available (1 packet, 0 CORS/TLS RTTs), falling back to HTTP POST.
    * Resolves { ok: true, gameState } or { ok: false, stale: true, gameState } (409: server state wins).
    * Throws on network/server errors so the caller retries later.
    */
   async sendActions(payload) {
-    const result = await sendRoomActions(this.roomId, this.playerIndex, payload);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      try {
+        const ack = await this._sendActionsViaWs(payload);
+        if (ack.status === 409) {
+          return { ok: false, stale: true, reason: ack.reason, gameState: ack.gameState || null, deadlineAt: null };
+        }
+        if (ack.ok) {
+          if (ack.series) this.onSeries?.(ack.series);
+          if ('deadlineAt' in ack) this.onDeadline?.(ack.deadlineAt ?? null);
+          return {
+            ok: true,
+            stale: false,
+            reason: null,
+            gameId: ack.gameId ?? null,
+            seq: ack.seq ?? null,
+            gameState: ack.gameState || null,
+            deadlineAt: ack.deadlineAt ?? null,
+          };
+        }
+        throw new Error(ack.error || `Sync failed (${ack.status || 'ws'})`);
+      } catch (err) {
+        // Only fall through to HTTP on transport/timeout failures (not explicit server 4xx errors)
+        if (!/^ws_/.test(String(err?.message || ''))) throw err;
+      }
+    }
+
+    const result = await sendRoomActions(this.roomId, this.playerIndex, payload, { compact: true });
     if (result.ok) {
       if (result.series) this.onSeries?.(result.series);
       if (result.hasDeadline) this.onDeadline?.(result.deadlineAt);
@@ -476,6 +656,8 @@ export class CloudRoomSession {
       ok: result.ok,
       stale: result.stale,
       reason: result.reason,
+      gameId: result.gameId ?? null,
+      seq: result.seq ?? null,
       gameState: result.gameState,
       deadlineAt: result.deadlineAt,
     };
@@ -491,6 +673,8 @@ export class CloudRoomSession {
       window.removeEventListener('focus', this._onFocus);
       window.removeEventListener('blur', this._onBlur);
       window.removeEventListener('pagehide', this._onPageHide);
+      window.removeEventListener('online', this._onOnline);
+      window.removeEventListener('offline', this._onOffline);
     }
     this._detachSocket();
     this._setState('closed');
@@ -503,21 +687,33 @@ export class CloudRoomSession {
 export async function sendRoomActions(
   roomId,
   playerIndex,
-  { baseGameId, baseSeq, actions, finalGameId, finalSeq, notify = null }
+  { baseGameId, baseSeq, actions, finalGameId, finalSeq, notify = null },
+  { compact = false } = {}
 ) {
-  const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/move`, {
+  const body = JSON.stringify({
+    baseGameId,
+    baseSeq,
+    actions,
+    finalGameId,
+    finalSeq,
+    byPlayer: playerIndex,
+    notify,
+    ...(compact ? { compact: true } : {}),
+  });
+  const opts = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      baseGameId,
-      baseSeq,
-      actions,
-      finalGameId,
-      finalSeq,
-      byPlayer: playerIndex,
-      notify,
-    }),
-  });
+    body,
+  };
+  // Let small moves finish uploading even if the user immediately locks their phone or closes the tab
+  if (body.length <= MAX_KEEPALIVE_BYTES) {
+    opts.keepalive = true;
+  }
+  const res = await fetchWithTimeout(
+    `${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/move`,
+    opts,
+    MOVE_FETCH_TIMEOUT_MS
+  );
   const data = await res.json().catch(() => null);
   if (res.status === 409) {
     return { ok: false, stale: true, reason: data?.reason, gameState: data?.gameState || null, deadlineAt: null };
@@ -527,6 +723,8 @@ export async function sendRoomActions(
   }
   return {
     ok: true,
+    gameId: data?.gameId ?? data?.gameState?.gameId ?? null,
+    seq: data?.seq ?? data?.gameState?.seq ?? null,
     gameState: data?.gameState || null,
     series: data?.series || null,
     hasDeadline: Boolean(data && 'deadlineAt' in data),
@@ -538,7 +736,7 @@ export async function sendRoomActions(
 /** A shared replay by its random id (no room code needed). */
 export async function fetchReplay(replayId) {
   try {
-    const res = await fetch(`${WORKER_ORIGIN}/replay/${encodeURIComponent(replayId)}`);
+    const res = await fetchWithTimeout(`${WORKER_ORIGIN}/replay/${encodeURIComponent(replayId)}`);
     if (!res.ok) return null;
     const data = await res.json();
     return data?.gameState || null;
@@ -550,7 +748,7 @@ export async function fetchReplay(replayId) {
 /** Ask the room for a shareable replay id for one of its finished games (made once, then reused). */
 export async function createReplayLink(roomId, gameId) {
   try {
-    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/share/${encodeURIComponent(gameId)}`, {
+    const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/share/${encodeURIComponent(gameId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
@@ -565,7 +763,7 @@ export async function createReplayLink(roomId, gameId) {
 
 export async function fetchArchivedGame(roomId, gameId) {
   try {
-    const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/game/${encodeURIComponent(gameId)}`);
+    const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/game/${encodeURIComponent(gameId)}`);
     if (!res.ok) return null;
     const data = await res.json();
     return data?.gameState || null;

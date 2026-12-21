@@ -67,13 +67,33 @@ class ScrabbleApp {
     this.syncRetryDelay = 1500;
     this.syncInFlight = false;
     this.syncWaiters = [];
+    this.lastHiddenAt = 0;
 
     window.addEventListener('online', () => {
-      if (this.outbox) this._flushOutbox();
+      this._renderSyncChip();
+      if (this.outbox) {
+        this.syncRetryDelay = 1500;
+        this._flushOutbox();
+      }
+      if (this.roomId && !this.isLocalGame) {
+        this._refreshCurrentRoom();
+      }
+      this._loadDictionary();
       this._refreshRemoteGames({ force: true });
     });
+    window.addEventListener('offline', () => {
+      this._renderSyncChip();
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') this._refreshRemoteGames();
+      if (document.visibilityState === 'hidden') {
+        this.lastHiddenAt = Date.now();
+        return;
+      }
+      this._refreshRemoteGames();
+      // If returning to an open online room after >5s away, pull fresh state in case a frame was missed
+      if (this.roomId && !this.isLocalGame && this.lastHiddenAt && Date.now() - this.lastHiddenAt > 5000) {
+        this._refreshCurrentRoom();
+      }
     });
     navigator.serviceWorker?.addEventListener?.('message', (e) => {
       const msg = e.data;
@@ -222,6 +242,8 @@ class ScrabbleApp {
       joinForm.classList.toggle('hidden');
       if (!joinForm.classList.contains('hidden')) document.getElementById('room-code-input').focus();
     });
+    this.syncChip = document.getElementById('sync-chip');
+    this.syncChip?.addEventListener('click', () => this._manualRetrySync());
     this.timerChip = document.getElementById('timer-chip');
     setInterval(() => this._renderTimerChip(), 30000);
     this.studyBtn = document.getElementById('study-btn');
@@ -1023,8 +1045,11 @@ class ScrabbleApp {
     }
     this.displayedScores = [s0, s1];
 
-    this.hudP0.classList.toggle('active-turn', view.status === 'playing' && view.turn === 0);
-    this.hudP1.classList.toggle('active-turn', view.status === 'playing' && view.turn === 1);
+    const playing = view.status === 'playing';
+    this.hudP0.classList.toggle('active-turn', playing && view.turn === 0);
+    this.hudP1.classList.toggle('active-turn', playing && view.turn === 1);
+    this.hudP0.classList.toggle('waiting-turn', playing && view.turn !== 0);
+    this.hudP1.classList.toggle('waiting-turn', playing && view.turn !== 1);
 
     this.boardUI.setGameState(view);
 

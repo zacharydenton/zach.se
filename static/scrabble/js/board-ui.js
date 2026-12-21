@@ -210,7 +210,7 @@ export class BoardUI {
     this.canvasEl.style.transform = `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
 
     if (this.zoomToggleBtn) {
-      const isZoomed = this.scale >= 1.35;
+      const isZoomed = this.scale > 1.15;
       if (this.zoomToggleBtn.classList.contains('zoomed') !== isZoomed || !this.zoomToggleBtn.firstElementChild) {
         this.zoomToggleBtn.classList.toggle('zoomed', isZoomed);
         this.zoomToggleBtn.replaceChildren(magnifierIcon(isZoomed));
@@ -221,8 +221,15 @@ export class BoardUI {
     }
   }
 
+  _resetGestureState() {
+    this.pointers.clear();
+    this.pinchStart = null;
+    this.pan = null;
+  }
+
   resetZoom(animate = true) {
     this._stopMomentum();
+    this._resetGestureState();
     this.scale = 1;
     this._clampTransform();
     this._applyTransform(animate);
@@ -233,7 +240,8 @@ export class BoardUI {
    */
   toggleZoom() {
     this._stopMomentum();
-    if (this.scale >= 1.35) {
+    this._resetGestureState();
+    if (this.scale > 1.15) {
       this.resetZoom(true);
       return;
     }
@@ -512,11 +520,61 @@ export class BoardUI {
     window.addEventListener('pointerup', (e) => this._onGlobalPointerUp(e));
     window.addEventListener('pointercancel', (e) => this._onGlobalPointerUp(e));
     window.addEventListener('blur', () => {
-      this.pointers.clear();
-      this.pinchStart = null;
-      this.pan = null;
+      this._resetGestureState();
       this._cancelDrag();
     });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        this._resetGestureState();
+        this._cancelDrag();
+      }
+    });
+
+    // iOS Safari reliability: WebKit sometimes drops pointerup/pointercancel on edge swipes or
+    // multi-touch transitions, leaving ghost entries in `this.pointers` that block pan & pinch-out.
+    // Reconcile against the OS-authoritative `TouchEvent.touches` count.
+    this.viewportEl.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches && e.touches.length <= 1) {
+          this._purgeTouchPointers();
+        }
+        if (e.touches && e.touches.length >= 2) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+    this.viewportEl.addEventListener(
+      'touchmove',
+      (e) => {
+        if (
+          (e.touches && e.touches.length >= 2) ||
+          this.pinchStart ||
+          this.drag?.active ||
+          (this.pan && this.scale > 1.02)
+        ) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+    const onTouchEndOrCancel = (e) => {
+      if (e.touches && e.touches.length === 0) {
+        this._purgeTouchPointers();
+        if (this.pinchStart) {
+          this.pinchStart = null;
+          if (this.scale < 1.06) this.resetZoom(true);
+        }
+      }
+    };
+    window.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
+    window.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true });
+
+    // Stop iOS Safari's native page pinch-zoom from hijacking board pinch gestures
+    const preventSafariGesture = (e) => e.preventDefault();
+    this.viewportEl.addEventListener('gesturestart', preventSafariGesture, { passive: false });
+    this.viewportEl.addEventListener('gesturechange', preventSafariGesture, { passive: false });
 
     // Wheel zoom for desktop
     this.viewportEl.addEventListener(
@@ -548,13 +606,33 @@ export class BoardUI {
 
   // ==================== POINTER HANDLERS ====================
 
+  _purgeTouchPointers() {
+    for (const [id, pt] of this.pointers) {
+      if (pt.type === 'touch') this.pointers.delete(id);
+    }
+    if (this.pointers.size < 2) this.pinchStart = null;
+  }
+
+  _evictStalePointers(now = Date.now()) {
+    for (const [id, pt] of this.pointers) {
+      if (now - pt.time > 8000) this.pointers.delete(id);
+    }
+    if (this.pointers.size < 2) this.pinchStart = null;
+  }
+
   _onBoardPointerDown(e) {
     if (e.button && e.button !== 0) return;
     if (e.target.closest('button, .move-pill, .challenge-pill, .incoming-call-pill, .call-pip, .zoom-toggle-btn')) {
       return;
     }
     this._stopMomentum();
-    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const now = Date.now();
+    this._evictStalePointers(now);
+    // A primary touch pointer starting on the board means any older touch entries are ghosts
+    if (e.pointerType === 'touch' && e.isPrimary && this.pointers.size > 0) {
+      this._purgeTouchPointers();
+    }
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType || 'mouse', time: now });
 
     // Pinch-zoom start
     if (this.pointers.size === 2) {
@@ -798,8 +876,11 @@ export class BoardUI {
   }
 
   _onGlobalPointerMove(e) {
-    if (this.pointers.has(e.pointerId)) {
-      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const tracked = this.pointers.get(e.pointerId);
+    if (tracked) {
+      tracked.x = e.clientX;
+      tracked.y = e.clientY;
+      tracked.time = Date.now();
     }
 
     // 1. Pinch-zoom
@@ -864,8 +945,33 @@ export class BoardUI {
   }
 
   _onGlobalPointerUp(e) {
+    const wasPinching = Boolean(this.pinchStart);
     this.pointers.delete(e.pointerId);
-    if (this.pointers.size < 2) this.pinchStart = null;
+    if (this.pointers.size < 2) {
+      this.pinchStart = null;
+      if (wasPinching) {
+        if (this.pointers.size === 1 && this.scale > 1.02) {
+          // Seamlessly hand off the remaining finger to 1-finger pan (marked moved so lifting won't tap)
+          const [remId, remPt] = [...this.pointers.entries()][0];
+          this.pan = {
+            pointerId: remId,
+            startX: remPt.x,
+            startY: remPt.y,
+            lastX: remPt.x,
+            lastY: remPt.y,
+            lastTime: performance.now(),
+            vx: 0,
+            vy: 0,
+            tx: this.tx,
+            ty: this.ty,
+            moved: true,
+            cell: null,
+          };
+        } else if (this.pointers.size === 0 && this.scale < 1.06) {
+          this.resetZoom(true);
+        }
+      }
+    }
 
     // 1. Finish tile drag or tap
     if (this.drag && this.drag.pointerId === e.pointerId) {
@@ -1091,7 +1197,7 @@ export class BoardUI {
 
     if (isDoubleTap) {
       this.lastTap.time = 0;
-      if (this.scale >= 1.35) {
+      if (this.scale > 1.15) {
         this.resetZoom(true);
       } else {
         this._zoomAt(ZOOM_2X, clientX, clientY, true);

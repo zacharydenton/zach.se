@@ -40,6 +40,7 @@ export function corsHeaders(origin, allowedOriginsCsv = 'https://zach.se') {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
   if (isAllowedOrigin(origin, allowedOriginsCsv)) {

@@ -440,3 +440,214 @@ test('bin/katex.js: renders Pandoc 3.6 inline and display math without stripping
   assert.equal(out.includes('katex-error'), false);
   assert.match(out, /d/);
 });
+
+test('poor connections: fetchWithTimeout aborts stalled calls, sendRoomActions sets keepalive, WS probes on resume', async () => {
+  const { fetchWithTimeout, sendRoomActions, CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
+
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. Stalled fetch aborts cleanly at timeout
+    let aborted = false;
+    globalThis.fetch = (_url, opts) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => {
+        aborted = true;
+        reject(new DOMException('Aborted', 'AbortError'));
+      });
+    });
+    await assert.rejects(() => fetchWithTimeout('https://example.test/hang', {}, 25), /Abort/);
+    assert.equal(aborted, true);
+
+    // 2. Normal move commits set keepalive: true so locking the phone doesn't drop the move
+    let seenOpts = null;
+    globalThis.fetch = async (_url, opts) => {
+      seenOpts = opts;
+      return { ok: true, status: 200, json: async () => ({ gameState: null }) };
+    };
+    const res = await sendRoomActions('ABCD-EFGH', 0, {
+      baseGameId: 'g1', baseSeq: 1, actions: [{ type: 'PASS', playerIndex: 0 }], finalGameId: 'g1', finalSeq: 2,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(seenOpts.keepalive, true);
+    assert.ok(seenOpts.signal);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 3. CloudRoomSession sets connectTimer while handshaking, clears it on open, and probes open sockets on resume
+  const sockets = [];
+  class FakeWS {
+    static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+    constructor(url) { this.url = url; this.readyState = 0; this.sent = []; sockets.push(this); }
+    send(m) { this.sent.push(m); }
+    close() { this.readyState = 3; }
+  }
+  const origWS = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWS;
+  try {
+    const room = new CloudRoomSession({ roomId: 'WXYZ-1234', playerIndex: 1, isPresent: () => true });
+    room.start();
+    assert.ok(room.connectTimer, 'handshake timeout active while CONNECTING');
+    const ws = sockets[0];
+    ws.readyState = 1;
+    ws.onopen();
+    assert.equal(room.connectTimer, null, 'handshake timeout cleared on open');
+
+    room.probeOrReconnect();
+    assert.equal(ws.sent.includes('{"type":"PING"}'), true, 'open socket probed immediately with PING');
+    assert.ok(room.pongTimer, 'pong deadline armed for probe');
+
+    // Receiving any message cancels the pong deadline
+    ws.onmessage({ data: '{"type":"PONG"}' });
+    assert.equal(room.pongTimer, null);
+
+    // Forced reconnect replaces socket immediately
+    room.probeOrReconnect({ forceReconnect: true });
+    assert.equal(sockets.length, 2);
+    room.destroy();
+  } finally {
+    if (origWS === undefined) delete globalThis.WebSocket;
+    else globalThis.WebSocket = origWS;
+  }
+});
+
+test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out', async () => {
+  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
+  // Minimal mock of BoardUI prototype methods without full DOM
+  const ui = Object.create(BoardUI.prototype);
+  ui.boardSize = 360;
+  ui.scale = 2.0;
+  ui.tx = -120;
+  ui.ty = -120;
+  ui.pointers = new Map();
+  ui.pinchStart = null;
+  ui.pan = null;
+  ui.drag = null;
+  ui.pending = [];
+  ui.momentumRaf = null;
+  ui.animTimer = null;
+  ui.viewportEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: 360 }) };
+  ui.gridEl = { getBoundingClientRect: () => ({ left: -120, top: -120, right: 600, bottom: 600, width: 720, height: 720 }) };
+  ui.canvasEl = { style: {}, classList: { add() {}, remove() {} } };
+  ui.zoomToggleBtn = null;
+
+  // Simulate a dropped pointerup leaving a ghost touch pointer in ui.pointers
+  ui.pointers.set(99, { x: 100, y: 100, type: 'touch', time: Date.now() });
+
+  // Starting a new primary 1-finger touch must evict the ghost pointer and enter pan mode
+  ui._onBoardPointerDown({
+    button: 0,
+    pointerId: 101,
+    pointerType: 'touch',
+    isPrimary: true,
+    clientX: 180,
+    clientY: 180,
+    target: { closest: () => null },
+  });
+  assert.equal(ui.pointers.size, 1);
+  assert.equal(ui.pinchStart, null);
+  assert.ok(ui.pan && ui.pan.pointerId === 101, '1-finger pan activates cleanly despite prior ghost pointer');
+
+  // Adding a second finger starts pinch-zoom and pinching inward zooms back out
+  ui._onBoardPointerDown({
+    button: 0,
+    pointerId: 102,
+    pointerType: 'touch',
+    isPrimary: false,
+    clientX: 280,
+    clientY: 180,
+    target: { closest: () => null },
+  });
+  assert.equal(ui.pointers.size, 2);
+  assert.ok(ui.pinchStart);
+
+  // Move fingers closer together (distance 100 -> 50 => scale 2.0 -> 1.0)
+  ui._onGlobalPointerMove({ pointerId: 102, clientX: 230, clientY: 180, preventDefault() {} });
+  assert.equal(ui.scale, 1);
+
+  // Lifting 1 finger while zoomed hands off smoothly to 1-finger pan
+  ui.scale = 1.8;
+  ui.pinchStart = { dist: 100, midX: 200, midY: 180, scale: 1.8, tx: -100, ty: -100 };
+  ui._onGlobalPointerUp({ pointerId: 102, clientX: 230, clientY: 180 });
+  assert.equal(ui.pinchStart, null);
+  assert.ok(ui.pan && ui.pan.pointerId === 101 && ui.pan.moved === true, 'remaining finger continues panning without accidental tap');
+
+  // toggleZoom zooms out cleanly even from a mild 1.2x pinch
+  ui.scale = 1.2;
+  ui.toggleZoom();
+  assert.equal(ui.scale, 1);
+  assert.equal(ui.pointers.size, 0);
+});
+
+test('low-latency moves: WS MOVE fast-path, HTTP compact fallback, and CORS preflight caching', async () => {
+  const { CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
+  const { corsHeaders } = await import('../../workers/scrabble-push/src/room-logic.js');
+
+  // 1. CORS caches preflights for 24h instead of default 5s
+  const cors = corsHeaders('https://zach.se', 'https://zach.se');
+  assert.equal(cors['Access-Control-Max-Age'], '86400');
+
+  const sockets = [];
+  class FakeWS {
+    static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+    constructor(url) { this.url = url; this.readyState = 0; this.sent = []; sockets.push(this); }
+    send(m) { this.sent.push(m); }
+    close() { this.readyState = 3; }
+  }
+  const origWS = globalThis.WebSocket;
+  const origFetch = globalThis.fetch;
+  globalThis.WebSocket = FakeWS;
+  try {
+    let fetchCalls = 0;
+    globalThis.fetch = async (_url, opts) => {
+      fetchCalls++;
+      const parsed = JSON.parse(opts.body);
+      assert.equal(parsed.compact, true);
+      return { ok: true, status: 200, json: async () => ({ ok: true, gameId: 'g1', seq: 3 }) };
+    };
+
+    const actionsReceived = [];
+    const room = new CloudRoomSession({
+      roomId: 'JUNG-LE01',
+      playerIndex: 0,
+      isPresent: () => true,
+      getVersion: () => ({ gameId: 'g1', seq: 2 }),
+      onActionSync: (d) => actionsReceived.push(d),
+    });
+    room.start();
+    const ws = sockets[0];
+    assert.match(ws.url, /v=2&gameId=g1&seq=2/, 'WS connect includes proto v2 and local version for unchanged ROOM_INIT');
+    ws.readyState = 1;
+    ws.onopen();
+
+    // 2. Fast-path: sendActions goes over the open WS with 0 HTTP fetches
+    const p = room.sendActions({
+      baseGameId: 'g1', baseSeq: 2, actions: [{ type: 'PASS', playerIndex: 0 }], finalGameId: 'g1', finalSeq: 3,
+    });
+    const sentMove = JSON.parse(ws.sent[0]);
+    assert.equal(sentMove.type, 'MOVE');
+    ws.onmessage({ data: JSON.stringify({ type: 'MOVE_ACK', id: sentMove.id, status: 200, ok: true, gameId: 'g1', seq: 3 }) });
+    const ack = await p;
+    assert.equal(ack.ok, true);
+    assert.equal(ack.seq, 3);
+    assert.equal(fetchCalls, 0, 'open WS move requires zero HTTP round trips');
+
+    // 3. ACTION_SYNC delta delivered to callback
+    ws.onmessage({ data: JSON.stringify({ type: 'ACTION_SYNC', baseGameId: 'g1', baseSeq: 3, actions: [{ type: 'PASS', playerIndex: 1 }], finalGameId: 'g1', finalSeq: 4, byPlayer: 1 }) });
+    assert.equal(actionsReceived.length, 1);
+    assert.equal(actionsReceived[0].finalSeq, 4);
+
+    // 4. If WS drops mid-move, sendActions falls back seamlessly to compact HTTP POST
+    const p2 = room.sendActions({
+      baseGameId: 'g1', baseSeq: 2, actions: [{ type: 'PASS', playerIndex: 0 }], finalGameId: 'g1', finalSeq: 3,
+    });
+    ws.onclose();
+    const ack2 = await p2;
+    assert.equal(ack2.ok, true);
+    assert.equal(fetchCalls, 1, 'dropped WS falls back cleanly to compact HTTP POST');
+    room.destroy();
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origWS === undefined) delete globalThis.WebSocket;
+    else globalThis.WebSocket = origWS;
+  }
+});

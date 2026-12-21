@@ -11,6 +11,8 @@ const RTC_CONFIG = Object.freeze({
 });
 
 const CALL_RING_TIMEOUT_MS = 30000;
+const PIP_MAX_VIDEO_BITRATE = 240000; // 240 kbps: crisp for a 98px PiP, friendly to slow cellular
+const ICE_DISCONNECT_GRACE_MS = 4000;
 
 export class MediaCallManager {
   constructor({ sendSignal, onStateChange, onLocalStream, onRemoteStream, onRemoteMediaState, onError, isPolite = false }) {
@@ -35,6 +37,8 @@ export class MediaCallManager {
     this.makingOffer = false;
     this.togglingVideo = false;
     this.ringTimer = null;
+    this.iceRestartTimer = null;
+    this.iceRestartAttempted = false;
     this.queuedIce = [];
     // Bumped by cleanup(): an awaited getUserMedia that resolves after its call ended is discarded
     this.gen = 0;
@@ -249,12 +253,15 @@ export class MediaCallManager {
           if (this.videoTransceiver && this.videoTransceiver.direction === 'recvonly') {
             this.videoTransceiver.direction = 'sendrecv';
             await this.videoSender.replaceTrack(camTrack);
+            this._capVideoBitrate(this.videoSender);
             if (this.pc.signalingState === 'stable') await this._sendOffer();
           } else {
             await this.videoSender.replaceTrack(camTrack);
+            this._capVideoBitrate(this.videoSender);
           }
         } else {
           this.videoSender = this.pc.addTrack(camTrack, this.localStream);
+          this._capVideoBitrate(this.videoSender);
           if (this.pc.signalingState === 'stable') await this._sendOffer();
         }
       }
@@ -265,6 +272,23 @@ export class MediaCallManager {
       return false;
     } finally {
       this.togglingVideo = false;
+    }
+  }
+
+  _capVideoBitrate(sender) {
+    if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      params.encodings[0].maxBitrate = PIP_MAX_VIDEO_BITRATE;
+      sender.setParameters(params).catch(() => {});
+    } catch { /* ignore */ }
+  }
+
+  _clearIceRestartTimer() {
+    if (this.iceRestartTimer) {
+      clearTimeout(this.iceRestartTimer);
+      this.iceRestartTimer = null;
     }
   }
 
@@ -279,7 +303,10 @@ export class MediaCallManager {
     if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
         const sender = pc.addTrack(track, this.localStream);
-        if (track.kind === 'video') this.videoSender = sender;
+        if (track.kind === 'video') {
+          this.videoSender = sender;
+          this._capVideoBitrate(sender);
+        }
       }
     }
     // Ensure a video m-line exists even for audio-only callers so a video-enabled peer can send video
@@ -313,8 +340,29 @@ export class MediaCallManager {
       const st = pc.iceConnectionState;
       if (st === 'connected' || st === 'completed') {
         this._clearRingTimer();
+        this._clearIceRestartTimer();
+        this.iceRestartAttempted = false;
         this._setState('active');
+      } else if (st === 'disconnected') {
+        // Give brief cellular handoffs 4s to self-heal before trying an ICE restart
+        this._clearIceRestartTimer();
+        this.iceRestartTimer = setTimeout(() => {
+          this.iceRestartTimer = null;
+          if (this.pc === pc && pc.iceConnectionState === 'disconnected' && !this.iceRestartAttempted && this.isInitiator) {
+            this.iceRestartAttempted = true;
+            this._sendOffer({ iceRestart: true }).catch(() => {});
+          }
+        }, ICE_DISCONNECT_GRACE_MS);
       } else if (st === 'failed') {
+        this._clearIceRestartTimer();
+        if (!this.iceRestartAttempted && this.isInitiator && pc.signalingState === 'stable') {
+          this.iceRestartAttempted = true;
+          this._sendOffer({ iceRestart: true }).catch(() => {
+            this.onError?.('Media connection failed (NAT/firewall)');
+            this.endCall(true);
+          });
+          return;
+        }
         this.onError?.('Media connection failed (NAT/firewall)');
         this.endCall(true);
       }
@@ -323,11 +371,11 @@ export class MediaCallManager {
     return pc;
   }
 
-  async _sendOffer() {
+  async _sendOffer(options = {}) {
     if (!this.pc) return;
     this.makingOffer = true;
     try {
-      const offer = await this.pc.createOffer();
+      const offer = await this.pc.createOffer(options);
       if (!this.pc) return;
       await this.pc.setLocalDescription(offer);
       this.sendSignal('CALL_OFFER', { sdp: this.pc.localDescription.sdp });
@@ -456,6 +504,8 @@ export class MediaCallManager {
   }
 
   _closePc() {
+    this._clearIceRestartTimer();
+    this.iceRestartAttempted = false;
     this.queuedIce = [];
     this.videoSender = null;
     this.videoTransceiver = null;

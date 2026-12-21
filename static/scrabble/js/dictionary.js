@@ -88,20 +88,37 @@ export class Dictionary {
     if (this.loadingPromise) return this.loadingPromise;
 
     this.loadingPromise = (async () => {
-      try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`Dictionary fetch failed (${res.status})`);
-        const encoded = await gunzipToString(res);
-        const words = decodeFrontCoded(encoded);
-        if (words.size < 1000) throw new Error('Dictionary response was empty or invalid');
-        this.words = words;
-        this.error = null;
-        return this;
-      } catch (err) {
-        this.error = err;
-        this.loadingPromise = null;
-        throw err;
+      const delays = [0, 1200, 3000];
+      let lastErr = null;
+      for (let attempt = 0; attempt < delays.length; attempt++) {
+        if (delays[attempt] > 0) {
+          await new Promise((r) => setTimeout(r, delays[attempt]));
+        }
+        let timer = null;
+        try {
+          const opts = {};
+          if (typeof AbortController !== 'undefined') {
+            const ctrl = new AbortController();
+            timer = setTimeout(() => ctrl.abort(), 20000);
+            opts.signal = ctrl.signal;
+          }
+          const res = await fetch(url, opts);
+          if (!res.ok) throw new Error(`Dictionary fetch failed (${res.status})`);
+          const encoded = await gunzipToString(res);
+          const words = decodeFrontCoded(encoded);
+          if (words.size < 1000) throw new Error('Dictionary response was empty or invalid');
+          this.words = words;
+          this.error = null;
+          return this;
+        } catch (err) {
+          lastErr = err;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
+      this.error = lastErr;
+      this.loadingPromise = null;
+      throw lastErr;
     })();
 
     return this.loadingPromise;
