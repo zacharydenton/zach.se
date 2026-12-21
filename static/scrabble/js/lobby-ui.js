@@ -9,28 +9,42 @@ const TURN_LIMIT_KEY = 'zach_scrabble_turn_limit';
 const AI_LEVEL_KEY = 'zach_scrabble_ai_level';
 const MODE_KEY = 'zach_scrabble_mode';
 const THEME_KEY = 'zach_scrabble_theme';
-const VALID_THEMES = new Set(['auto', 'linen', 'club', 'ink']);
+const COLOR_MODE_KEY = 'zach_scrabble_mode_color';
+const VALID_THEMES = new Set(['apple', 'adobe', 'swiss']);
+const VALID_COLOR_MODES = new Set(['auto', 'light', 'dark']);
 
 function readTheme() {
   try {
     const t = localStorage.getItem(THEME_KEY);
-    return VALID_THEMES.has(t) ? t : 'auto';
+    return VALID_THEMES.has(t) ? t : 'apple';
+  } catch {
+    return 'apple';
+  }
+}
+
+function readColorMode() {
+  try {
+    const m = localStorage.getItem(COLOR_MODE_KEY);
+    return VALID_COLOR_MODES.has(m) ? m : 'auto';
   } catch {
     return 'auto';
   }
 }
 
-function applyTheme(theme) {
-  const clean = VALID_THEMES.has(theme) ? theme : 'auto';
+function applyAppearance(theme, colorMode) {
+  const t = VALID_THEMES.has(theme) ? theme : 'apple';
+  const m = VALID_COLOR_MODES.has(colorMode) ? colorMode : 'auto';
   const root = document.documentElement;
-  if (clean === 'auto') {
-    delete root.dataset.theme;
-  } else {
-    root.dataset.theme = clean;
-  }
+  if (t === 'apple') delete root.dataset.theme;
+  else root.dataset.theme = t;
+  if (m === 'auto') delete root.dataset.mode;
+  else root.dataset.mode = m;
+
   const prefersDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
-  const isDark = clean === 'ink' || (clean === 'auto' && prefersDark);
-  const bg = isDark ? '#141615' : clean === 'club' ? '#f5f4ef' : '#f6f5f2';
+  const isDark = m === 'dark' || (m === 'auto' && prefersDark);
+  const bg = isDark
+    ? (t === 'adobe' ? '#1b1b1b' : t === 'swiss' ? '#111111' : '#000000')
+    : (t === 'adobe' ? '#f8f8f8' : t === 'swiss' ? '#f7f7f5' : '#f2f2f7');
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', bg);
 }
@@ -90,6 +104,8 @@ export class LobbyUI {
     this.selectedTurnLimit = readTurnLimit();
     this.themeButtons = [...document.querySelectorAll('.seg-btn[data-theme-choice]')];
     this.selectedTheme = readTheme();
+    this.colorModeButtons = [...document.querySelectorAll('.seg-btn[data-color-mode]')];
+    this.selectedColorMode = readColorMode();
 
     this.createBtn = document.getElementById('create-room-btn');
     this.aiButtons = [...document.querySelectorAll('.btn-ai[data-ai]')];
@@ -135,25 +151,42 @@ export class LobbyUI {
       b.classList.toggle('active', active);
       b.setAttribute('aria-checked', String(active));
     }
+    for (const b of this.colorModeButtons) {
+      const active = b.dataset.colorMode === this.selectedColorMode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-checked', String(active));
+    }
   }
 
   _bindEvents() {
     this._renderLexiconButtons();
     this._renderTimerButtons();
     this._renderThemeButtons();
-    applyTheme(this.selectedTheme);
+    applyAppearance(this.selectedTheme, this.selectedColorMode);
     window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => {
-      if (this.selectedTheme === 'auto') applyTheme('auto');
+      if (this.selectedColorMode === 'auto') applyAppearance(this.selectedTheme, 'auto');
     });
     for (const btn of this.themeButtons) {
       btn.addEventListener('click', () => {
-        const next = VALID_THEMES.has(btn.dataset.themeChoice) ? btn.dataset.themeChoice : 'auto';
+        const next = VALID_THEMES.has(btn.dataset.themeChoice) ? btn.dataset.themeChoice : 'apple';
         this.selectedTheme = next;
         try {
-          if (next === 'auto') localStorage.removeItem(THEME_KEY);
+          if (next === 'apple') localStorage.removeItem(THEME_KEY);
           else localStorage.setItem(THEME_KEY, next);
         } catch { /* ignore */ }
-        applyTheme(next);
+        applyAppearance(this.selectedTheme, this.selectedColorMode);
+        this._renderThemeButtons();
+      });
+    }
+    for (const btn of this.colorModeButtons) {
+      btn.addEventListener('click', () => {
+        const next = VALID_COLOR_MODES.has(btn.dataset.colorMode) ? btn.dataset.colorMode : 'auto';
+        this.selectedColorMode = next;
+        try {
+          if (next === 'auto') localStorage.removeItem(COLOR_MODE_KEY);
+          else localStorage.setItem(COLOR_MODE_KEY, next);
+        } catch { /* ignore */ }
+        applyAppearance(this.selectedTheme, this.selectedColorMode);
         this._renderThemeButtons();
       });
     }
