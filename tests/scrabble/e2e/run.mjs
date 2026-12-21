@@ -356,7 +356,7 @@ try {
     ok('L1 replay from game over + shared link on another device', shareVisible && total >= 9 && caption.startsWith(`${total}/${total} · `) && /(wins|draw)$/.test(caption), caption);
     const legacy = await openReplay(`#replay=${rid}/${gid}`);
     const legacyCaption = await legacy.p.textContent('#replay-caption');
-    const syncStatus = (await fetch(`${WORKER}/room/${rid}/sync`, { method: 'POST', body: '{}' })).status;
+    const syncStatus = (await fetch(`${WORKER}/room/${rid}/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status;
     ok('L2 old room-code replay links still open; legacy /sync route is gone', legacyCaption === caption && syncStatus === 404, `sync=${syncStatus}`);
   }
 
