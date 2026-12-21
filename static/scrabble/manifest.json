@@ -4,8 +4,8 @@
   "description": "1v1 Multiplayer Scrabble",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#f2f2f7",
-  "theme_color": "#f2f2f7",
+  "background_color": "#f6f4ef",
+  "theme_color": "#f6f4ef",
   "icons": [
     {
       "src": "icons/icon-192.png",

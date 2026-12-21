@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#f2f2f7">
+  <meta name="theme-color" content="#f6f4ef">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='adobe'||t==='swiss')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='adobe'?'#1b1b1b':t==='swiss'?'#111111':'#000000'):(t==='adobe'?'#f8f8f8':t==='swiss'?'#f7f7f5':'#f2f2f7');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=41">
+  <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='riviera'||t==='atelier')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='riviera'?'#0b1120':t==='atelier'?'#130f0c':'#0b1411'):(t==='riviera'?'#f7f5f1':t==='atelier'?'#f8f3eb':'#f6f4ef');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
+  <link rel="stylesheet" href="css/style.css?v=42">
 </head>
 <body>
   <!-- Solid strip behind the status bar: iOS 26 ignores theme-color and tints that area from fixed
@@ -336,7 +336,7 @@
 
         <div class="menu-list">
           <button id="menu-swap-btn" class="menu-row" type="button">Swap tiles</button>
-          <button id="menu-pass-btn" class="menu-row" type="button">Pass</button>
+          <button id="menu-pass-btn" class="menu-row" type="button">Pass turn</button>
           <button id="btn-hint" class="menu-row hidden" type="button">Hint<span class="row-note">best score, then where</span></button>
           <button id="info-bag-count" class="menu-row" type="button">Tile tracker<span class="row-note"></span></button>
         </div>
@@ -441,9 +441,9 @@
         </div>
         <div class="settings-label">Theme</div>
         <div class="segmented seg-3" role="radiogroup" aria-label="Color theme">
-          <button type="button" class="seg-btn active" role="radio" data-theme-choice="apple" aria-checked="true" title="Apple HIG (iOS / macOS)">Apple</button>
-          <button type="button" class="seg-btn" role="radio" data-theme-choice="adobe" aria-checked="false" title="Adobe Spectrum 2">Adobe</button>
-          <button type="button" class="seg-btn" role="radio" data-theme-choice="swiss" aria-checked="false" title="Swiss Editorial (Monochrome)">Swiss</button>
+          <button type="button" class="seg-btn active" role="radio" data-theme-choice="classic" aria-checked="true" title="Tournament Emerald & Ivory">Classic</button>
+          <button type="button" class="seg-btn" role="radio" data-theme-choice="riviera" aria-checked="false" title="Mediterranean Sapphire & Terracotta">Riviera</button>
+          <button type="button" class="seg-btn" role="radio" data-theme-choice="atelier" aria-checked="false" title="Roasted Walnut & Champagne Maple">Atelier</button>
         </div>
         <div class="settings-label">Appearance</div>
         <div class="segmented seg-3" role="radiogroup" aria-label="Light or dark appearance">
@@ -560,6 +560,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=41"></script>
+  <script type="module" src="js/app.js?v=42"></script>
 </body>
 </html>

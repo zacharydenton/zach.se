@@ -10,15 +10,15 @@ const AI_LEVEL_KEY = 'zach_scrabble_ai_level';
 const MODE_KEY = 'zach_scrabble_mode';
 const THEME_KEY = 'zach_scrabble_theme';
 const COLOR_MODE_KEY = 'zach_scrabble_mode_color';
-const VALID_THEMES = new Set(['apple', 'adobe', 'swiss']);
+const VALID_THEMES = new Set(['classic', 'riviera', 'atelier']);
 const VALID_COLOR_MODES = new Set(['auto', 'light', 'dark']);
 
 function readTheme() {
   try {
     const t = localStorage.getItem(THEME_KEY);
-    return VALID_THEMES.has(t) ? t : 'apple';
+    return VALID_THEMES.has(t) ? t : 'classic';
   } catch {
-    return 'apple';
+    return 'classic';
   }
 }
 
@@ -32,10 +32,10 @@ function readColorMode() {
 }
 
 function applyAppearance(theme, colorMode) {
-  const t = VALID_THEMES.has(theme) ? theme : 'apple';
+  const t = VALID_THEMES.has(theme) ? theme : 'classic';
   const m = VALID_COLOR_MODES.has(colorMode) ? colorMode : 'auto';
   const root = document.documentElement;
-  if (t === 'apple') delete root.dataset.theme;
+  if (t === 'classic') delete root.dataset.theme;
   else root.dataset.theme = t;
   if (m === 'auto') delete root.dataset.mode;
   else root.dataset.mode = m;
@@ -43,8 +43,8 @@ function applyAppearance(theme, colorMode) {
   const prefersDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   const isDark = m === 'dark' || (m === 'auto' && prefersDark);
   const bg = isDark
-    ? (t === 'adobe' ? '#1b1b1b' : t === 'swiss' ? '#111111' : '#000000')
-    : (t === 'adobe' ? '#f8f8f8' : t === 'swiss' ? '#f7f7f5' : '#f2f2f7');
+    ? (t === 'riviera' ? '#0b1120' : t === 'atelier' ? '#130f0c' : '#0b1411')
+    : (t === 'riviera' ? '#f7f5f1' : t === 'atelier' ? '#f8f3eb' : '#f6f4ef');
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', bg);
 }
@@ -168,10 +168,10 @@ export class LobbyUI {
     });
     for (const btn of this.themeButtons) {
       btn.addEventListener('click', () => {
-        const next = VALID_THEMES.has(btn.dataset.themeChoice) ? btn.dataset.themeChoice : 'apple';
+        const next = VALID_THEMES.has(btn.dataset.themeChoice) ? btn.dataset.themeChoice : 'classic';
         this.selectedTheme = next;
         try {
-          if (next === 'apple') localStorage.removeItem(THEME_KEY);
+          if (next === 'classic') localStorage.removeItem(THEME_KEY);
           else localStorage.setItem(THEME_KEY, next);
         } catch { /* ignore */ }
         applyAppearance(this.selectedTheme, this.selectedColorMode);
