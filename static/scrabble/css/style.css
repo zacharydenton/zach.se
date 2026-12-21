@@ -1377,7 +1377,6 @@ button:focus-visible {
   padding: 4px 6px;
   position: relative;
   overflow: hidden;
-  touch-action: none;
 }
 
 .board-viewport {

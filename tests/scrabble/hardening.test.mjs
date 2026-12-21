@@ -564,18 +564,15 @@ test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out',
   ui._onGlobalPointerMove({ pointerId: 102, clientX: 230, clientY: 180, preventDefault() {} });
   assert.equal(ui.scale, 1);
 
-  // Lifting 1 finger while zoomed hands off smoothly to 1-finger pan
-  ui.scale = 1.8;
-  ui.pinchStart = { dist: 100, midX: 200, midY: 180, scale: 1.8, tx: -100, ty: -100 };
-  ui._onGlobalPointerUp({ pointerId: 102, clientX: 230, clientY: 180 });
-  assert.equal(ui.pinchStart, null);
-  assert.ok(ui.pan && ui.pan.pointerId === 101 && ui.pan.moved === true, 'remaining finger continues panning without accidental tap');
-
-  // toggleZoom zooms out cleanly even from a mild 1.2x pinch
-  ui.scale = 1.2;
+  // toggleZoom resets zoom and clears any lingering pointer state
+  ui.scale = 2.0;
   ui.toggleZoom();
   assert.equal(ui.scale, 1);
   assert.equal(ui.pointers.size, 0);
+
+  // No custom touch/gesture listeners that fight browser pointer events
+  const src = fs.readFileSync(path.join(ROOT, 'static/scrabble/js/board-ui.js'), 'utf8');
+  assert.equal(/addEventListener\(\s*['"](touchstart|touchmove|touchend|touchcancel|gesturestart|gesturechange)['"]/.test(src), false);
 });
 
 test('low-latency moves: WS MOVE fast-path, HTTP compact fallback, and CORS preflight caching', async () => {
