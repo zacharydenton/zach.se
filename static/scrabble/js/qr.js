@@ -350,5 +350,5 @@ export function renderQrSvg(text, { size = 180, quietZone = 3 } = {}) {
     }
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${size}" height="${size}" shape-rendering="crispEdges" role="img" aria-label="Room QR Code"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${rects.join('')}" fill="#1a1714"/></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${size}" height="${size}" shape-rendering="crispEdges" role="img" aria-label="Room QR Code"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${rects.join('')}" fill="#181715"/></svg>`;
 }

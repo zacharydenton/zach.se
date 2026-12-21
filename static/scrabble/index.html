@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#f7f5f0">
+  <meta name="theme-color" content="#f6f5f2">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=39">
+  <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');if(t==='linen'||t==='club'||t==='ink')document.documentElement.dataset.theme=t;var d=t==='ink'||(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?'#141615':(t==='club'?'#f5f4ef':'#f6f5f2');}catch(e){}})();</script>
+  <link rel="stylesheet" href="css/style.css?v=40">
 </head>
 <body>
   <!-- Solid strip behind the status bar: iOS 26 ignores theme-color and tints that area from fixed
@@ -438,6 +439,13 @@
           <button type="button" class="seg-btn" role="radio" data-timer="24" aria-checked="false" title="Online games: 1 day per move, or forfeit">1 day</button>
           <button type="button" class="seg-btn" role="radio" data-timer="72" aria-checked="false" title="Online games: 3 days per move, or forfeit">3 days</button>
         </div>
+        <div class="settings-label">Appearance</div>
+        <div class="segmented seg-4" role="radiogroup" aria-label="Color theme">
+          <button type="button" class="seg-btn active" role="radio" data-theme-choice="auto" aria-checked="true" title="Bespoke Linen in light mode, Monocle Ink in dark mode">Auto</button>
+          <button type="button" class="seg-btn" role="radio" data-theme-choice="linen" aria-checked="false" title="Bespoke Linen &amp; Deep Pine">Linen</button>
+          <button type="button" class="seg-btn" role="radio" data-theme-choice="club" aria-checked="false" title="Heirloom Club (Walnut &amp; Sage)">Club</button>
+          <button type="button" class="seg-btn" role="radio" data-theme-choice="ink" aria-checked="false" title="Monocle Ink &amp; Ivory (Dark)">Ink</button>
+        </div>
       </div>
     </div>
 
@@ -547,6 +555,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=39"></script>
+  <script type="module" src="js/app.js?v=40"></script>
 </body>
 </html>

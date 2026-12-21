@@ -8,6 +8,32 @@ import { renderQrSvg } from './qr.js';
 const TURN_LIMIT_KEY = 'zach_scrabble_turn_limit';
 const AI_LEVEL_KEY = 'zach_scrabble_ai_level';
 const MODE_KEY = 'zach_scrabble_mode';
+const THEME_KEY = 'zach_scrabble_theme';
+const VALID_THEMES = new Set(['auto', 'linen', 'club', 'ink']);
+
+function readTheme() {
+  try {
+    const t = localStorage.getItem(THEME_KEY);
+    return VALID_THEMES.has(t) ? t : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function applyTheme(theme) {
+  const clean = VALID_THEMES.has(theme) ? theme : 'auto';
+  const root = document.documentElement;
+  if (clean === 'auto') {
+    delete root.dataset.theme;
+  } else {
+    root.dataset.theme = clean;
+  }
+  const prefersDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const isDark = clean === 'ink' || (clean === 'auto' && prefersDark);
+  const bg = isDark ? '#141615' : clean === 'club' ? '#f5f4ef' : '#f6f5f2';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', bg);
+}
 
 function readMode() {
   try {
@@ -62,6 +88,8 @@ export class LobbyUI {
     this.selectedLexicon = getPreferredLexicon();
     this.timerButtons = [...document.querySelectorAll('.seg-btn[data-timer]')];
     this.selectedTurnLimit = readTurnLimit();
+    this.themeButtons = [...document.querySelectorAll('.seg-btn[data-theme-choice]')];
+    this.selectedTheme = readTheme();
 
     this.createBtn = document.getElementById('create-room-btn');
     this.aiButtons = [...document.querySelectorAll('.btn-ai[data-ai]')];
@@ -101,9 +129,34 @@ export class LobbyUI {
     }
   }
 
+  _renderThemeButtons() {
+    for (const b of this.themeButtons) {
+      const active = b.dataset.themeChoice === this.selectedTheme;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-checked', String(active));
+    }
+  }
+
   _bindEvents() {
     this._renderLexiconButtons();
     this._renderTimerButtons();
+    this._renderThemeButtons();
+    applyTheme(this.selectedTheme);
+    window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => {
+      if (this.selectedTheme === 'auto') applyTheme('auto');
+    });
+    for (const btn of this.themeButtons) {
+      btn.addEventListener('click', () => {
+        const next = VALID_THEMES.has(btn.dataset.themeChoice) ? btn.dataset.themeChoice : 'auto';
+        this.selectedTheme = next;
+        try {
+          if (next === 'auto') localStorage.removeItem(THEME_KEY);
+          else localStorage.setItem(THEME_KEY, next);
+        } catch { /* ignore */ }
+        applyTheme(next);
+        this._renderThemeButtons();
+      });
+    }
     for (const btn of this.timerButtons) {
       btn.addEventListener('click', () => {
         this.selectedTurnLimit = Number(btn.dataset.timer);
