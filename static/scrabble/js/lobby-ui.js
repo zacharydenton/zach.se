@@ -74,6 +74,8 @@ export class LobbyUI {
     onOpenPassPlay,
     onJoinRoom,
     onCancelRoom,
+    onRetryConnection,
+    onRetryLobby,
     onToast,
   }) {
     this.onCreateRoom = onCreateRoom;
@@ -82,6 +84,8 @@ export class LobbyUI {
     this.onOpenPassPlay = onOpenPassPlay;
     this.onJoinRoom = onJoinRoom;
     this.onCancelRoom = onCancelRoom;
+    this.onRetryConnection = onRetryConnection;
+    this.onRetryLobby = onRetryLobby;
     this.onToast = onToast;
 
     this.selectedMode = readMode();
@@ -117,14 +121,25 @@ export class LobbyUI {
     this.relayDot = document.getElementById('relay-dot');
     this.displayRoomCode = document.getElementById('display-room-code');
     this.qrSvgWrap = document.getElementById('qr-svg-wrap');
+    this.waitingSpinner = document.getElementById('waiting-spinner');
+    this.waitingStatusText = document.getElementById('waiting-status-text');
+    this.waitingRetryBtn = document.getElementById('waiting-retry-btn');
     this.shareLinkBtn = document.getElementById('share-link-btn');
     this.copyLinkBtn = document.getElementById('copy-link-btn');
     this.cancelRoomBtn = document.getElementById('cancel-room-btn');
 
+    this.lobbyStatusBtn = document.getElementById('lobby-status');
+    this.lobbyStatusIndicator = document.getElementById('lobby-status-indicator');
+    this.lobbyStatusText = document.getElementById('lobby-status-text');
+
     this.inviteRoomCode = document.getElementById('invite-room-code');
     this.confirmJoinBtn = document.getElementById('confirm-join-btn');
     this.guestConnectingBox = document.getElementById('guest-connecting-box');
+    this.guestConnectingIndicator = document.getElementById('guest-connecting-indicator');
+    this.guestConnectingText = document.getElementById('guest-connecting-text');
+    this.guestRetryBtn = document.getElementById('guest-retry-btn');
     this.leaveInviteBtn = document.getElementById('leave-invite-btn');
+    this._connectRetryTimer = null;
 
     this._bindEvents();
   }
@@ -277,6 +292,9 @@ export class LobbyUI {
     this.copyLinkBtn.addEventListener('click', () => this.copyRoomLink(this.activeRoomId));
     this.cancelRoomBtn.addEventListener('click', () => this.onCancelRoom?.());
     this.leaveInviteBtn.addEventListener('click', () => this.onCancelRoom?.());
+    this.waitingRetryBtn?.addEventListener('click', () => this.onRetryConnection?.());
+    this.guestRetryBtn?.addEventListener('click', () => this.onRetryConnection?.());
+    this.lobbyStatusBtn?.addEventListener('click', () => this.onRetryLobby?.());
 
     this.confirmJoinBtn.addEventListener('click', () => {
       if (!this.inviteRoomId) return;
@@ -310,6 +328,7 @@ export class LobbyUI {
   hide() { this.screenEl.classList.add('hidden'); }
 
   showHome() {
+    this._clearConnectRetryTimer();
     this.activeRoomId = null;
     this.inviteRoomId = null;
     this.homeEl.classList.remove('hidden');
@@ -319,6 +338,7 @@ export class LobbyUI {
   }
 
   showHostWaiting({ roomId }) {
+    this._clearConnectRetryTimer();
     this.activeRoomId = roomId;
     this.homeEl.classList.add('hidden');
     this.inviteEl.classList.add('hidden');
@@ -326,7 +346,7 @@ export class LobbyUI {
     this.waitingEl.classList.remove('hidden');
 
     this.displayRoomCode.textContent = roomId;
-    this.relayDot.classList.remove('online');
+    this.setRelayStatus({ connectedBrokers: 0, state: 'connecting' });
 
     try {
       this.qrSvgWrap.innerHTML = renderQrSvg(buildRoomUrl(roomId), { size: 176 });
@@ -336,6 +356,7 @@ export class LobbyUI {
   }
 
   showGuestInvite(roomId, autoConnecting = false) {
+    this._clearConnectRetryTimer();
     this.inviteRoomId = roomId;
     this.homeEl.classList.add('hidden');
     this.waitingEl.classList.add('hidden');
@@ -346,20 +367,101 @@ export class LobbyUI {
   }
 
   showLanSetup() {
+    this._clearConnectRetryTimer();
     this.homeEl.classList.add('hidden');
     this.waitingEl.classList.add('hidden');
     this.inviteEl.classList.add('hidden');
     this.lanEl?.classList.remove('hidden');
   }
 
-  setGuestConnecting(connecting) {
+  _clearConnectRetryTimer() {
+    if (this._connectRetryTimer) {
+      clearTimeout(this._connectRetryTimer);
+      this._connectRetryTimer = null;
+    }
+  }
+
+  setLobbyStatus({ mode = 'hidden', text = '' } = {}) {
+    if (!this.lobbyStatusBtn) return;
+    if (mode === 'hidden' || !text) {
+      this.lobbyStatusBtn.classList.add('hidden');
+      return;
+    }
+    this.lobbyStatusBtn.classList.remove('hidden');
+    this.lobbyStatusBtn.classList.toggle('offline', mode === 'offline');
+    if (this.lobbyStatusIndicator) {
+      this.lobbyStatusIndicator.className = mode === 'syncing' ? 'spinner' : 'pulse-dot';
+    }
+    if (this.lobbyStatusText) this.lobbyStatusText.textContent = text;
+  }
+
+  setGuestConnecting(connecting, { text = null, offline = false, showRetry = false } = {}) {
     this.confirmJoinBtn.classList.toggle('hidden', connecting);
     this.guestNameInput.disabled = connecting;
     this.guestConnectingBox.classList.toggle('hidden', !connecting);
+    this._clearConnectRetryTimer();
+    if (!connecting) return;
+
+    const isOffline = offline || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    const label = text || (isOffline ? 'Offline — waiting for connection…' : 'Connecting to room…');
+    if (this.guestConnectingIndicator) {
+      this.guestConnectingIndicator.className = isOffline ? 'pulse-dot' : 'spinner';
+    }
+    if (this.guestConnectingText) {
+      this.guestConnectingText.textContent = label;
+      this.guestConnectingText.classList.toggle('offline', isOffline);
+    }
+    this.guestRetryBtn?.classList.toggle('hidden', !(isOffline || showRetry));
+    if (!isOffline && !showRetry) {
+      this._connectRetryTimer = setTimeout(() => {
+        this._connectRetryTimer = null;
+        if (!this.guestConnectingBox.classList.contains('hidden')) {
+          this.guestRetryBtn?.classList.remove('hidden');
+          if (this.guestConnectingText && this.guestConnectingText.textContent === 'Connecting to room…') {
+            this.guestConnectingText.textContent = 'Still connecting…';
+          }
+        }
+      }, 4000);
+    }
   }
 
-  setRelayStatus({ connectedBrokers }) {
-    this.relayDot?.classList.toggle('online', connectedBrokers > 0);
+  setRelayStatus({ connectedBrokers = 0, state = null, waitingForHost = false, hasUnsent = false } = {}) {
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const online = !isOffline && connectedBrokers > 0;
+    this.relayDot?.classList.toggle('online', online);
+
+    // Host waiting room feedback
+    if (this.waitingStatusText) {
+      let msg = 'Waiting for opponent…';
+      let showSpinner = false;
+      let showRetry = false;
+      if (isOffline) {
+        msg = 'Offline — will sync when back online';
+        showRetry = true;
+      } else if (!online || state === 'connecting' || state === 'reconnecting') {
+        msg = state === 'reconnecting' ? 'Connection lost — reconnecting…' : 'Creating room…';
+        showSpinner = true;
+        showRetry = state === 'reconnecting';
+      } else if (hasUnsent) {
+        msg = 'Syncing room…';
+        showSpinner = true;
+      }
+      this.waitingStatusText.textContent = msg;
+      this.waitingStatusText.classList.toggle('offline', isOffline || state === 'reconnecting');
+      this.waitingSpinner?.classList.toggle('hidden', !showSpinner);
+      this.waitingRetryBtn?.classList.toggle('hidden', !showRetry);
+    }
+
+    // Guest connecting feedback (when actively trying to join)
+    if (this.guestConnectingBox && !this.guestConnectingBox.classList.contains('hidden')) {
+      if (isOffline) {
+        this.setGuestConnecting(true, { text: 'Offline — waiting for connection…', offline: true, showRetry: true });
+      } else if (waitingForHost && online) {
+        this.setGuestConnecting(true, { text: 'Waiting for host to come online…', offline: false, showRetry: true });
+      } else if (state === 'reconnecting') {
+        this.setGuestConnecting(true, { text: 'Connection lost — reconnecting…', offline: false, showRetry: true });
+      }
+    }
   }
 
   async shareRoomLink(roomId) {

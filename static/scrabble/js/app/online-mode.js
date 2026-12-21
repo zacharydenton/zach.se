@@ -222,7 +222,11 @@ export class OnlineMode {
           : null
       ),
       onConnectionChange: (st) => {
-        this.lobbyUI.setRelayStatus({ connectedBrokers: st === 'connected' ? 1 : 0, totalBrokers: 1 });
+        this.lobbyUI.setRelayStatus({
+          connectedBrokers: st === 'connected' ? 1 : 0,
+          state: st,
+          hasUnsent: Boolean(this.outbox?.actions?.length),
+        });
         if (st === 'connected') {
           this._stopHttpFallbackPoll();
           if (this.outbox && !this.syncInFlight) {
@@ -321,6 +325,13 @@ export class OnlineMode {
   }
 
   _renderSyncChip() {
+    if (this.roomId && !this.isLocalGame) {
+      this.lobbyUI?.setRelayStatus({
+        connectedBrokers: this.room?.state === 'connected' ? 1 : 0,
+        state: this.room?.state || 'idle',
+        hasUnsent: Boolean(this.outbox?.actions?.length),
+      });
+    }
     const chip = this.syncChip;
     if (!chip) return;
     if (!this.roomId || this.isLocalGame) {
@@ -438,6 +449,11 @@ export class OnlineMode {
     if (!serverState) {
       if (this.role === 'guest') {
         this.lobbyUI.showGuestInvite(this.roomId, true);
+        this.lobbyUI.setRelayStatus({
+          connectedBrokers: this.room?.state === 'connected' ? 1 : 0,
+          state: this.room?.state || 'connecting',
+          waitingForHost: true,
+        });
       } else if (this.role === 'host' && this.canonicalState && isFreshGame(this.canonicalState)) {
         // Room expired or was never created: recreate it from our unplayed local game
         this._queueOnlineAction({ type: 'NEW_GAME', state: this.canonicalState }, null, this.canonicalState, null);

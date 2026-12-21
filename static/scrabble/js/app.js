@@ -71,6 +71,7 @@ class ScrabbleApp {
 
     window.addEventListener('online', () => {
       this._renderSyncChip();
+      this._updateLobbyStatus();
       if (this.outbox) {
         this.syncRetryDelay = 1500;
         this._flushOutbox();
@@ -83,6 +84,7 @@ class ScrabbleApp {
     });
     window.addEventListener('offline', () => {
       this._renderSyncChip();
+      this._updateLobbyStatus();
     });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
@@ -131,6 +133,7 @@ class ScrabbleApp {
     this._renderDailyCard();
     this._renderStudyCard();
     this._updateBadge();
+    this._updateLobbyStatus();
     this._refreshRemoteGames({ force: true });
   }
 
@@ -537,6 +540,14 @@ class ScrabbleApp {
       onOpenPassPlay: () => this._openPassPlayModal(),
       onJoinRoom: ({ roomId, name }) => this._startAsGuest({ roomId, name }),
       onCancelRoom: () => this._leaveRoom(false),
+      onRetryConnection: () => this._manualRetrySync(),
+      onRetryLobby: () => {
+        if (navigator.onLine === false) {
+          this.showToast('Offline — Play computer, Pass & Play, or LAN');
+          return;
+        }
+        this._refreshRemoteGames({ force: true });
+      },
       onToast: (msg) => this.showToast(msg),
     });
     this.lobbyUI.hydrateSavedName();
