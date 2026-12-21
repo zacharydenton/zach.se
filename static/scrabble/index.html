@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f4ef">
+  <meta name="theme-color" content="#faf8f4">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>Scrabble</title>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='riviera'||t==='atelier')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='riviera'?'#0b1120':t==='atelier'?'#130f0c':'#0b1411'):(t==='riviera'?'#f7f5f1':t==='atelier'?'#f8f3eb':'#f6f4ef');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=42">
+  <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='clay'||t==='slate')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='clay'?'#181513':t==='slate'?'#151618':'#171614'):(t==='clay'?'#faf7f2':t==='slate'?'#f7f7f4':'#faf8f4');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
+  <link rel="stylesheet" href="css/style.css?v=43">
 </head>
 <body>
   <!-- Solid strip behind the status bar: iOS 26 ignores theme-color and tints that area from fixed
@@ -53,8 +53,14 @@
 
           <div id="games-list" class="games-list hidden" aria-label="Your games"></div>
 
-          <button id="create-room-btn" class="btn btn-primary" type="button">Play a friend</button>
-          <button id="ai-open-btn" class="btn btn-secondary" type="button">Play the computer</button>
+          <button id="create-room-btn" class="btn btn-primary" type="button">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            Play a friend
+          </button>
+          <button id="ai-open-btn" class="btn btn-secondary" type="button">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+            Play the computer
+          </button>
 
           <nav class="link-row" aria-label="More ways to play">
             <button id="daily-btn" type="button" class="text-link hidden">
@@ -94,8 +100,14 @@
           </div>
 
           <div class="share-row">
-            <button id="share-link-btn" class="btn btn-primary" type="button">Share link</button>
-            <button id="copy-link-btn" class="btn btn-secondary" type="button">Copy</button>
+            <button id="share-link-btn" class="btn btn-primary" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+              Share link
+            </button>
+            <button id="copy-link-btn" class="btn btn-secondary" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              Copy
+            </button>
             <button id="cancel-room-btn" class="btn btn-secondary" type="button">Cancel</button>
           </div>
 
@@ -248,13 +260,22 @@
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 8v5"/><circle cx="12" cy="16.5" r="0.8" fill="currentColor"/></svg>
               <span id="challenge-word"></span>
             </button>
-            <button id="accept-end-btn" class="pill-action ok hidden" type="button">Accept</button>
+            <button id="accept-end-btn" class="pill-action ok hidden" type="button">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+              Accept
+            </button>
           </div>
 
           <!-- Floating Play / Recall Pill (only visible while pending tiles are on board — no score spoiler) -->
           <div id="move-pill" class="move-pill hidden">
-            <button id="btn-recall" class="pill-text-btn" type="button">Clear</button>
-            <button id="btn-play" class="pill-play-btn pill-play-text" type="button" disabled>Play</button>
+            <button id="btn-recall" class="pill-text-btn" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+              Clear
+            </button>
+            <button id="btn-play" class="pill-play-btn pill-play-text" type="button" disabled>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+              Play
+            </button>
           </div>
 
           <!-- Always-visible zoom toggle (magnifier +/-) -->
@@ -335,19 +356,49 @@
         </div>
 
         <div class="menu-list">
-          <button id="menu-swap-btn" class="menu-row" type="button">Swap tiles</button>
-          <button id="menu-pass-btn" class="menu-row" type="button">Pass turn</button>
-          <button id="btn-hint" class="menu-row hidden" type="button">Hint<span class="row-note">best score, then where</span></button>
-          <button id="info-bag-count" class="menu-row" type="button">Tile tracker<span class="row-note"></span></button>
+          <button id="menu-swap-btn" class="menu-row" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 6h18"/><path d="m7 22-4-4 4-4"/><path d="M21 18H3"/></svg>
+            Swap tiles
+          </button>
+          <button id="menu-pass-btn" class="menu-row" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+            Pass turn
+          </button>
+          <button id="btn-hint" class="menu-row hidden" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.74V16h8v-1.26A7 7 0 0 0 12 2z"/></svg>
+            Hint<span class="row-note">best score, then where</span>
+          </button>
+          <button id="info-bag-count" class="menu-row" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            Tile tracker<span class="row-note"></span>
+          </button>
         </div>
 
         <div class="menu-grid">
-          <button id="menu-ping-btn" class="menu-chip" type="button">Nudge opponent</button>
-          <button id="share-in-game-btn" class="menu-chip" type="button">Copy invite link</button>
-          <button id="notify-toggle-btn" class="menu-chip row-toggle" type="button">Notifications<span class="row-state"></span></button>
-          <button id="mute-toggle-btn" class="menu-chip row-toggle" type="button">Sound<span class="row-state"></span></button>
-          <button id="menu-hiscores-btn" class="menu-chip" type="button">High scores</button>
-          <button id="leave-game-btn" class="menu-chip" type="button">Back to lobby</button>
+          <button id="menu-ping-btn" class="menu-chip" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            Nudge
+          </button>
+          <button id="share-in-game-btn" class="menu-chip" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            Copy link
+          </button>
+          <button id="notify-toggle-btn" class="menu-chip row-toggle" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            Alerts<span class="row-state"></span>
+          </button>
+          <button id="mute-toggle-btn" class="menu-chip row-toggle" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            Sound<span class="row-state"></span>
+          </button>
+          <button id="menu-hiscores-btn" class="menu-chip" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+            High scores
+          </button>
+          <button id="leave-game-btn" class="menu-chip" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            Lobby
+          </button>
         </div>
 
         <div id="menu-series-strip" class="series-strip hidden"></div>
@@ -375,14 +426,32 @@
         <div id="gameover-scores" class="gameover-scores"></div>
         <div id="gameover-series" class="gameover-series hidden"></div>
         <div class="modal-icon-row">
-          <button id="gameover-lobby-btn" class="btn btn-secondary" type="button">Lobby</button>
-          <button id="rematch-btn" class="btn btn-primary" type="button">Rematch</button>
+          <button id="gameover-lobby-btn" class="btn btn-secondary" type="button">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            Lobby
+          </button>
+          <button id="rematch-btn" class="btn btn-primary" type="button">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            Rematch
+          </button>
         </div>
         <nav class="link-row">
-          <button id="review-btn" class="text-link" type="button">Review</button>
-          <button id="replay-btn" class="text-link" type="button">Replay</button>
-          <button id="gameover-ping-btn" class="text-link" type="button">Ask for a rematch</button>
-          <button id="gameover-close-btn" class="text-link" type="button">See board</button>
+          <button id="review-btn" class="text-link" type="button">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></svg>
+            Review
+          </button>
+          <button id="replay-btn" class="text-link" type="button">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            Replay
+          </button>
+          <button id="gameover-ping-btn" class="text-link" type="button">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            Ask for a rematch
+          </button>
+          <button id="gameover-close-btn" class="text-link" type="button">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+            See board
+          </button>
         </nav>
       </div>
     </div>
@@ -419,8 +488,14 @@
           </button>
         </div>
         <div class="menu-list">
-          <button id="lobby-hiscores-btn" class="menu-row" type="button">High scores</button>
-          <button id="lobby-notify-btn" class="menu-row row-toggle" type="button">Notifications<span class="row-note">invites &amp; your turn</span><span class="row-state"></span></button>
+          <button id="lobby-hiscores-btn" class="menu-row" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+            High scores
+          </button>
+          <button id="lobby-notify-btn" class="menu-row row-toggle" type="button">
+            <svg class="row-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            Notifications<span class="row-note">invites &amp; your turn</span><span class="row-state"></span>
+          </button>
         </div>
         <div class="settings-heading">New games</div>
         <div class="settings-label">Rules</div>
@@ -441,9 +516,9 @@
         </div>
         <div class="settings-label">Theme</div>
         <div class="segmented seg-3" role="radiogroup" aria-label="Color theme">
-          <button type="button" class="seg-btn active" role="radio" data-theme-choice="classic" aria-checked="true" title="Tournament Emerald & Ivory">Classic</button>
-          <button type="button" class="seg-btn" role="radio" data-theme-choice="riviera" aria-checked="false" title="Mediterranean Sapphire & Terracotta">Riviera</button>
-          <button type="button" class="seg-btn" role="radio" data-theme-choice="atelier" aria-checked="false" title="Roasted Walnut & Champagne Maple">Atelier</button>
+          <button type="button" class="seg-btn active" role="radio" data-theme-choice="warm" aria-checked="true" title="Warm Paper & Sage">Warm</button>
+          <button type="button" class="seg-btn" role="radio" data-theme-choice="clay" aria-checked="false" title="Warm Linen & Terracotta">Clay</button>
+          <button type="button" class="seg-btn" role="radio" data-theme-choice="slate" aria-checked="false" title="Soft Stone & Indigo">Slate</button>
         </div>
         <div class="settings-label">Appearance</div>
         <div class="segmented seg-3" role="radiogroup" aria-label="Light or dark appearance">
@@ -496,7 +571,10 @@
         <div class="menu-top-row">
           <div id="replay-scores" class="replay-scores"></div>
           <div class="menu-icon-actions">
-            <button id="replay-share-btn" class="btn btn-secondary btn-sm hidden" type="button">Share</button>
+            <button id="replay-share-btn" class="btn btn-secondary btn-sm hidden" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+              Share
+            </button>
             <button id="replay-close-btn" class="btn btn-icon-sm" type="button" aria-label="Close">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
             </button>
@@ -505,11 +583,21 @@
         <div id="replay-board" class="review-board"></div>
         <div id="replay-caption" class="replay-caption"></div>
         <div id="replay-controls" class="replay-controls">
-          <button type="button" class="btn btn-secondary" data-step="first" aria-label="First move">⏮</button>
-          <button type="button" class="btn btn-secondary" data-step="prev" aria-label="Previous move">◀</button>
-          <button type="button" class="btn btn-primary" data-step="play" aria-label="Play">▶</button>
-          <button type="button" class="btn btn-secondary" data-step="next" aria-label="Next move">▶▶</button>
-          <button type="button" class="btn btn-secondary" data-step="last" aria-label="Last move">⏭</button>
+          <button type="button" class="btn btn-secondary" data-step="first" aria-label="First move">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+          </button>
+          <button type="button" class="btn btn-secondary" data-step="prev" aria-label="Previous move">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button type="button" class="btn btn-primary" data-step="play" aria-label="Play">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
+          <button type="button" class="btn btn-secondary" data-step="next" aria-label="Next move">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+          <button type="button" class="btn btn-secondary" data-step="last" aria-label="Last move">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+          </button>
         </div>
       </div>
     </div>
@@ -560,6 +648,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=42"></script>
+  <script type="module" src="js/app.js?v=43"></script>
 </body>
 </html>

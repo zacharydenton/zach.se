@@ -158,7 +158,9 @@ export class ReplayMode {
     const r = this.replay;
     if (!r) return;
     const playBtn = this.replayControls.querySelector('[data-step="play"]');
-    playBtn.textContent = r.timer ? '❚❚' : '▶';
+    playBtn.innerHTML = r.timer
+      ? '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
     playBtn.setAttribute('aria-label', r.timer ? 'Pause' : 'Play');
   }
 
