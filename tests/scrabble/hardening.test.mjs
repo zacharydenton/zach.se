@@ -283,7 +283,7 @@ test('versions: modules import without query strings; index.html and the SW cach
   const html = fs.readFileSync(path.join(ROOT, 'static/scrabble/index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'static/scrabble/sw.js'), 'utf8');
   const versions = new Set([...html.matchAll(/\?v=(\d+)/g)].map((m) => m[1]));
-  const cacheVersion = sw.match(/zach-scrabble-v(\d+)/)?.[1];
+  const cacheVersion = sw.match(/zach-scrabble-v(\d+)/)?.[1] || sw.match(/CACHE_VERSION\s*=\s*['"](\d+)['"]/)?.[1];
   assert.equal(versions.size, 1);
   assert.equal([...versions][0], cacheVersion);
   // Every local module is precached
@@ -531,8 +531,8 @@ test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out',
   ui.zoomToggleBtn = null;
   ui._startMomentum = () => {};
 
-  // Simulate a dropped pointerup leaving a ghost touch pointer in ui.pointers
-  ui.pointers.set(99, { x: 100, y: 100, type: 'touch', time: Date.now() });
+  // Simulate a dropped pointerup leaving a stale ghost touch pointer in ui.pointers
+  ui.pointers.set(99, { x: 100, y: 100, time: Date.now() - 5000 });
 
   // Starting a new primary 1-finger touch must evict the ghost pointer and enter pan mode
   ui._onBoardPointerDown({

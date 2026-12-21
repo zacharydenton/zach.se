@@ -74,6 +74,9 @@ export class ReplayMode {
       });
     }
     this.replayShareBtn.classList.toggle('hidden', !this.replay.roomId && !this.replay.replayId);
+    // From game over, or from a review that was itself opened from game over
+    this.backToGameover = !this.gameoverModal.classList.contains('hidden') ||
+      (!this.reviewModal.classList.contains('hidden') && Boolean(this.backToGameover));
     this.gameoverModal.classList.add('hidden');
     this.reviewModal.classList.add('hidden');
     this.replayModal.classList.remove('hidden');
@@ -86,6 +89,7 @@ export class ReplayMode {
     if (this.replay?.timer) clearInterval(this.replay.timer);
     this.replay = null;
     this.replayModal.classList.add('hidden');
+    this._returnToGameover();
   }
 
   _replayControl(action) {

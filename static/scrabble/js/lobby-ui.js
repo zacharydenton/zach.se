@@ -252,10 +252,22 @@ export class LobbyUI {
       this.onOpenPassPlay?.({ name, mode: this.selectedMode });
     });
 
+    // Remember the name as it's typed, not only when a game starts
+    for (const input of [this.nameInput, this.guestNameInput]) {
+      input.addEventListener('change', () => {
+        const val = input.value.trim();
+        if (val) try { localStorage.setItem('zach_scrabble_player_name', val); } catch { /* ignore */ }
+      });
+    }
+
     this.joinForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const code = normalizeRoomCode(this.roomCodeInput.value);
-      if (!code) return;
+      if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
+        this.onToast?.('Room codes have 8 characters, like ABCD-2345');
+        this.roomCodeInput.focus();
+        return;
+      }
       const name = this._getStoredOrInputName(this.nameInput, 'P2');
       this.roomCodeInput.value = '';
       this.onJoinRoom?.({ roomId: code, name });

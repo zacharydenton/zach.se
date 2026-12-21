@@ -31,6 +31,7 @@ export class Modals {
       this.defWordTabs.appendChild(btn);
     });
 
+    this.defOpenedAt = performance.now();
     this.defModal.classList.remove('hidden');
     selectWord(0);
   }

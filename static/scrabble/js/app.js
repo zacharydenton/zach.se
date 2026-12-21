@@ -136,6 +136,14 @@ class ScrabbleApp {
 
   _registerServiceWorker() {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !reloaded) {
+          reloaded = true;
+          window.location.reload();
+        }
+      });
       navigator.serviceWorker.register('sw.js').catch(() => {});
     }
   }
@@ -488,7 +496,8 @@ class ScrabbleApp {
 
     this.defCloseBtn.addEventListener('click', () => this._closeDefModal());
     this.defModal.addEventListener('click', (e) => {
-      if (e.target === this.defModal) this._closeDefModal();
+      // Ignore the click a touch fires right after the tap that opened the sheet
+      if (e.target === this.defModal && performance.now() - (this.defOpenedAt || 0) > 400) this._closeDefModal();
     });
 
     this.rematchBtn.addEventListener('click', () => this._startRematch());

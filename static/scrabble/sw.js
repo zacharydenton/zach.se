@@ -1,6 +1,7 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v46';
+const CACHE_VERSION = '46';
+const CACHE_NAME = `zach-scrabble-v${CACHE_VERSION}`;
 
 // Heavy, rarely changing word lists: reuse from an older zach-scrabble-* cache on upgrade
 // instead of re-downloading ~607 KB on every release over a slow cellular link.
@@ -182,7 +183,14 @@ self.addEventListener('fetch', (event) => {
 
   // Versioned app shell assets (JS modules, CSS, dictionaries, puzzles, icons):
   // Cache-first from the active versioned CACHE_NAME so startup is instant (0 network waterfall)
-  // on poor connections while staying 100% version-consistent across deploys.
+  // on poor connections — unless the page explicitly asked for a newer ?v= than this SW holds.
+  const reqVer = url.searchParams.get('v');
+  if (reqVer && reqVer !== CACHE_VERSION) {
+    event.respondWith(
+      fetch(req).catch(() => matchFromCache(req, false).then((c) => c || new Response('Offline', { status: 503 })))
+    );
+    return;
+  }
   event.respondWith(
     matchFromCache(req, false).then((cached) => {
       if (cached) return cached;

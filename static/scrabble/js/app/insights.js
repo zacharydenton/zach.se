@@ -106,6 +106,7 @@ export class Insights {
         this._renderReview();
       });
     }
+    this.backToGameover = !this.gameoverModal.classList.contains('hidden');
     this.gameoverModal.classList.add('hidden');
     this.reviewModal.classList.remove('hidden');
     this._renderReviewTabs();
@@ -133,6 +134,16 @@ export class Insights {
   _closeReview() {
     this.reviewModal.classList.add('hidden');
     this.review = null;
+    this._returnToGameover();
+  }
+
+  // Review and replay are opened from the game-over sheet; closing them goes back to it
+  _returnToGameover() {
+    const back = this.backToGameover;
+    this.backToGameover = false;
+    if (back && !this.gameScreen.classList.contains('hidden') && this.view?.status === 'finished') {
+      this.gameoverModal.classList.remove('hidden');
+    }
   }
 
   _renderReviewTabs() {

@@ -225,6 +225,7 @@ export class BoardUI {
   _resetGestureState() {
     this.pointers.clear();
     this.pinchStart = null;
+    this.safariGesture = null;
     this.pan = null;
   }
 
@@ -531,10 +532,58 @@ export class BoardUI {
       }
     });
 
-    // iOS Safari: stop its own page pinch-zoom when a pinch starts on or strays off the board
-    const blockPageZoom = (e) => e.preventDefault();
-    document.addEventListener('gesturestart', blockPageZoom, { passive: false });
-    document.addEventListener('gesturechange', blockPageZoom, { passive: false });
+    // iOS Safari (WebKit-only): drive board pinch-zoom from Apple's native gesture events
+    // (UIPinchGestureRecognizer) so WebKit pointercancel quirks can't break pinch, while blocking
+    // Safari's own whole-page zoom. Never fires on Android Chrome / desktop browsers.
+    this.safariGesture = null;
+    const gesturePoint = (e) => {
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (e.clientX !== 0 || e.clientY !== 0)) {
+        return { x: e.clientX, y: e.clientY };
+      }
+      if (this.pointers.size >= 2) {
+        const [p1, p2] = [...this.pointers.values()];
+        return { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+      }
+      const r = this.viewportEl.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+    document.addEventListener(
+      'gesturestart',
+      (e) => {
+        e.preventDefault();
+        if (!this.viewportEl.contains(e.target)) return;
+        this._stopMomentum();
+        this._cancelDrag();
+        this.pinchStart = null;
+        this.pan = null;
+        const pt = gesturePoint(e);
+        this.safariGesture = { scale: this.scale, tx: this.tx, ty: this.ty, x: pt.x, y: pt.y };
+      },
+      { passive: false }
+    );
+    document.addEventListener(
+      'gesturechange',
+      (e) => {
+        e.preventDefault();
+        const g = this.safariGesture;
+        if (!g || !Number.isFinite(e.scale)) return;
+        const rect = this.viewportEl.getBoundingClientRect();
+        const pt = gesturePoint(e);
+        const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, g.scale * e.scale));
+        const ratio = newScale / g.scale;
+        this.scale = newScale;
+        this.tx = (pt.x - rect.left) - ((g.x - rect.left) - g.tx) * ratio;
+        this.ty = (pt.y - rect.top) - ((g.y - rect.top) - g.ty) * ratio;
+        this._clampTransform();
+        this._applyTransform(false);
+      },
+      { passive: false }
+    );
+    document.addEventListener('gestureend', () => {
+      if (!this.safariGesture) return;
+      this.safariGesture = null;
+      if (this.scale < SNAP_TO_1X) this.resetZoom(true);
+    });
 
     // Wheel zoom for desktop
     this.viewportEl.addEventListener(
@@ -572,12 +621,15 @@ export class BoardUI {
       return;
     }
     this._stopMomentum();
-    // Standard Pointer Events guard: a new primary touch means any older touch entry is a dropped pointerup
+    const now = Date.now();
+    // Standard Pointer Events guard: evict dropped ghost pointers on a fresh primary touch
     if (e.pointerType === 'touch' && e.isPrimary && this.pointers.size > 0) {
-      this.pointers.clear();
-      this.pinchStart = null;
+      for (const [id, pt] of this.pointers) {
+        if (now - (pt.time || 0) > 2500) this.pointers.delete(id);
+      }
+      if (this.pointers.size < 2) this.pinchStart = null;
     }
-    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, time: now });
 
     // Pinch-zoom start
     if (this.pointers.size === 2) {
@@ -822,11 +874,11 @@ export class BoardUI {
 
   _onGlobalPointerMove(e) {
     if (this.pointers.has(e.pointerId)) {
-      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, time: Date.now() });
     }
 
-    // 1. Pinch-zoom
-    if (this.pointers.size === 2 && this.pinchStart) {
+    // 1. Pinch-zoom (Pointer Events — skipped while iOS Safari's native gesture handler owns the pinch)
+    if (!this.safariGesture && this.pointers.size === 2 && this.pinchStart) {
       e.preventDefault();
       const [p1, p2] = [...this.pointers.values()];
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
