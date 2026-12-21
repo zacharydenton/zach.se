@@ -18,6 +18,7 @@ const PREMIUM_LABELS = {
 const MIN_SCALE = 1;
 const MAX_SCALE = 2.6;
 const ZOOM_2X = 2.0;
+const SNAP_TO_1X = 1.15;
 const EDGE_PAN_ZONE = 34;
 const EDGE_PAN_MAX_SPEED = 6.5;
 
@@ -530,6 +531,11 @@ export class BoardUI {
       }
     });
 
+    // iOS Safari: stop its own page pinch-zoom when a pinch starts on or strays off the board
+    const blockPageZoom = (e) => e.preventDefault();
+    document.addEventListener('gesturestart', blockPageZoom, { passive: false });
+    document.addEventListener('gesturechange', blockPageZoom, { passive: false });
+
     // Wheel zoom for desktop
     this.viewportEl.addEventListener(
       'wheel',
@@ -881,8 +887,34 @@ export class BoardUI {
   }
 
   _onGlobalPointerUp(e) {
+    const wasPinching = Boolean(this.pinchStart);
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
+    if (wasPinching) {
+      if (this.pointers.size === 1 && this.scale > 1.02) {
+        // Hand the remaining finger over to a one-finger pan, so lifting one finger doesn't freeze the board
+        const [remId, rem] = [...this.pointers.entries()][0];
+        this.pan = {
+          pointerId: remId,
+          startX: rem.x,
+          startY: rem.y,
+          lastX: rem.x,
+          lastY: rem.y,
+          lastTime: performance.now(),
+          vx: 0,
+          vy: 0,
+          tx: this.tx,
+          ty: this.ty,
+          moved: true,
+          cell: null,
+          fromPinch: true,
+        };
+      } else if (this.pointers.size === 0 && this.scale < SNAP_TO_1X) {
+        // A pinch that barely zoomed snaps back to the full board instead of sitting slightly off-centre
+        this.resetZoom(true);
+      }
+      return;
+    }
 
     // 1. Finish tile drag or tap
     if (this.drag && this.drag.pointerId === e.pointerId) {
@@ -911,7 +943,9 @@ export class BoardUI {
     if (this.pan && this.pan.pointerId === e.pointerId) {
       const pan = this.pan;
       this.pan = null;
-      if (pan.moved && this.scale > 1.02) {
+      if (pan.fromPinch && this.scale < SNAP_TO_1X) {
+        this.resetZoom(true);
+      } else if (pan.moved && this.scale > 1.02) {
         const speed = Math.hypot(pan.vx, pan.vy);
         if (speed > 1.5 && performance.now() - pan.lastTime < 80) {
           this._startMomentum(pan.vx, pan.vy);

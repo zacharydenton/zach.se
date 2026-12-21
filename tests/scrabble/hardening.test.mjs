@@ -529,6 +529,7 @@ test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out',
   ui.gridEl = { getBoundingClientRect: () => ({ left: -120, top: -120, right: 600, bottom: 600, width: 720, height: 720 }) };
   ui.canvasEl = { style: {}, classList: { add() {}, remove() {} } };
   ui.zoomToggleBtn = null;
+  ui._startMomentum = () => {};
 
   // Simulate a dropped pointerup leaving a ghost touch pointer in ui.pointers
   ui.pointers.set(99, { x: 100, y: 100, type: 'touch', time: Date.now() });
@@ -570,9 +571,34 @@ test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out',
   assert.equal(ui.scale, 1);
   assert.equal(ui.pointers.size, 0);
 
-  // No custom touch/gesture listeners that fight browser pointer events
+  // No custom touch listeners that fight browser pointer events (gesture* only blocks iOS page zoom)
   const src = fs.readFileSync(path.join(ROOT, 'static/scrabble/js/board-ui.js'), 'utf8');
-  assert.equal(/addEventListener\(\s*['"](touchstart|touchmove|touchend|touchcancel|gesturestart|gesturechange)['"]/.test(src), false);
+  assert.equal(/addEventListener\(\s*['"](touchstart|touchmove|touchend|touchcancel)['"]/.test(src), false);
+
+  // Lifting one finger after a pinch hands the other finger over to panning
+  const down = (id, x, y, isPrimary) => ui._onBoardPointerDown({ button: 0, pointerId: id, pointerType: 'touch', isPrimary, clientX: x, clientY: y, target: { closest: () => null } });
+  const move = (id, x, y) => ui._onGlobalPointerMove({ pointerId: id, clientX: x, clientY: y, preventDefault() {} });
+  const up = (id, x, y) => ui._onGlobalPointerUp({ pointerId: id, clientX: x, clientY: y });
+  ui.resetZoom(false);
+  down(201, 130, 180, true); down(202, 230, 180, false);
+  move(201, 80, 180); move(202, 280, 180);
+  assert.equal(ui.scale, 2);
+  up(201, 80, 180);
+  assert.ok(ui.pan && ui.pan.pointerId === 202, 'remaining finger pans after a pinch');
+  const txBefore = ui.tx;
+  move(202, 300, 180);
+  assert.equal(ui.tx, txBefore + 20);
+  up(202, 300, 180);
+
+  // A pinch that barely zooms snaps back to 1x, whether both fingers lift together or one at a time
+  for (const order of [[301, 302], [302, 301]]) {
+    ui.resetZoom(false);
+    down(301, 130, 180, true); down(302, 230, 180, false);
+    move(301, 126, 180); move(302, 234, 180);
+    assert.ok(ui.scale > 1 && ui.scale < 1.15);
+    up(order[0], 130, 180); up(order[1], 230, 180);
+    assert.equal(ui.scale, 1);
+  }
 });
 
 test('low-latency moves: WS MOVE fast-path, HTTP compact fallback, and CORS preflight caching', async () => {

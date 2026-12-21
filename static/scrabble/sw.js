@@ -1,6 +1,6 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v45';
+const CACHE_NAME = 'zach-scrabble-v46';
 
 // Heavy, rarely changing word lists: reuse from an older zach-scrabble-* cache on upgrade
 // instead of re-downloading ~607 KB on every release over a slow cellular link.
