@@ -616,10 +616,9 @@ input, button { font-family: inherit; }
   top: 0;
   left: 0;
   right: 0;
-  height: var(--safe-top);
-  background: var(--bg);
-  z-index: 100; /* above the page, below modals (500) and toasts */
-  pointer-events: none;
+  height: calc(var(--safe-top) + 14px);
+  background-color: var(--bg);
+  z-index: 100; /* above the page, below lobby actions (110), HUD (120), modals (500) and toasts (1000) */
 }
 
 .app-shell {
@@ -653,6 +652,7 @@ input, button { font-family: inherit; }
   right: 14px;
   display: inline-flex;
   gap: 6px;
+  z-index: 110;
 }
 
 .lobby-icon-btn {
@@ -758,12 +758,16 @@ input, button { font-family: inherit; }
 }
 
 .lobby-status {
+  position: fixed;
+  top: calc(14px + var(--safe-top));
+  left: 14px;
+  z-index: 110;
+  height: 38px;
+  max-width: calc(100vw - 74px);
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  align-self: center;
   gap: 8px;
-  padding: 6px 13px;
+  padding: 0 13px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--card);
@@ -771,6 +775,9 @@ input, button { font-family: inherit; }
   font: inherit;
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   animation: lobbyIn 160ms ease;
   transition: transform 0.08s ease, background 0.12s ease;
@@ -1140,7 +1147,7 @@ button:focus-visible {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  z-index: 40;
+  z-index: 140;
 }
 
 .pass-shield-card {
@@ -1195,7 +1202,7 @@ button:focus-visible {
 .game-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   padding-right: 4px;
   border-top: 1px solid var(--border);
 }
@@ -1204,16 +1211,25 @@ button:focus-visible {
   flex: 1;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 10px 0 10px 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 6px 10px 12px;
   border: none;
   background: none;
   color: var(--text);
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+.game-row-main:active { background: var(--surface); }
+.game-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 .game-row-title, .game-row-sub {
   max-width: 100%;
@@ -1270,7 +1286,7 @@ button:focus-visible {
   .lobby-section { gap: 8px; }
   .lobby-screen .text-input { padding: 10px 12px; }
   .lobby-screen .btn-primary { padding: 10px 16px; }
-  .game-row-main { padding: 7px 0 7px 12px; }
+  .lobby-screen .game-row-main { padding: 7px 6px 7px 12px; }
 }
 
 .room-code-display {
@@ -1369,18 +1385,23 @@ button:focus-visible {
 /* ==================== GAME SCREEN ==================== */
 .game-screen {
   background: var(--bg);
-  padding-top: var(--safe-top);
+  padding-top: calc(46px + var(--safe-top));
 }
 
 .game-hud {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 120;
   display: grid;
   grid-template-columns: 1fr 1fr auto;
   align-items: center;
   gap: 10px;
-  height: 46px;
-  padding: 0 max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
+  height: calc(46px + var(--safe-top));
+  padding: var(--safe-top) max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
+  background-color: var(--bg);
   border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
 }
 
 .player-pill {
@@ -2585,6 +2606,49 @@ button:focus-visible {
 }
 
 .hiscore-ping-btn:active { transform: scale(0.92); }
+
+.past-game-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.past-game-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.past-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.past-action-btn.primary {
+  background: var(--accent-bg);
+  border-color: var(--accent-bg);
+  color: var(--accent-ink);
+}
+
+.past-action-btn:active { transform: scale(0.95); }
 
 @media (min-width: 640px) {
   .modal-backdrop { align-items: center; }

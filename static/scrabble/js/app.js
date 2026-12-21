@@ -132,6 +132,7 @@ class ScrabbleApp {
     this._bootstrapFromUrlOrStorage();
     this._renderDailyCard();
     this._renderStudyCard();
+    this._renderHistoryLink();
     this._updateBadge();
     this._updateLobbyStatus();
     this._refreshRemoteGames({ force: true });
@@ -234,16 +235,22 @@ class ScrabbleApp {
     this.gamesListEl = document.getElementById('games-list');
     this.gamesModal = document.getElementById('games-modal');
     this.gamesModalList = document.getElementById('games-modal-list');
+    this.historyModal = document.getElementById('history-modal');
+    this.historyModalList = document.getElementById('history-modal-list');
+    this.lobbyHistoryBtn = document.getElementById('lobby-history-btn');
+    this.settingsHistoryBtn = document.getElementById('settings-history-btn');
+    this.menuHistoryBtn = document.getElementById('menu-history-btn');
     this.settingsModal = document.getElementById('settings-modal');
     this.aiModal = document.getElementById('ai-modal');
     for (const [btn, modal, open] of [
       ['lobby-settings-btn', this.settingsModal, true], ['settings-close-btn', this.settingsModal, false],
       ['games-close-btn', this.gamesModal, false],
+      ['history-close-btn', this.historyModal, false],
       ['ai-open-btn', this.aiModal, true], ['ai-close-btn', this.aiModal, false],
     ]) {
       document.getElementById(btn).addEventListener('click', () => modal.classList.toggle('hidden', !open));
     }
-    for (const modal of [this.settingsModal, this.gamesModal, this.aiModal]) {
+    for (const modal of [this.settingsModal, this.gamesModal, this.historyModal, this.aiModal]) {
       modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
     }
     // Picking a level starts the game (lobby-ui handles it); the sheet just closes
@@ -358,6 +365,9 @@ class ScrabbleApp {
     });
     this.dailyBtn.addEventListener('click', () => this._openDaily());
     this.studyBtn.addEventListener('click', () => this._openStudy());
+    for (const btn of [this.lobbyHistoryBtn, this.settingsHistoryBtn, this.menuHistoryBtn]) {
+      btn?.addEventListener('click', () => this._openPastGamesModal());
+    }
     this.studyModal.addEventListener('click', (e) => { if (e.target === this.studyModal) this._closeStudy(); });
     document.getElementById('replay-btn').addEventListener('click', () => this._openReplay({
       gameId: this.view?.gameId,
@@ -828,6 +838,7 @@ class ScrabbleApp {
       this.defModal,
       this.gameoverModal,
       this.hiscoresModal,
+      this.historyModal,
       this.trackerModal,
       this.reviewModal,
       this.replayModal,
@@ -857,13 +868,17 @@ class ScrabbleApp {
       this._closeStudy();
       return;
     }
+    if (this.reviewModal && !this.reviewModal.classList.contains('hidden')) {
+      this._closeReview();
+      return;
+    }
     const closable = [
       this.defModal,
       this.trackerModal,
       this.swapModal,
-      this.reviewModal,
       this.puzzleModal,
       this.hiscoresModal,
+      this.historyModal,
       this.passplayModal,
       this.aiModal,
       this.gamesModal,

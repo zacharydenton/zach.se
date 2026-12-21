@@ -74,10 +74,13 @@ export class ReplayMode {
       });
     }
     this.replayShareBtn.classList.toggle('hidden', !this.replay.roomId && !this.replay.replayId);
-    // From game over, or from a review that was itself opened from game over
+    // Remember where replay was opened from (game-over or past-games) so closing goes back cleanly
     this.backToGameover = !this.gameoverModal.classList.contains('hidden') ||
       (!this.reviewModal.classList.contains('hidden') && Boolean(this.backToGameover));
+    this.backToHistory = Boolean(this.historyModal && !this.historyModal.classList.contains('hidden')) ||
+      (!this.reviewModal.classList.contains('hidden') && Boolean(this.backToHistory));
     this.gameoverModal.classList.add('hidden');
+    this.historyModal?.classList.add('hidden');
     this.reviewModal.classList.add('hidden');
     this.replayModal.classList.remove('hidden');
     this._replayGo(0);

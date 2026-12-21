@@ -52,9 +52,52 @@ function describe(entry) {
 }
 
 export class GamesList {
-  _renderGamesList() {
+  _ensureGamesListPressTracking() {
+    if (this._gamesListPressBound) return;
+    this._gamesListPressBound = true;
+    this._gamesListPressCount = 0;
+    this._deferredGamesRender = false;
+    this._gamesListPressTimer = null;
+
+    const release = () => {
+      if (this._gamesListPressTimer) {
+        clearTimeout(this._gamesListPressTimer);
+        this._gamesListPressTimer = null;
+      }
+      this._gamesListPressCount = 0;
+      if (this._deferredGamesRender) {
+        // Yield one tick so the browser finishes firing the tap's click event on the intact button first
+        setTimeout(() => {
+          if (!this._deferredGamesRender) return;
+          this._deferredGamesRender = false;
+          if (!this.roomId && !this.localKind) this._renderGamesList();
+        }, 0);
+      }
+    };
+
+    const onDown = () => {
+      this._gamesListPressCount += 1;
+      clearTimeout(this._gamesListPressTimer);
+      this._gamesListPressTimer = setTimeout(release, 1500);
+    };
+
+    for (const el of [this.gamesListEl, this.gamesModalList]) {
+      if (!el) continue;
+      el.addEventListener('pointerdown', onDown, { passive: true });
+      el.addEventListener('pointerup', release, { passive: true });
+      el.addEventListener('pointercancel', release, { passive: true });
+    }
+  }
+
+  _renderGamesList({ deferIfPressed = false } = {}) {
     const box = this.gamesListEl;
     if (!box) return;
+    this._ensureGamesListPressTracking();
+    if (deferIfPressed && this._gamesListPressCount > 0) {
+      this._deferredGamesRender = true;
+      return;
+    }
+    this._deferredGamesRender = false;
     const games = sortGames(this._savedGames());
     // The lobby never scrolls: show the top few, the rest behind "All games"
     const max = window.innerHeight < 720 ? 2 : 3;
@@ -89,9 +132,19 @@ export class GamesList {
     if (entry.deadlineAt && s?.status === 'playing') {
       bits.push(myTurn ? timeLeft(entry.deadlineAt) : `they have ${timeLeft(entry.deadlineAt).replace(' left', '')}`);
     }
-    const open = h('button', 'game-row-main',
-      h('span', 'game-row-title', title),
-      h('span', 'game-row-sub', bits.filter(Boolean).join(' · ')));
+    const unsent = Boolean(entry.outbox?.actions?.length);
+    const statusText = unsent ? 'Unsent' : status;
+    const open = h(
+      'button',
+      'game-row-main',
+      h(
+        'span',
+        'game-row-info',
+        h('span', 'game-row-title', title),
+        h('span', 'game-row-sub', bits.filter(Boolean).join(' · '))
+      ),
+      h('span', 'game-row-status' + (unsent ? ' unsent' : ''), statusText)
+    );
     open.type = 'button';
     open.addEventListener('click', () => {
       this.gamesModal.classList.add('hidden');
@@ -107,13 +160,10 @@ export class GamesList {
       this._renderGamesList();
       this._updateBadge();
     });
-    const unsent = Boolean(entry.outbox?.actions?.length);
-    const statusText = unsent ? 'Unsent' : status;
     return h(
       'div',
       'game-row' + (myTurn ? ' my-turn' : ''),
       open,
-      h('span', 'game-row-status' + (unsent ? ' unsent' : ''), statusText),
       remove
     );
   }
@@ -169,10 +219,11 @@ export class GamesList {
     // Only show "Updating games…" if network takes >300ms so fast links never flicker
     const showSpinnerTimer = setTimeout(() => this._updateLobbyStatus({ syncing: true }), 300);
     const queue = online.slice();
+    let changed = false;
     const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
       while (queue.length && !this.roomId && !this.localKind) {
         const entry = queue.shift();
-        await this._refreshOneGame(entry).catch(() => {});
+        if (await this._refreshOneGame(entry).catch(() => false)) changed = true;
       }
     });
     try {
@@ -181,8 +232,10 @@ export class GamesList {
       clearTimeout(showSpinnerTimer);
     }
     if (this.roomId || this.localKind) return; // a game was opened meanwhile
-    this._renderGamesList();
-    this._updateBadge();
+    if (changed) {
+      this._renderGamesList({ deferIfPressed: true });
+      this._updateBadge();
+    }
     this._updateLobbyStatus();
   }
 
@@ -206,33 +259,35 @@ export class GamesList {
         finalSeq: entry.state.seq,
         notify: entry.outbox.notify || null,
       });
-      if (!stillIdleAndSaved()) return;
+      if (!stillIdleAndSaved()) return false;
       const server = validateGameState(res.gameState) ? res.gameState : null;
       // A conflict where the server already has our final position means an earlier send got through
       const delivered = res.ok || (server && server.gameId === entry.state.gameId && server.seq >= entry.state.seq);
-      if (!delivered) return; // real conflicts are resolved when the game is opened
+      if (!delivered) return false; // real conflicts are resolved when the game is opened
       entry.outbox = null;
       if (server) entry.state = server;
       saveGame({ ...entry, savedAt: Date.now() });
-      return;
+      return true;
     }
-    if (entry.outbox?.actions?.length) return;
+    if (entry.outbox?.actions?.length) return false;
     // 2. Pick up the opponent's moves (and the move timer); skip 30 KB payload when unchanged
     const local = entry.state;
     const data = await fetchRoomState(entry.roomId, local ? { gameId: local.gameId, seq: local.seq } : {});
-    if (!data || !stillIdleAndSaved()) return;
+    if (!data || !stillIdleAndSaved()) return false;
     const deadlineAt = Number.isFinite(data?.deadlineAt) ? data.deadlineAt : null;
     if (data.unchanged) {
       if (deadlineAt !== entry.deadlineAt) {
         saveGame({ ...entry, deadlineAt });
+        return true;
       }
-      return;
+      return false;
     }
     const remote = data?.gameState;
-    if (!remote || !validateGameState(remote)) return;
+    if (!remote || !validateGameState(remote)) return false;
     const newer = !local || remote.gameId !== local.gameId || remote.seq > local.seq;
-    if (!newer && deadlineAt === entry.deadlineAt) return;
+    if (!newer && deadlineAt === entry.deadlineAt) return false;
     saveGame({ ...entry, state: newer ? remote : local, deadlineAt, savedAt: newer ? Date.now() : entry.savedAt });
+    return true;
   }
 
   // Home-screen badge: how many saved games are waiting on you. Also shared with the service worker.

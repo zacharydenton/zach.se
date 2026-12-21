@@ -2,12 +2,28 @@
 
 import { unseenTiles, ALPHABET, boardsFromHistory, isReviewable, summarizeReview } from '../analysis.js';
 import { findBestMoves, reviewHistory } from '../analysis-client.js';
-import { getArchivedGame, updateArchivedGame } from '../archive.js';
-import { lexiconOf } from '../lexicons.js';
+import { getArchivedGame, listArchivedGames, updateArchivedGame } from '../archive.js';
+import { lexiconOf, lexiconLabel } from '../lexicons.js';
 import { createMiniBoard } from '../mini-board.js';
+import { timeAgo } from './games-list.js';
 import { h } from './util.js';
 
 const COLS = 'ABCDEFGHIJKLMNO';
+
+function svgIcon(paths, size = 14) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({
+    viewBox: '0 0 24 24', width: String(size), height: String(size), fill: 'none', stroke: 'currentColor',
+    'stroke-width': '2.1', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  })) svg.setAttribute(k, v);
+  for (const [tag, attrs] of paths) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  }
+  return svg;
+}
 
 export class Insights {
   // ---------- Tile tracker ----------
@@ -85,6 +101,104 @@ export class Insights {
     this.showToast(`Best play: ${best.score} pts · ${where}`);
   }
 
+  // ---------- Past games archive (review & replay previous finished games) ----------
+  async _renderHistoryLink() {
+    if (!this.lobbyHistoryBtn) return;
+    try {
+      const recent = await listArchivedGames(1);
+      this.lobbyHistoryBtn.classList.toggle('hidden', recent.length === 0);
+    } catch {
+      this.lobbyHistoryBtn.classList.add('hidden');
+    }
+  }
+
+  async _openPastGamesModal() {
+    if (!this.historyModal || !this.historyModalList) return;
+    this.menuModal?.classList.add('hidden');
+    this.settingsModal?.classList.add('hidden');
+    this.historyModalList.replaceChildren(h('span', 'def-muted', 'Loading…'));
+    this.historyModal.classList.remove('hidden');
+    try {
+      const entries = await listArchivedGames(60);
+      const reviewable = entries.filter((e) => e?.state && isReviewable(e.state.history));
+      if (reviewable.length === 0) {
+        this.historyModalList.replaceChildren(h('span', 'def-muted', 'Finish a game to analyse and replay it here.'));
+        return;
+      }
+      const activeRoom = !this.isLocalGame && this.roomId ? this.roomId.toUpperCase() : null;
+      // If opened during a rematch in an online room, float earlier games from this room first
+      const sorted = activeRoom
+        ? [
+            ...reviewable.filter((e) => String(e.state.roomId || '').toUpperCase() === activeRoom),
+            ...reviewable.filter((e) => String(e.state.roomId || '').toUpperCase() !== activeRoom),
+          ]
+        : reviewable;
+      this.historyModalList.replaceChildren(...sorted.map((entry) => this._pastGameRow(entry, activeRoom)));
+    } catch {
+      this.historyModalList.replaceChildren(h('span', 'def-muted', 'Could not load past games.'));
+    }
+  }
+
+  _pastGameRow(entry, activeRoom = null) {
+    const s = entry.state;
+    const me = entry.myIndex === 1 ? 1 : 0;
+    const pMe = s.players?.[me] || { name: 'P1', score: 0 };
+    const pOpp = s.players?.[1 - me] || { name: 'P2', score: 0 };
+    const isPassPlay = entry.role === 'passplay';
+    const title = isPassPlay ? `${s.players[0].name} vs ${s.players[1].name}` : `vs ${pOpp.name}`;
+    const score = isPassPlay ? `${s.players[0].score}–${s.players[1].score}` : `${pMe.score}–${pOpp.score}`;
+    const w = s.endSummary?.winnerIndex;
+    const outcome = w === null || w === undefined
+      ? 'Draw'
+      : isPassPlay ? `${s.players[w]?.name || 'P1'} won` : (w === me ? 'Won' : 'Lost');
+    const eff = Array.isArray(entry.review) && entry.review.length
+      ? `${summarizeReview(entry.review, me).efficiency}%`
+      : null;
+    const sameRoom = activeRoom && String(s.roomId || '').toUpperCase() === activeRoom;
+    const subBits = [
+      sameRoom ? 'This room' : null,
+      score,
+      outcome,
+      eff,
+      entry.finishedAt ? timeAgo(entry.finishedAt) : null,
+    ].filter(Boolean);
+
+    const reviewBtn = h(
+      'button',
+      'past-action-btn primary',
+      svgIcon([['path', { d: 'M3 3v18h18' }], ['path', { d: 'm7 15 4-4 3 3 5-6' }]], 14),
+      'Review'
+    );
+    reviewBtn.type = 'button';
+    reviewBtn.addEventListener('click', () => this._openReview(entry.gameId));
+
+    const replayBtn = h(
+      'button',
+      'past-action-btn',
+      svgIcon([['polygon', { points: '6 4 20 12 6 20 6 4' }]], 14)
+    );
+    replayBtn.type = 'button';
+    replayBtn.setAttribute('aria-label', `Replay ${title}`);
+    replayBtn.title = 'Replay';
+    replayBtn.addEventListener('click', () => this._openReplay({
+      gameId: entry.gameId,
+      roomId: entry.role === 'host' || entry.role === 'guest' ? s.roomId : null,
+      state: s,
+    }));
+
+    return h(
+      'div',
+      'past-game-row',
+      h(
+        'div',
+        'hiscore-main',
+        h('span', 'hiscore-title', title, h('span', 'lex-tag', lexiconLabel(lexiconOf(s)))),
+        h('span', 'hiscore-sub', subBits.join(' · '))
+      ),
+      h('div', 'past-game-actions', reviewBtn, replayBtn)
+    );
+  }
+
   // ---------- Post-game review ----------
   async _openReview(gameId = this.view?.gameId) {
     if (!gameId) return;
@@ -96,7 +210,8 @@ export class Insights {
       return;
     }
     const myIndex = entry?.myIndex ?? this.view?.myIndex ?? 0;
-    this.review = { gameId, state, turns: entry?.review || null, player: myIndex, selected: null, show: 'played' };
+    const hintsUsed = Math.max(entry?.hintsUsed || 0, this.hintsUsed.get(gameId) || 0);
+    this.review = { gameId, state, turns: entry?.review || null, player: myIndex, myIndex, hintsUsed, selected: null, show: 'played' };
     if (!this.reviewBoard) {
       this.reviewBoard = createMiniBoard(this.reviewBoardWrap);
       this.reviewLegend.addEventListener('click', (e) => {
@@ -107,7 +222,9 @@ export class Insights {
       });
     }
     this.backToGameover = !this.gameoverModal.classList.contains('hidden');
+    this.backToHistory = Boolean(this.historyModal && !this.historyModal.classList.contains('hidden'));
     this.gameoverModal.classList.add('hidden');
+    this.historyModal?.classList.add('hidden');
     this.reviewModal.classList.remove('hidden');
     this._renderReviewTabs();
 
@@ -137,11 +254,17 @@ export class Insights {
     this._returnToGameover();
   }
 
-  // Review and replay are opened from the game-over sheet; closing them goes back to it
+  // Review and replay are opened from game-over or past-games; closing them goes back to where they came from
   _returnToGameover() {
-    const back = this.backToGameover;
+    const backGameover = this.backToGameover;
+    const backHistory = this.backToHistory;
     this.backToGameover = false;
-    if (back && !this.gameScreen.classList.contains('hidden') && this.view?.status === 'finished') {
+    this.backToHistory = false;
+    if (backHistory) {
+      this._openPastGamesModal();
+      return;
+    }
+    if (backGameover && !this.gameScreen.classList.contains('hidden') && this.view?.status === 'finished') {
       this.gameoverModal.classList.remove('hidden');
     }
   }
@@ -162,10 +285,10 @@ export class Insights {
   }
 
   _renderReview() {
-    const { state, turns, player } = this.review;
+    const { state, turns, player, myIndex, hintsUsed } = this.review;
     const mine = turns.filter((t) => t.playerIndex === player);
     const sum = summarizeReview(turns, player);
-    const hints = player === (this.view?.myIndex ?? 0) ? this.hintsUsed.get(state.gameId) || 0 : 0;
+    const hints = player === myIndex ? hintsUsed || 0 : 0;
     this.reviewSummary.replaceChildren(...[
       h('div', 'review-stat', h('strong', '', `${sum.efficiency}%`), h('span', '', 'efficiency')),
       h('div', 'review-stat', h('strong', '', `${sum.played}/${sum.best}`), h('span', '', 'points / best')),

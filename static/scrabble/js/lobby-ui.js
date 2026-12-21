@@ -339,6 +339,7 @@ export class LobbyUI {
 
   showHostWaiting({ roomId }) {
     this._clearConnectRetryTimer();
+    this.setLobbyStatus({ mode: 'hidden' });
     this.activeRoomId = roomId;
     this.homeEl.classList.add('hidden');
     this.inviteEl.classList.add('hidden');
@@ -357,6 +358,7 @@ export class LobbyUI {
 
   showGuestInvite(roomId, autoConnecting = false) {
     this._clearConnectRetryTimer();
+    this.setLobbyStatus({ mode: 'hidden' });
     this.inviteRoomId = roomId;
     this.homeEl.classList.add('hidden');
     this.waitingEl.classList.add('hidden');
@@ -368,6 +370,7 @@ export class LobbyUI {
 
   showLanSetup() {
     this._clearConnectRetryTimer();
+    this.setLobbyStatus({ mode: 'hidden' });
     this.homeEl.classList.add('hidden');
     this.waitingEl.classList.add('hidden');
     this.inviteEl.classList.add('hidden');
