@@ -5,7 +5,7 @@ import { createGame, serializeForPlayer } from '../game.js';
 import { generateRoomCode } from '../room-code.js';
 import { applyAction } from '../replay.js';
 import { validateGameState, isFreshGame } from '../state-schema.js';
-import { CloudRoomSession } from '../cloud-room.js';
+import { CloudRoomSession, WORKER_ORIGIN } from '../cloud-room.js';
 import { timeLeft } from './games-list.js';
 
 export class OnlineMode {
@@ -211,6 +211,39 @@ export class OnlineMode {
     });
     this.room.start();
     this._syncExistingPushSubscription();
+  }
+
+  // Pull the latest server state for the currently open room (used when tapping a notification
+  // for the room we're already viewing, or when a push arrives while a socket was sleeping).
+  async _refreshCurrentRoom({ openGameOverOnFinished = false } = {}) {
+    const roomId = this.roomId;
+    if (!roomId || this.isLocalGame || !navigator.onLine) return;
+    if (this.room && this.room.state !== 'connected') {
+      this.room.backoffMs = 1000;
+      this.room._connectWs();
+    }
+    try {
+      const res = await fetch(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/state`);
+      if (!res.ok || this.roomId !== roomId) return;
+      const data = await res.json();
+      if (this.roomId !== roomId) return;
+      if (data?.series) {
+        this.roomSeries = this._sanitizeSeries(data.series);
+        this._renderSeriesUi();
+      }
+      if ('deadlineAt' in (data || {})) this._setDeadline(data.deadlineAt ?? null);
+      if (data?.gameState && validateGameState(data.gameState)) {
+        const cur = this.canonicalState;
+        const newer = !cur || data.gameState.gameId !== cur.gameId || data.gameState.seq > cur.seq;
+        if (newer) {
+          this._handleIncomingState(data.gameState);
+          return;
+        }
+      }
+      if (openGameOverOnFinished && this.view?.status === 'finished') {
+        this._showGameOverModal(this.view);
+      }
+    } catch { /* ignore */ }
   }
 
   _handleRoomInit(serverState) {

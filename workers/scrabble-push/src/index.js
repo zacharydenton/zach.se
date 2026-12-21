@@ -346,14 +346,31 @@ export class ScrabbleRoom extends DurableObject {
     });
   }
 
-  async _notifyOpponentIfAbsent(roomId, opponentIndex, notifyInfo, kind = 'turn') {
+  async _notifyOpponentIfAbsent(roomId, opponentIndex, notifyInfo, kind = 'turn', fallbackName = '') {
     const presence = this._getPresenceMap();
     if (presence[opponentIndex] === 'present') {
       return { pushed: false, reason: 'opponent_present' };
     }
 
+    const payload = buildNotificationPayload(roomId, notifyInfo, kind);
     const sub = await this.ctx.storage.get(`sub:${opponentIndex}`);
     if (!sub) {
+      // Fall back to the global push directory if the player enabled notifications from the lobby
+      if (fallbackName && fallbackName !== 'P1' && fallbackName !== 'P2') {
+        try {
+          const res = await this._directoryStub().fetch(
+            new Request('https://internal/__push/deliver', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ toName: fallbackName, payload }),
+            })
+          );
+          const data = await res.json().catch(() => null);
+          return data || { pushed: res.ok, status: res.status };
+        } catch {
+          return { pushed: false, reason: 'directory_error' };
+        }
+      }
       return { pushed: false, reason: 'no_subscription' };
     }
     if (!isValidPushSubscription(sub)) {
@@ -365,7 +382,7 @@ export class ScrabbleRoom extends DurableObject {
     }
 
     try {
-      const result = await this._sendPush(sub, buildNotificationPayload(roomId, notifyInfo, kind));
+      const result = await this._sendPush(sub, payload);
       if (result.expired) {
         await this.ctx.storage.delete(`sub:${opponentIndex}`);
       }
@@ -429,9 +446,11 @@ export class ScrabbleRoom extends DurableObject {
 
     const push = { pushed: false, reason: notify && byPlayer !== null ? 'queued' : 'no_notify' };
     if (notify && byPlayer !== null) {
-      const theirTurn = nextState.status === 'playing' && nextState.turn === 1 - byPlayer;
+      const opponentIdx = 1 - byPlayer;
+      const opponentName = nextState.players?.[opponentIdx]?.name || '';
+      const theirTurn = nextState.status === 'playing' && nextState.turn === opponentIdx;
       this.ctx.waitUntil(
-        this._notifyOpponentIfAbsent(roomId, 1 - byPlayer, notify, theirTurn ? 'turn' : 'update').catch(() => {})
+        this._notifyOpponentIfAbsent(roomId, opponentIdx, notify, theirTurn ? 'turn' : 'update', opponentName).catch(() => {})
       );
     }
     return { publicSeries, push, deadlineAt };
@@ -590,6 +609,41 @@ export class ScrabbleRoom extends DurableObject {
       }
     }
 
+    // Internal only: deliver a turn/rematch/game-over notification to a player registered in the
+    // global directory when the room itself doesn't have a per-room push subscription yet.
+    if (url.pathname === '/__push/deliver' && request.method === 'POST') {
+      const parsed = await readJsonBounded(request, 4096);
+      if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+      const { toName, payload } = parsed.data || {};
+      const targetKey = safePlayerKey(toName);
+      if (!targetKey || !payload || typeof payload !== 'object') {
+        return jsonResponse({ pushed: false, reason: 'invalid_request' }, 400);
+      }
+      if (await this.ctx.storage.get('pushDirectory')) await this._loadDirectory();
+      const storageKey = `push:${targetKey}`;
+      const rec = await this.ctx.storage.get(storageKey);
+      if (!rec || !isValidPushSubscription(rec.subscription)) {
+        return jsonResponse({ pushed: false, reason: 'not_subscribed' }, 404);
+      }
+      if (!this.env.VAPID_PRIVATE_JWK || !this.env.VAPID_PUBLIC_KEY) {
+        return jsonResponse({ pushed: false, reason: 'vapid_unconfigured' }, 503);
+      }
+      const sub = rec.subscription;
+      try {
+        const result = await this._sendPush(sub, payload);
+        if (result.expired) {
+          const latest = await this.ctx.storage.get(storageKey);
+          if (latest?.subscription?.endpoint === sub.endpoint) {
+            await this.ctx.storage.delete(storageKey);
+          }
+          return jsonResponse({ pushed: false, reason: 'subscription_expired' }, 410);
+        }
+        return jsonResponse({ pushed: result.ok, status: result.status }, result.ok ? 200 : 502);
+      } catch (err) {
+        return jsonResponse({ pushed: false, error: err?.message || 'push_failed' }, 502);
+      }
+    }
+
     return jsonResponse({ error: 'Not found' }, 404);
   }
 
@@ -614,7 +668,7 @@ export class ScrabbleRoom extends DurableObject {
       return jsonResponse({ ok: true }, 200);
     }
 
-    if (url.pathname.startsWith('/push/') || url.pathname === '/__push/ping') {
+    if (url.pathname.startsWith('/push/') || url.pathname === '/__push/ping' || url.pathname === '/__push/deliver') {
       return this._handleDirectory(request, url);
     }
 

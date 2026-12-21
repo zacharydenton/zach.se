@@ -549,8 +549,10 @@ test('Push directory & new-game pings: upsert, privacy, rate limiting, and serve
   const inv = buildPingPayload({ fromName: 'Zach', roomId: 'abcd-1234', kind: 'invite' });
   assert.equal(inv.title, 'Zach invited you to Scrabble');
   assert.equal(inv.url, 'https://zach.se/scrabble/#room=ABCD-1234');
+  assert.equal(inv.kind, 'invite');
   const remPay = buildPingPayload({ fromName: 'Zach', roomId: 'ABCD-1234', kind: 'rematch' });
   assert.equal(remPay.title, 'Zach wants a rematch');
+  assert.equal(remPay.kind, 'rematch');
 });
 
 test('AI player: generates valid SOWPODS moves across difficulties, handles blanks, and plays clean multi-turn games', () => {

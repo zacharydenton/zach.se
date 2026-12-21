@@ -1,6 +1,6 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_NAME = 'zach-scrabble-v38';
+const CACHE_NAME = 'zach-scrabble-v39';
 
 // The app cannot run offline without every one of these: install fails (keeping the previous
 // worker and its cache) unless all of them were fetched fresh.
@@ -173,18 +173,29 @@ self.addEventListener('push', (event) => {
   }
 
   const title = data.title || 'Scrabble';
+  const body = data.body || 'Your turn';
+  const roomId = data.roomId ? String(data.roomId).toUpperCase() : null;
+  const kind = data.kind || 'update';
+  const targetUrl = sanitizeSameOriginUrl(data.url);
   const options = {
-    body: data.body || 'Your turn',
+    body,
     icon: './icons/icon-192.png',
     badge: './icons/icon-192.png',
-    tag: data.roomId ? `scrabble-${data.roomId}` : 'scrabble-turn',
+    tag: roomId ? `scrabble-${roomId}` : 'scrabble-turn',
     renotify: true,
-    data: { url: sanitizeSameOriginUrl(data.url) },
+    data: { url: targetUrl, roomId, kind },
   };
 
   event.waitUntil(Promise.all([
     self.registration.showNotification(title, options),
-    data.kind === 'turn' && data.roomId ? markTurn(String(data.roomId).toUpperCase()) : null,
+    kind === 'turn' && roomId ? markTurn(roomId) : null,
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if (client.url.includes('/scrabble')) {
+          client.postMessage({ type: 'push', kind, roomId, title, body, url: targetUrl });
+        }
+      }
+    }),
   ]));
 });
 
@@ -240,19 +251,24 @@ async function markTurn(roomId) {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetUrl = sanitizeSameOriginUrl(event.notification.data?.url);
+  const roomId = event.notification.data?.roomId || null;
+  const kind = event.notification.data?.kind || null;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
-      for (const client of clients) {
-        if (client.url.includes('/scrabble') && 'focus' in client) {
-          if (targetUrl && client.url !== targetUrl) {
-            if ('navigate' in client) {
-              await client.navigate(targetUrl).catch(() => {});
-            }
-            client.postMessage({ type: 'open', url: targetUrl });
-          }
-          return client.focus();
-        }
+      const scrabbleClients = clients.filter((c) => c.url.includes('/scrabble') && 'focus' in c);
+      const client =
+        scrabbleClients.find((c) => c.focused) ||
+        scrabbleClients.find((c) => c.visibilityState === 'visible') ||
+        scrabbleClients[0];
+
+      if (client) {
+        const focused = await client.focus().catch(() => client);
+        const target = focused || client;
+        // Post directly to the open app so hash-only switches, same-room rematch clicks,
+        // and iOS standalone PWAs (where client.navigate often fails or skips hashchange) all work.
+        target.postMessage({ type: 'open', url: targetUrl, roomId, kind });
+        return target;
       }
       if (self.clients.openWindow) {
         return self.clients.openWindow(targetUrl);

@@ -481,11 +481,13 @@ export function buildPingPayload({ fromName, roomId, kind = 'invite' }) {
     body = `Your turn in Scrabble`;
   }
 
+  const normalizedKind = kind === 'rematch' || kind === 'nudge' ? kind : 'invite';
   return {
     title,
     body,
     url: `${CANONICAL_APP_URL}#room=${encodedRoom}`,
     roomId: safeRoom,
+    kind: normalizedKind,
   };
 }
 

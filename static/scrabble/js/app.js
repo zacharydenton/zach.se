@@ -47,6 +47,7 @@ class ScrabbleApp {
     this.canonicalState = null;
     this.view = null;
     this.lastRenderedSeq = 0;
+    this.lastRenderedGameId = null;
     this.displayedScores = [0, 0];
     this.toastTimer = null;
     this.rematchRequested = false;
@@ -75,16 +76,26 @@ class ScrabbleApp {
       if (document.visibilityState === 'visible') this._refreshRemoteGames();
     });
     navigator.serviceWorker?.addEventListener?.('message', (e) => {
-      if (e.data?.type === 'turn') this._refreshRemoteGames({ force: true });
-      else if (e.data?.type === 'open' && typeof e.data.url === 'string') {
-        try {
-          const u = new URL(e.data.url, window.location.href);
-          if (u.origin === window.location.origin && u.hash && u.hash !== window.location.hash) {
-            window.location.hash = u.hash;
-          } else {
-            this._handleHashNavigation();
-          }
-        } catch { /* ignore */ }
+      const msg = e.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'turn') {
+        this._refreshRemoteGames({ force: true });
+      } else if (msg.type === 'push') {
+        this._refreshRemoteGames({ force: true });
+        const pushedRoom = typeof msg.roomId === 'string' ? msg.roomId.toUpperCase() : '';
+        if (pushedRoom && this.roomId && !this.isLocalGame && this.roomId.toUpperCase() === pushedRoom) {
+          this._refreshCurrentRoom({ openGameOverOnFinished: msg.kind === 'rematch' });
+        }
+        if (
+          document.visibilityState === 'visible' &&
+          msg.title &&
+          (msg.kind === 'rematch' || msg.kind === 'nudge' || msg.kind === 'invite' ||
+            (pushedRoom && (!this.roomId || this.roomId.toUpperCase() !== pushedRoom)))
+        ) {
+          this.showToast(msg.title);
+        }
+      } else if (msg.type === 'open' && typeof msg.url === 'string') {
+        this._openNotificationTarget(msg.url, { kind: msg.kind || null });
       }
     });
     window.addEventListener('hashchange', () => this._handleHashNavigation());
@@ -713,7 +724,18 @@ class ScrabbleApp {
     this.menuPassBtn?.classList.toggle('hidden', isPuzzle);
   }
 
-  _handleHashNavigation() {
+  _openNotificationTarget(rawUrl, { kind = null } = {}) {
+    try {
+      const u = new URL(rawUrl, window.location.href);
+      if (u.origin !== window.location.origin) return;
+      if (u.hash) {
+        history.replaceState(null, '', `${window.location.pathname}${window.location.search}${u.hash}`);
+      }
+      this._handleHashNavigation({ fromNotification: true, kind });
+    } catch { /* ignore */ }
+  }
+
+  _handleHashNavigation({ fromNotification = false, kind = null } = {}) {
     const replayLink = getReplayFromLocation();
     if (replayLink) {
       this._openReplay(replayLink);
@@ -721,7 +743,18 @@ class ScrabbleApp {
     }
     const urlRoom = getRoomFromLocation();
     if (!urlRoom) return;
-    if (this.roomId && !this.isLocalGame && this.roomId.toUpperCase() === urlRoom.toUpperCase()) return;
+    if (this.roomId && !this.isLocalGame && this.roomId.toUpperCase() === urlRoom.toUpperCase()) {
+      // Already in this room: fetch fresh state (e.g. a rematch started while backgrounded)
+      // and surface the Game Over / Rematch modal if they tapped a rematch notification.
+      if (fromNotification) {
+        this._closeAllModals();
+        this._refreshCurrentRoom({ openGameOverOnFinished: true });
+        if (kind === 'rematch' && this.view?.status === 'finished') {
+          this._showGameOverModal(this.view);
+        }
+      }
+      return;
+    }
     const saved = this._loadSavedMatch(`room:${urlRoom.toUpperCase()}`);
     if (saved) {
       this._resumeSavedMatch(`room:${urlRoom.toUpperCase()}`);
@@ -822,6 +855,7 @@ class ScrabbleApp {
     this.hintState = null;
     this.puzzle = null;
     this.lastRenderedSeq = 0;
+    this.lastRenderedGameId = null;
     this.displayedScores = [0, 0];
     this.pushEnabled = false;
     this.rematchRequested = false;
@@ -959,14 +993,19 @@ class ScrabbleApp {
     if (!view) return;
     this._renderTimerChip();
 
-    const isFreshUpdate = view.seq > this.lastRenderedSeq && this.lastRenderedSeq > 0;
+    const isNewGame = Boolean(this.lastRenderedGameId && view.gameId !== this.lastRenderedGameId);
+    const isFreshUpdate = isNewGame || (view.seq > this.lastRenderedSeq && this.lastRenderedSeq > 0);
     const isNewTurnForMe =
       isFreshUpdate &&
       view.status === 'playing' &&
       view.turn === view.myIndex;
     this.lastRenderedSeq = view.seq;
+    this.lastRenderedGameId = view.gameId;
 
-    if (view.lastMove?.playerIndex === view.myIndex && view.lastMove?.type === 'play') {
+    if (isNewGame) {
+      this.boardUI.clearPending();
+      this.displayedScores = [0, 0];
+    } else if (view.lastMove?.playerIndex === view.myIndex && view.lastMove?.type === 'play') {
       this.boardUI.pending = [];
     }
 
