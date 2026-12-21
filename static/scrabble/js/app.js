@@ -953,7 +953,10 @@ class ScrabbleApp {
 
     const prev = this.canonicalState;
     const res = applyAction(prev, action, { dictionary: this._dictionary() });
-    if (!res.ok && res.invalidWords?.length) logRejectedWords(res.invalidWords);
+    // Only my own phonies become study cards (not a Pass & Play partner's or a LAN guest's)
+    if (!res.ok && res.invalidWords?.length && playerIndex === this.myIndex && this.localKind !== 'passplay') {
+      logRejectedWords(res.invalidWords);
+    }
     if (!res.ok) {
       if (!silent) this.showToast(res.error);
       return res;

@@ -85,7 +85,10 @@ export class GamesList {
     const { title, status, score } = describe(entry);
     const s = entry.state;
     const bits = [score, s ? lexiconLabel(lexiconOf(s)) : null, entry.savedAt ? timeAgo(entry.savedAt) : null];
-    if (entry.deadlineAt && s?.status === 'playing') bits.push(timeLeft(entry.deadlineAt));
+    // The move timer runs for whoever is on turn; say whose clock it is
+    if (entry.deadlineAt && s?.status === 'playing') {
+      bits.push(myTurn ? timeLeft(entry.deadlineAt) : `they have ${timeLeft(entry.deadlineAt).replace(' left', '')}`);
+    }
     const open = h('button', 'game-row-main',
       h('span', 'game-row-title', title),
       h('span', 'game-row-sub', bits.filter(Boolean).join(' · ')));
@@ -141,9 +144,12 @@ export class GamesList {
 
   async _refreshOneGame(entry) {
     const key = `room:${entry.roomId.toUpperCase()}`;
+    // After each network wait: skip if the game was opened, removed, or saved again meanwhile
+    // (e.g. opened, a move queued, and closed), so a stale copy never overwrites newer moves
     const stillIdleAndSaved = () => {
       if (this.roomId && this.roomId.toUpperCase() === entry.roomId.toUpperCase()) return false;
-      return Boolean(this._savedGames()[key]);
+      const current = this._savedGames()[key];
+      return Boolean(current) && current.savedAt === entry.savedAt;
     };
     const me = myIndexOf(entry);
     // 1. Deliver moves made offline in this game (without attaching global WS/DOM listeners)
