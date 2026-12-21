@@ -18,6 +18,40 @@ function tiles(letters, extraClass = '') {
   return h('div', `study-tiles ${extraClass}`, ...[...letters].map((ch) => h('span', 'study-tile', ch === '_' ? '?' : ch)));
 }
 
+function shuffledLetters(letters) {
+  const arr = [...letters];
+  const hasMultiple = new Set(arr).size > 1;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    if (!hasMultiple || arr.join('') !== letters) break;
+  }
+  return arr.join('');
+}
+
+function shuffleIconSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({
+    viewBox: '0 0 24 24', width: '18', height: '18', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  })) svg.setAttribute(k, v);
+  for (const [tag, attrs] of [
+    ['polyline', { points: '16 3 21 3 21 8' }],
+    ['line', { x1: '4', y1: '20', x2: '21', y2: '3' }],
+    ['polyline', { points: '21 16 21 21 16 21' }],
+    ['line', { x1: '15', y1: '15', x2: '21', y2: '21' }],
+    ['line', { x1: '4', y1: '4', x2: '9', y2: '9' }],
+  ]) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
 export class StudyMode {
   async _studyCards() {
     const lexicon = getPreferredLexicon();
@@ -88,6 +122,21 @@ export class StudyMode {
       this.studyBody.replaceChildren(progress, h('div', 'study-prompt', 'Is this a word?'), tiles(card.word),
         h('div', 'modal-icon-row', yes, no), feedback);
     } else {
+      let shownRack = card.rack;
+      const tilesEl = tiles(shownRack);
+      const shuffleBtn = h('button', 'study-shuffle-btn', shuffleIconSvg());
+      shuffleBtn.type = 'button';
+      shuffleBtn.setAttribute('aria-label', 'Shuffle letters');
+      shuffleBtn.title = 'Shuffle letters';
+      // Keep the mobile keyboard open when tapping Shuffle
+      shuffleBtn.addEventListener('pointerdown', (e) => e.preventDefault());
+      shuffleBtn.addEventListener('click', () => {
+        shownRack = shuffledLetters(shownRack);
+        tilesEl.replaceChildren(...[...shownRack].map((ch) => h('span', 'study-tile shuffle-pop', ch === '_' ? '?' : ch)));
+        this.sound?.play('select');
+      });
+      const rackRow = h('div', 'study-rack-row', shuffleBtn, tilesEl);
+
       const input = h('input', 'text-input study-input');
       Object.assign(input, { type: 'text', maxLength: 7, autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, placeholder: 'Your word' });
       const check = this._studyButton('Check', 'btn-primary', () => {
@@ -97,7 +146,7 @@ export class StudyMode {
       const giveUp = this._studyButton('Show', 'btn-secondary', () => this._answerStudy(false, feedback, [check, giveUp], card.answer));
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') check.click(); });
       this.studyBody.replaceChildren(progress, h('div', 'study-prompt', 'You missed a bingo here. Find it:'),
-        tiles(card.rack), input, h('div', 'modal-icon-row', giveUp, check), feedback);
+        rackRow, input, h('div', 'modal-icon-row', giveUp, check), feedback);
       setTimeout(() => input.focus(), 50);
     }
   }

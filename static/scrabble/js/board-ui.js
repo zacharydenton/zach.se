@@ -535,7 +535,15 @@ export class BoardUI {
     // iOS Safari (WebKit-only): drive board pinch-zoom from Apple's native gesture events
     // (UIPinchGestureRecognizer) so WebKit pointercancel quirks can't break pinch, while blocking
     // Safari's own whole-page zoom. Never fires on Android Chrome / desktop browsers.
+    // Crucial escape hatch: if Safari ALREADY zoomed the whole page (visualViewport.scale > 1.02),
+    // do NOT preventDefault so the user can always pinch the whole page back out to 1x!
     this.safariGesture = null;
+    const isPageZoomed = () => (window.visualViewport?.scale ?? 1) > 1.02;
+    const syncPageZoomedClass = () => {
+      document.documentElement.classList.toggle('page-zoomed', isPageZoomed());
+    };
+    window.visualViewport?.addEventListener('resize', syncPageZoomedClass);
+    syncPageZoomedClass();
     const gesturePoint = (e) => {
       if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (e.clientX !== 0 || e.clientY !== 0)) {
         return { x: e.clientX, y: e.clientY };
@@ -550,6 +558,10 @@ export class BoardUI {
     document.addEventListener(
       'gesturestart',
       (e) => {
+        if (isPageZoomed()) {
+          this.safariGesture = null;
+          return;
+        }
         e.preventDefault();
         if (!this.viewportEl.contains(e.target)) return;
         this._stopMomentum();
@@ -564,6 +576,10 @@ export class BoardUI {
     document.addEventListener(
       'gesturechange',
       (e) => {
+        if (isPageZoomed()) {
+          this.safariGesture = null;
+          return;
+        }
         e.preventDefault();
         const g = this.safariGesture;
         if (!g || !Number.isFinite(e.scale)) return;
