@@ -37,22 +37,36 @@ export class ReplayMode {
       clearInterval(this.replay.timer);
       this.replay.timer = null;
     }
-    if (!state && gameId) state = (await getArchivedGame(gameId).catch(() => null))?.state || null;
+    if (!state && gameId) {
+      const cached = Array.isArray(this._archivedGamesCache)
+        ? this._archivedGamesCache.find((e) => e?.gameId === gameId)?.state
+        : null;
+      state = cached || (await getArchivedGame(gameId).catch(() => null))?.state || null;
+    }
     if (this._replayReqId !== reqId) return false;
+    let openedLoadingSheet = false;
     if (!state && (replayId || (roomId && gameId))) {
       if (!navigator.onLine) {
         this.showToast('Connect to load this replay');
         return false;
       }
+      // Show the replay modal immediately with a loading indicator while fetching from the server
+      this.replayScores.replaceChildren();
+      this.replayCaption.replaceChildren(h('span', 'spinner'), ' Loading replay…');
+      this.replayShareBtn.classList.add('hidden');
+      this.replayModal.classList.remove('hidden');
+      openedLoadingSheet = true;
       const fetched = replayId ? await fetchReplay(replayId) : await fetchArchivedGame(roomId, gameId);
       if (this._replayReqId !== reqId) return false;
       if (fetched && validateGameState(fetched) && fetched.status === 'finished') state = fetched;
     }
     if (!state || (!validateGameState(state) && !validatePlayerView(state)) || state.status !== 'finished') {
+      if (openedLoadingSheet) this.replayModal.classList.add('hidden');
       this.showToast('Replay not found');
       return false;
     }
     if (!isReviewable(state.history)) {
+      if (openedLoadingSheet) this.replayModal.classList.add('hidden');
       this.showToast('Replay not available for this game');
       return false;
     }
@@ -173,11 +187,22 @@ export class ReplayMode {
 
   async _shareReplay() {
     const r = this.replay;
-    if (!r?.roomId && !r?.replayId) return;
+    if ((!r?.roomId && !r?.replayId) || this._shareReplayBusy) return;
     if (!r.replayId) {
-      r.replayId = navigator.onLine ? await createReplayLink(r.roomId, r.state.gameId) : null;
+      if (!navigator.onLine) {
+        this.showToast('Connect to share this replay');
+        return;
+      }
+      this._shareReplayBusy = true;
+      this.replayShareBtn?.classList.add('btn-busy');
+      try {
+        r.replayId = await createReplayLink(r.roomId, r.state.gameId);
+      } finally {
+        this._shareReplayBusy = false;
+        this.replayShareBtn?.classList.remove('btn-busy');
+      }
       if (!r.replayId) {
-        this.showToast(navigator.onLine ? 'Could not make a replay link' : 'Connect to share this replay');
+        this.showToast('Could not make a replay link');
         return;
       }
     }

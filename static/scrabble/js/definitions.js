@@ -120,6 +120,15 @@ async function fetchFromWiktionary(lower) {
 }
 
 /**
+ * Synchronously return a cached definition if already fetched (enables 0ms render with no loading flash).
+ */
+export function getCachedDefinition(word) {
+  const upper = String(word || '').trim().toUpperCase();
+  if (!upper || !defCache.has(upper)) return null;
+  return defCache.get(upper);
+}
+
+/**
  * Fetch and cache definition for an English Scrabble word.
  * Transient network/5xx errors are not cached so retrying once back online succeeds.
  */

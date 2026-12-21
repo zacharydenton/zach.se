@@ -4,9 +4,39 @@ import { MIN_BAG_FOR_SWAP } from '../constants.js';
 import { lexiconOf, lexiconLabel } from '../lexicons.js';
 import { AI_DIFFICULTIES } from '../ai.js';
 import { pointsPerTurn } from '../analysis.js';
-import { extractWordsAtCell, fetchDefinition } from '../definitions.js';
+import { extractWordsAtCell, fetchDefinition, getCachedDefinition } from '../definitions.js';
 import { fetchPushPlayers, fetchGlobalHiscores } from '../cloud-room.js';
 import { h } from './util.js';
+
+const HISCORES_CACHE_KEY = 'zach_scrabble_hiscores_cache_v1';
+
+function readCachedHiscores() {
+  try {
+    const raw = localStorage.getItem(HISCORES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedHiscores(data) {
+  try {
+    localStorage.setItem(HISCORES_CACHE_KEY, JSON.stringify(data));
+  } catch { /* ignore */ }
+}
+
+function skeletonRows(count = 4) {
+  return Array.from({ length: count }, () =>
+    h(
+      'div',
+      'skeleton-row',
+      h('span', 'skeleton-line w-60'),
+      h('span', 'skeleton-line w-25')
+    )
+  );
+}
 
 export class Modals {
   _inspectBoardCell(row, col) {
@@ -36,13 +66,7 @@ export class Modals {
     selectWord(0);
   }
 
-  async _loadDefinitionIntoSheet(word) {
-    const reqId = ++this.defRequestId;
-    this.defBody.innerHTML = '<span class="def-muted">…</span>';
-
-    const res = await fetchDefinition(word);
-    if (reqId !== this.defRequestId) return;
-
+  _renderDefinitionResult(word, res) {
     this.defBody.innerHTML = '';
     if (!res || res.meanings.length === 0) {
       const dict = this._dictionary();
@@ -77,6 +101,34 @@ export class Modals {
       block.appendChild(ul);
       this.defBody.appendChild(block);
     }
+  }
+
+  async _loadDefinitionIntoSheet(word) {
+    const reqId = ++this.defRequestId;
+    const cached = getCachedDefinition(word);
+    if (cached) {
+      this._renderDefinitionResult(word, cached);
+      return;
+    }
+
+    // Immediate local validity + animated shimmer lines while fetching definition
+    const dict = this._dictionary();
+    const valid = dict.isLoaded() && dict.isValidWord(word);
+    const parts = [];
+    if (valid) {
+      parts.push(h('div', 'def-phonetic', `Valid ${lexiconLabel(lexiconOf(this.view))} word`));
+    }
+    parts.push(
+      h('div', 'skeleton-stack',
+        h('span', 'skeleton-line w-85'),
+        h('span', 'skeleton-line w-65'),
+        h('span', 'skeleton-line w-45'))
+    );
+    this.defBody.replaceChildren(...parts);
+
+    const res = await fetchDefinition(word);
+    if (reqId !== this.defRequestId) return;
+    this._renderDefinitionResult(word, res);
   }
 
   _closeDefModal() {
@@ -254,15 +306,26 @@ export class Modals {
   }
 
   async _openHiscoresModal() {
-    this.hiscoresBody.innerHTML = '<span class="def-muted">…</span>';
+    const reqId = (this._hiscoresReqId = (this._hiscoresReqId || 0) + 1);
+    if (!this.hiscoresData) {
+      const cached = readCachedHiscores();
+      if (cached) this.hiscoresData = cached;
+    }
     this.hiscoresModal.classList.remove('hidden');
+    if (this.hiscoresData) {
+      this._renderHiscoresBody();
+    } else {
+      this.hiscoresBody.replaceChildren(...skeletonRows(5));
+    }
     try {
       const [scores, pushPlayers] = await Promise.all([
         fetchGlobalHiscores(),
-        fetchPushPlayers().catch(() => []),
+        fetchPushPlayers().catch(() => this.pushPlayers || []),
       ]);
+      if (this._hiscoresReqId !== reqId) return;
       this.hiscoresData = scores;
       this.pushPlayers = pushPlayers;
+      writeCachedHiscores(scores);
       if (
         this.hiscoresTab === 'players' &&
         (this.hiscoresData.players?.length || 0) === 0 &&
@@ -277,7 +340,10 @@ export class Modals {
       }
       this._renderHiscoresBody();
     } catch {
-      this.hiscoresBody.innerHTML = '<span class="def-muted">Unable to load scores.</span>';
+      if (this._hiscoresReqId !== reqId) return;
+      if (!this.hiscoresData) {
+        this.hiscoresBody.replaceChildren(h('span', 'def-muted', 'Unable to load scores.'));
+      }
     }
   }
 

@@ -66,6 +66,9 @@ export class Insights {
     if (this.hintState?.key !== key) {
       this.hintState = { key, step: 0, best: null };
       this.hintBtn.disabled = true;
+      const thinkingToast = setTimeout(() => {
+        if (this.hintState?.key === key && !this.hintState.best) this.showToast('Finding best move…');
+      }, 120);
       try {
         const moves = await findBestMoves(this.view.board, this.view.myRack, lexiconOf(this.view), 1);
         const curKey = this.view ? `${this.view.gameId}:${this.view.seq}:${this.view.myIndex}` : null;
@@ -78,6 +81,7 @@ export class Insights {
         }
         return;
       } finally {
+        clearTimeout(thinkingToast);
         this.hintBtn.disabled = false;
       }
       if (!this.view) return;
@@ -105,37 +109,54 @@ export class Insights {
   async _renderHistoryLink() {
     if (!this.lobbyHistoryBtn) return;
     try {
-      const recent = await listArchivedGames(1);
-      this.lobbyHistoryBtn.classList.toggle('hidden', recent.length === 0);
+      const entries = await listArchivedGames(60);
+      this._archivedGamesCache = entries;
+      this.lobbyHistoryBtn.classList.toggle('hidden', entries.length === 0);
     } catch {
       this.lobbyHistoryBtn.classList.add('hidden');
     }
   }
 
+  _renderPastGamesList(entries) {
+    const reviewable = (entries || []).filter((e) => e?.state && isReviewable(e.state.history));
+    if (reviewable.length === 0) {
+      this.historyModalList.replaceChildren(h('span', 'def-muted', 'Finish a game to analyse and replay it here.'));
+      return;
+    }
+    const activeRoom = !this.isLocalGame && this.roomId ? this.roomId.toUpperCase() : null;
+    // If opened during a rematch in an online room, float earlier games from this room first
+    const sorted = activeRoom
+      ? [
+          ...reviewable.filter((e) => String(e.state.roomId || '').toUpperCase() === activeRoom),
+          ...reviewable.filter((e) => String(e.state.roomId || '').toUpperCase() !== activeRoom),
+        ]
+      : reviewable;
+    this.historyModalList.replaceChildren(...sorted.map((entry) => this._pastGameRow(entry, activeRoom)));
+  }
+
   async _openPastGamesModal() {
     if (!this.historyModal || !this.historyModalList) return;
+    const reqId = (this._historyModalReqId = (this._historyModalReqId || 0) + 1);
     this.menuModal?.classList.add('hidden');
     this.settingsModal?.classList.add('hidden');
-    this.historyModalList.replaceChildren(h('span', 'def-muted', 'Loading…'));
+    if (Array.isArray(this._archivedGamesCache)) {
+      this._renderPastGamesList(this._archivedGamesCache);
+    } else {
+      this.historyModalList.replaceChildren(
+        ...Array.from({ length: 4 }, () => h('div', 'skeleton-row', h('span', 'skeleton-line w-60'), h('span', 'skeleton-line w-25')))
+      );
+    }
     this.historyModal.classList.remove('hidden');
     try {
       const entries = await listArchivedGames(60);
-      const reviewable = entries.filter((e) => e?.state && isReviewable(e.state.history));
-      if (reviewable.length === 0) {
-        this.historyModalList.replaceChildren(h('span', 'def-muted', 'Finish a game to analyse and replay it here.'));
-        return;
-      }
-      const activeRoom = !this.isLocalGame && this.roomId ? this.roomId.toUpperCase() : null;
-      // If opened during a rematch in an online room, float earlier games from this room first
-      const sorted = activeRoom
-        ? [
-            ...reviewable.filter((e) => String(e.state.roomId || '').toUpperCase() === activeRoom),
-            ...reviewable.filter((e) => String(e.state.roomId || '').toUpperCase() !== activeRoom),
-          ]
-        : reviewable;
-      this.historyModalList.replaceChildren(...sorted.map((entry) => this._pastGameRow(entry, activeRoom)));
+      if (this._historyModalReqId !== reqId) return;
+      this._archivedGamesCache = entries;
+      this._renderPastGamesList(entries);
     } catch {
-      this.historyModalList.replaceChildren(h('span', 'def-muted', 'Could not load past games.'));
+      if (this._historyModalReqId !== reqId) return;
+      if (!Array.isArray(this._archivedGamesCache)) {
+        this.historyModalList.replaceChildren(h('span', 'def-muted', 'Could not load past games.'));
+      }
     }
   }
 
@@ -170,7 +191,7 @@ export class Insights {
       'Review'
     );
     reviewBtn.type = 'button';
-    reviewBtn.addEventListener('click', () => this._openReview(entry.gameId));
+    reviewBtn.addEventListener('click', () => this._openReview(entry.gameId, entry));
 
     const replayBtn = h(
       'button',
@@ -200,9 +221,14 @@ export class Insights {
   }
 
   // ---------- Post-game review ----------
-  async _openReview(gameId = this.view?.gameId) {
+  async _openReview(gameId = this.view?.gameId, prefetchedEntry = null) {
     if (!gameId) return;
-    let entry = await getArchivedGame(gameId).catch(() => null);
+    let entry = prefetchedEntry
+      || (Array.isArray(this._archivedGamesCache) ? this._archivedGamesCache.find((e) => e?.gameId === gameId) : null)
+      || null;
+    if (!entry && this.canonicalState?.gameId !== gameId && this.view?.gameId !== gameId) {
+      entry = await getArchivedGame(gameId).catch(() => null);
+    }
     const state = entry?.state || (this.canonicalState?.gameId === gameId ? this.canonicalState : this.view);
     if (!state || state.gameId !== gameId) return;
     if (!isReviewable(state.history)) {
@@ -229,8 +255,22 @@ export class Insights {
     this._renderReviewTabs();
 
     if (!this.review.turns) {
-      this.reviewList.replaceChildren(h('div', 'review-progress', h('div', 'review-progress-bar')));
-      this.reviewSummary.replaceChildren(h('span', 'muted', 'Analysing…'));
+      // Check IndexedDB once for a saved review if we opened directly from the active game-over modal
+      if (!entry) {
+        const stored = await getArchivedGame(gameId).catch(() => null);
+        if (this.review?.gameId !== gameId) return;
+        if (stored?.review?.length) {
+          this.review.turns = stored.review;
+          this.review.hintsUsed = Math.max(stored.hintsUsed || 0, this.review.hintsUsed);
+          this._renderReview();
+          return;
+        }
+      }
+      this.reviewList.replaceChildren(
+        h('div', 'review-progress', h('div', 'review-progress-bar')),
+        ...Array.from({ length: 4 }, () => h('div', 'skeleton-row', h('span', 'skeleton-line w-60'), h('span', 'skeleton-line w-25')))
+      );
+      this.reviewSummary.replaceChildren(h('span', 'muted', 'Analysing moves…'));
       this.reviewBoard.render(boardsFromHistory(state.history).final);
       try {
         const turns = await reviewHistory(state.history, lexiconOf(state), (done, total) => {
@@ -239,6 +279,10 @@ export class Insights {
         });
         if (this.review?.gameId !== gameId) return;
         this.review.turns = turns;
+        if (Array.isArray(this._archivedGamesCache)) {
+          const cached = this._archivedGamesCache.find((e) => e?.gameId === gameId);
+          if (cached) cached.review = turns;
+        }
         updateArchivedGame(gameId, { review: turns }).catch(() => {});
       } catch {
         this.reviewSummary.replaceChildren(h('span', 'muted', 'Could not analyse this game'));

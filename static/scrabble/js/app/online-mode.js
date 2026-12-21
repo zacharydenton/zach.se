@@ -181,6 +181,11 @@ export class OnlineMode {
       clearTimeout(this.syncRetryTimer);
       this.syncRetryTimer = null;
     }
+    if (this._syncChipDelayTimer) {
+      clearTimeout(this._syncChipDelayTimer);
+      this._syncChipDelayTimer = null;
+    }
+    this._syncChipStartedAt = 0;
     this._clearFallbackTimers();
     this._rejectSyncWaiters();
     if (this.room) {
@@ -349,14 +354,32 @@ export class OnlineMode {
       label = pendingCount ? `Offline · ${pendingCount} unsent` : 'Offline';
       level = 'offline';
     } else if (pendingCount && this.syncInFlight) {
-      label = 'Syncing…';
-      level = 'syncing';
+      // Only surface "Syncing…" if upload exceeds 400ms so fast optimistic moves never flicker
+      if (!this._syncChipStartedAt) this._syncChipStartedAt = Date.now();
+      const elapsed = Date.now() - this._syncChipStartedAt;
+      if (elapsed >= 400) {
+        label = 'Syncing…';
+        level = 'syncing';
+      } else if (!this._syncChipDelayTimer) {
+        this._syncChipDelayTimer = setTimeout(() => {
+          this._syncChipDelayTimer = null;
+          this._renderSyncChip();
+        }, 400 - elapsed);
+      }
     } else if (pendingCount) {
       label = `Retry sync (${pendingCount})`;
       level = 'offline';
     } else if (wsState !== 'connected' && this.wsGraceDone) {
       label = 'Reconnecting…';
       level = 'syncing';
+    }
+
+    if (!(pendingCount && this.syncInFlight)) {
+      this._syncChipStartedAt = 0;
+      if (this._syncChipDelayTimer) {
+        clearTimeout(this._syncChipDelayTimer);
+        this._syncChipDelayTimer = null;
+      }
     }
 
     chip.classList.toggle('hidden', !label);
@@ -562,6 +585,11 @@ export class OnlineMode {
       clearTimeout(this.syncRetryTimer);
       this.syncRetryTimer = null;
     }
+    if (this._syncChipDelayTimer) {
+      clearTimeout(this._syncChipDelayTimer);
+      this._syncChipDelayTimer = null;
+    }
+    this._syncChipStartedAt = 0;
 
     const job = this.outbox;
     const sentCount = job.actions.length;

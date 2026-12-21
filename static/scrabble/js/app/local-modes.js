@@ -13,6 +13,7 @@ export class LocalModes {
       clearTimeout(this.aiTimer);
       this.aiTimer = null;
     }
+    this.hudP1?.classList.remove('ai-thinking');
   }
 
   _startVsAi({ name, mode = 'auto', difficulty = 'medium', resumeState = null, resumeSeries = null }) {
@@ -131,10 +132,11 @@ export class LocalModes {
     this._clearAiTimer();
     if (!this.isAiGame || !this.canonicalState) return;
     if (this.canonicalState.status !== 'playing' || this.canonicalState.turn !== 1) return;
+    this.hudP1?.classList.add('ai-thinking');
     this.aiTimer = setTimeout(() => {
       this.aiTimer = null;
       this._runAiTurn();
-    }, 650);
+    }, 400);
   }
 
   async _runAiTurn() {
@@ -201,6 +203,7 @@ export class LocalModes {
     if (!res?.ok) {
       res = applyPass(state, 1);
     }
+    this.hudP1?.classList.remove('ai-thinking');
     if (res?.ok) {
       this._commitLocalState(res.state);
     }

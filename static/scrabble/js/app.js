@@ -478,8 +478,8 @@ class ScrabbleApp {
       this.menuModal.classList.add('hidden');
       this._openHiscoresModal();
     });
-    this.menuPingBtn?.addEventListener('click', () => this._pingCurrentOpponent('nudge'));
-    this.gameoverPingBtn?.addEventListener('click', () => this._pingCurrentOpponent('rematch'));
+    this.menuPingBtn?.addEventListener('click', () => this._pingCurrentOpponent('nudge', this.menuPingBtn));
+    this.gameoverPingBtn?.addEventListener('click', () => this._pingCurrentOpponent('rematch', this.gameoverPingBtn));
     this.hiscoresCloseBtn?.addEventListener('click', () => this.hiscoresModal.classList.add('hidden'));
     this.hiscoresModal?.addEventListener('click', (e) => {
       if (e.target === this.hiscoresModal) this.hiscoresModal.classList.add('hidden');
@@ -1121,7 +1121,7 @@ class ScrabbleApp {
     if (!view?.gameId || this.archivedGameIds.has(view.gameId)) return;
     this.archivedGameIds.add(view.gameId);
     const state = this.canonicalState?.gameId === view.gameId ? this.canonicalState : view;
-    archiveGame({
+    const record = {
       gameId: view.gameId,
       state: structuredClone(state),
       role: this.role,
@@ -1129,7 +1129,12 @@ class ScrabbleApp {
       lexicon: lexiconOf(state),
       finishedAt: Date.now(),
       hintsUsed: this.hintsUsed.get(view.gameId) || 0,
-    })
+    };
+    if (Array.isArray(this._archivedGamesCache)) {
+      this._archivedGamesCache = [record, ...this._archivedGamesCache.filter((e) => e?.gameId !== view.gameId)];
+    }
+    this.lobbyHistoryBtn?.classList.remove('hidden');
+    archiveGame(record)
       .then(() => this.aiDifficulty === 'matched' && this._loadPlayerLevel())
       .catch(() => {});
   }
