@@ -29,20 +29,23 @@ export class SoundFX {
 
   play(kind) {
     if (kind === 'place') navigator.vibrate?.(10);
-    else if (kind === 'submit') navigator.vibrate?.([14, 24, 14]);
+    else if (kind === 'submit') navigator.vibrate?.([12, 22, 14]);
+    else if (kind === 'bingo') navigator.vibrate?.([14, 22, 14, 22, 24]);
+    else if (kind === 'error') navigator.vibrate?.([18, 28, 18]);
 
     const ctx = this._ensureCtx();
     if (!ctx || ctx.state !== 'running') return;
 
     const now = ctx.currentTime;
     if (kind === 'place' || kind === 'select') {
+      // Crisp wooden click transient + warm low body
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(kind === 'place' ? 420 : 540, now);
-      osc.frequency.exponentialRampToValueAtTime(180, now + 0.045);
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+      osc.frequency.setValueAtTime(kind === 'place' ? 390 : 520, now);
+      osc.frequency.exponentialRampToValueAtTime(kind === 'place' ? 145 : 210, now + 0.042);
+      gain.gain.setValueAtTime(kind === 'place' ? 0.095 : 0.065, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.046);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now);
@@ -52,26 +55,52 @@ export class SoundFX {
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(300, now);
-      osc.frequency.exponentialRampToValueAtTime(200, now + 0.04);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.04);
       gain.gain.setValueAtTime(0.05, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 0.05);
+    } else if (kind === 'error') {
+      [210, 165].forEach((freq, idx) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(freq, now + idx * 0.075);
+        g.gain.setValueAtTime(0.07, now + idx * 0.075);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.075 + 0.09);
+        o.connect(g);
+        g.connect(ctx.destination);
+        o.start(now + idx * 0.075);
+        o.stop(now + idx * 0.075 + 0.1);
+      });
+    } else if (kind === 'bingo') {
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(freq, now + idx * 0.075);
+        g.gain.setValueAtTime(0.075, now + idx * 0.075);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.075 + 0.26);
+        o.connect(g);
+        g.connect(ctx.destination);
+        o.start(now + idx * 0.075);
+        o.stop(now + idx * 0.075 + 0.28);
+      });
     } else if (kind === 'submit' || kind === 'turn') {
       const notes = kind === 'submit' ? [523.25, 659.25] : [440, 587.33];
       notes.forEach((freq, idx) => {
         const o = ctx.createOscillator();
         const g = ctx.createGain();
         o.type = 'sine';
-        o.frequency.setValueAtTime(freq, now + idx * 0.09);
-        g.gain.setValueAtTime(0.07, now + idx * 0.09);
-        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.22);
+        o.frequency.setValueAtTime(freq, now + idx * 0.085);
+        g.gain.setValueAtTime(0.07, now + idx * 0.085);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.22);
         o.connect(g);
         g.connect(ctx.destination);
-        o.start(now + idx * 0.09);
-        o.stop(now + idx * 0.09 + 0.24);
+        o.start(now + idx * 0.085);
+        o.stop(now + idx * 0.085 + 0.24);
       });
     }
   }

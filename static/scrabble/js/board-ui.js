@@ -305,6 +305,7 @@ export class BoardUI {
       this.lastMoveFocus = { row: mid.row, col: mid.col };
     }
 
+    const hadRack = this.myRack.length > 0;
     const incomingById = new Map(view.myRack.map((t) => [t.id, t]));
     const kept = [];
     for (const old of this.myRack) {
@@ -313,10 +314,13 @@ export class BoardUI {
         incomingById.delete(old.id);
       }
     }
+    const freshIds = new Set();
     for (const added of incomingById.values()) {
       kept.push(added);
+      if (hadRack) freshIds.add(added.id);
     }
     this.myRack = kept;
+    this._freshRackIds = freshIds;
 
     const rackIds = new Set(this.myRack.map((t) => t.id));
     this.pending = this.pending.filter(
@@ -328,6 +332,7 @@ export class BoardUI {
 
     this.renderBoard();
     this.renderRack();
+    this._freshRackIds = null;
     this.onPendingChange?.(this.pending);
   }
 
@@ -362,20 +367,36 @@ export class BoardUI {
   }
 
   /**
-   * Animate a floating +score burst above the played word and settle-pop newly committed tiles.
+   * Gently shake pending tiles on the board when a move is invalid.
+   */
+  shakePending() {
+    for (const p of this.pending) {
+      const tileEl = this.cellEls[p.row]?.[p.col]?.querySelector('.board-tile.is-pending');
+      if (!tileEl) continue;
+      tileEl.classList.remove('invalid-shake');
+      void tileEl.offsetWidth;
+      tileEl.classList.add('invalid-shake');
+    }
+  }
+
+  /**
+   * Animate a staggered tile settle-wave across the played word and a floating +score burst above it.
    */
   animatePlayFeedback({ placements = [], score = 0, isBingo = false, isMine = true } = {}) {
-    if (!score || !Array.isArray(placements) || placements.length === 0) return;
+    if (!Array.isArray(placements) || placements.length === 0) return;
 
+    // Sort placements in reading order (left-to-right or top-to-bottom) for a crisp tile wave
+    const ordered = placements.slice().sort((a, b) => (a.row - b.row) || (a.col - b.col));
     const vpRect = this.viewportEl.getBoundingClientRect();
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
 
-    for (const p of placements) {
+    ordered.forEach((p, idx) => {
       const cellEl = this.cellEls[p.row]?.[p.col];
-      if (!cellEl) continue;
+      if (!cellEl) return;
       const tileEl = cellEl.querySelector('.board-tile');
       if (tileEl) {
         tileEl.classList.remove('just-committed');
+        tileEl.style.animationDelay = `${Math.min(idx * 36, 220)}ms`;
         void tileEl.offsetWidth;
         tileEl.classList.add('just-committed');
       }
@@ -384,9 +405,9 @@ export class BoardUI {
       maxX = Math.max(maxX, r.right);
       minY = Math.min(minY, r.top);
       maxY = Math.max(maxY, r.bottom);
-    }
+    });
 
-    if (!Number.isFinite(minX)) return;
+    if (!score || !Number.isFinite(minX)) return;
 
     // Position burst centered above the word, clamped safely inside viewport
     let cx = (minX + maxX) / 2 - vpRect.left;
@@ -400,7 +421,7 @@ export class BoardUI {
     el.style.left = `${cx}px`;
     el.style.top = `${cy}px`;
     this.viewportEl.appendChild(el);
-    setTimeout(() => el.remove(), 1200);
+    setTimeout(() => el.remove(), 1250);
   }
 
   _pendingAt(row, col) {
@@ -496,15 +517,23 @@ export class BoardUI {
     this.rackEl.innerHTML = '';
     if (available.length === 0) return;
 
+    const freshIds = this._freshRackIds;
+    let freshIdx = 0;
     const frag = document.createDocumentFragment();
     for (const tile of available) {
+      const isFresh = Boolean(freshIds && freshIds.has(tile.id));
       const el = document.createElement('div');
       el.className =
         'rack-tile' +
         (tile.isBlank ? ' is-blank-tile' : '') +
         (this.selectedRackTileId === tile.id ? ' selected' : '') +
         (draggingRackId === tile.id ? ' dragging-source' : '') +
-        (animatePop ? ' shuffle-pop' : '');
+        (animatePop ? ' shuffle-pop' : '') +
+        (isFresh ? ' tile-draw' : '');
+      if (isFresh) {
+        el.style.animationDelay = `${Math.min(freshIdx * 35, 210)}ms`;
+        freshIdx += 1;
+      }
       el.dataset.tileId = tile.id;
       setTileFace(el, tile.isBlank ? '?' : tile.letter, tile.isBlank ? '' : tile.points, 'rack-pts');
       frag.appendChild(el);
@@ -1260,6 +1289,12 @@ export class BoardUI {
       }
       this.onTileSound?.('place');
       this.renderBoard();
+      const placedEl = this.cellEls[row]?.[col]?.querySelector('.board-tile.is-pending');
+      if (placedEl) {
+        placedEl.classList.remove('just-placed');
+        void placedEl.offsetWidth;
+        placedEl.classList.add('just-placed');
+      }
       this.renderRack();
       this.onPendingChange?.(this.pending);
     };

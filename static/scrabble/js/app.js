@@ -165,6 +165,8 @@ class ScrabbleApp {
     this.gameScreen = document.getElementById('game-screen');
     this.hudP0 = document.getElementById('hud-p0');
     this.hudP1 = document.getElementById('hud-p1');
+    this.hudP0Presence = document.getElementById('hud-p0-presence');
+    this.hudP1Presence = document.getElementById('hud-p1-presence');
     this.hudP0Name = document.getElementById('hud-p0-name');
     this.hudP1Name = document.getElementById('hud-p1-name');
     this.hudP0Score = document.getElementById('hud-p0-score');
@@ -668,6 +670,7 @@ class ScrabbleApp {
   _renderCallState(st) {
     const oppName = this.view ? this.view.players[1 - this.view.myIndex]?.name : 'Opponent';
     this.callBtn.classList.toggle('in-call', st !== 'idle');
+    this._renderPresenceUi();
 
     this.incomingCallPill.classList.toggle('hidden', st !== 'incoming');
     if (st === 'incoming') {
@@ -984,13 +987,21 @@ class ScrabbleApp {
       logRejectedWords(res.invalidWords);
     }
     if (!res.ok) {
-      if (!silent) this.showToast(res.error);
+      if (!silent) {
+        if (type === 'ACTION_PLAY') {
+          this.boardUI?.shakePending();
+          this.sound.play('error');
+        }
+        this.showToast(res.error);
+      }
       return res;
     }
 
     if (!silent) {
       this.boardUI.clearPending();
-      if (type === 'ACTION_PLAY') this.sound.play('submit');
+      if (type === 'ACTION_PLAY') {
+        this.sound.play(res.state?.lastMove?.isBingo ? 'bingo' : 'submit');
+      }
     }
 
     if (this.isLocalGame) {
@@ -1002,12 +1013,43 @@ class ScrabbleApp {
     return res;
   }
 
-  _submitPlay() {
+  async _submitPlay() {
     if (!this._isMyTurn()) return;
     const pending = this.boardUI.getPendingPlacements();
     if (pending.length === 0) return;
     if (this.localKind === 'puzzle') {
       this._submitPuzzle(pending);
+      return;
+    }
+
+    // If the word list is still decompressing on a cold start, wait cleanly and auto-submit
+    const needsDict = this.canonicalState && this.canonicalState.mode !== 'challenge';
+    if (needsDict && !this._dictionary().isLoaded()) {
+      const seqBefore = this.canonicalState.seq;
+      const gameIdBefore = this.canonicalState.gameId;
+      const lex = lexiconOf(this.canonicalState);
+      this.btnPlay.disabled = true;
+      this.btnPlay.classList.add('btn-busy');
+      this.showToast('Loading word list…');
+      try {
+        await getDictionary(lex);
+      } catch {
+        this.showToast('Could not load word list');
+        return;
+      } finally {
+        this.btnPlay.classList.remove('btn-busy');
+        this._updateMovePill(this.boardUI.getPendingPlacements());
+      }
+      if (!this._isMyTurn() || this.canonicalState?.gameId !== gameIdBefore || this.canonicalState?.seq !== seqBefore) return;
+      const stillPending = this.boardUI.getPendingPlacements();
+      if (stillPending.length === 0) return;
+      const placements = stillPending.map((p) => ({
+        row: p.row,
+        col: p.col,
+        tileId: p.tile.id,
+        assignedLetter: p.tile.isBlank ? p.tile.assignedLetter : undefined,
+      }));
+      this._applyLocalAction('ACTION_PLAY', { placements });
       return;
     }
 
@@ -1088,16 +1130,23 @@ class ScrabbleApp {
     this.hudP1.classList.toggle('active-turn', playing && view.turn === 1);
     this.hudP0.classList.toggle('waiting-turn', playing && view.turn !== 0);
     this.hudP1.classList.toggle('waiting-turn', playing && view.turn !== 1);
+    this._renderPresenceUi();
 
     this.boardUI.setGameState(view);
 
-    if (isFreshUpdate && view.lastMove?.type === 'play' && view.lastMove.score > 0) {
+    if (isFreshUpdate && view.lastMove?.type === 'play' && Array.isArray(view.lastMove.placements) && view.lastMove.placements.length > 0) {
       this.boardUI.animatePlayFeedback({
-        placements: view.lastMove.placements || [],
-        score: view.lastMove.score,
+        placements: view.lastMove.placements,
+        score: view.lastMove.score || 0,
         isBingo: view.lastMove.isBingo,
         isMine: view.lastMove.playerIndex === view.myIndex,
       });
+    } else if (isFreshUpdate && !this.isLocalGame && view.lastMove && view.lastMove.playerIndex !== view.myIndex) {
+      if (view.lastMove.type === 'swap') {
+        this.showToast(`${view.lastMove.playerName} swapped ${view.lastMove.count || 'tiles'}`);
+      } else if (view.lastMove.type === 'pass') {
+        this.showToast(`${view.lastMove.playerName} passed`);
+      }
     }
 
     this._updateChallengePill();
@@ -1158,6 +1207,7 @@ class ScrabbleApp {
   }
 
   _updateMovePill(pending) {
+    this._syncPlacingActivity?.(pending.length);
     if (!this.view || pending.length === 0) {
       this.movePill.classList.add('hidden');
       this.btnPlay.disabled = true;

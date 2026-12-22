@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='clay'||t==='slate')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='clay'?'#181513':t==='slate'?'#151618':'#171614'):(t==='clay'?'#faf7f2':t==='slate'?'#f7f7f4':'#faf8f4');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=52">
+  <link rel="stylesheet" href="css/style.css?v=53">
 </head>
 <body>
   <!-- Solid fixed strip at the top edge: iOS 26 hides its scroll-edge top gradient only when a
@@ -202,6 +202,7 @@
       <header class="game-hud">
         <div id="hud-p0" class="player-pill">
           <span class="turn-dot"></span>
+          <span class="presence-dot hidden" id="hud-p0-presence" aria-hidden="true"></span>
           <span class="player-name" id="hud-p0-name">P1</span>
           <span class="player-score" id="hud-p0-score">0</span>
         </div>
@@ -209,6 +210,7 @@
         <div id="hud-p1" class="player-pill">
           <span class="player-score" id="hud-p1-score">0</span>
           <span class="player-name" id="hud-p1-name">P2</span>
+          <span class="presence-dot hidden" id="hud-p1-presence" aria-hidden="true"></span>
           <span class="turn-dot"></span>
         </div>
 
@@ -683,6 +685,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=52"></script>
+  <script type="module" src="js/app.js?v=53"></script>
 </body>
 </html>

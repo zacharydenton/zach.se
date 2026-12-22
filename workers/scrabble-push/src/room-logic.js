@@ -20,6 +20,22 @@ export function safePlayerKey(rawName) {
   return key;
 }
 
+/**
+ * Filter peer-to-peer WebSocket RELAY payloads:
+ * - CALL_* signals pass through for WebRTC call setup
+ * - ACTIVITY signals are stripped down to a strictly binary { placing: boolean } pulse (never leaks tiles/coords)
+ * - Anything else is rejected (returns null)
+ */
+export function sanitizeRelayData(data) {
+  if (!data || typeof data !== 'object' || typeof data.type !== 'string') return null;
+  if (data.type.startsWith('CALL_')) return data;
+  if (data.type === 'ACTIVITY') {
+    const placing = Boolean(data.payload?.placing ?? data.placing);
+    return { type: 'ACTIVITY', payload: { placing } };
+  }
+  return null;
+}
+
 export function isAllowedOrigin(origin, allowedOriginsCsv = 'https://zach.se') {
   if (!origin || typeof origin !== 'string') return false;
   const allowed = String(allowedOriginsCsv || 'https://zach.se')

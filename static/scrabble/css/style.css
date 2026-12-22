@@ -1460,6 +1460,66 @@ button:focus-visible {
   animation: ripplePulse 1.35s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
+.presence-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: transform 160ms ease, opacity 160ms ease, background-color 160ms ease;
+}
+
+.presence-dot.live {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.presence-dot.away {
+  background: transparent;
+  border: 1.5px solid var(--muted);
+  opacity: 0.7;
+}
+
+.presence-dot.arrived {
+  animation: presencePop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes presencePop {
+  0% { transform: scale(0.3); opacity: 0; }
+  60% { transform: scale(1.45); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.presence-dot.placing::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  opacity: 0;
+  animation: ripplePulse 1.3s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.player-pill.opponent-placing {
+  border-color: var(--accent);
+}
+
+.hud-icon-btn {
+  position: relative;
+}
+
+.hud-icon-btn.peer-live::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
 .player-name {
   font-size: 15px;
   font-weight: 600;
@@ -1695,14 +1755,35 @@ button:focus-visible {
   box-shadow: inset 0 -2px 0 var(--accent-soft);
 }
 
+.board-tile.just-placed {
+  animation: tileLand 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes tileLand {
+  0% { transform: scale(1.13) translateY(-2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+.board-tile.invalid-shake {
+  animation: tileShake 260ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes tileShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  45% { transform: translateX(3px); }
+  70% { transform: translateX(-2px); }
+  85% { transform: translateX(1.5px); }
+}
+
 .board-tile.just-committed {
-  animation: tileCommit 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: tileCommit 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes tileCommit {
-  0% { transform: scale(1.12); }
-  55% { transform: scale(0.96); }
-  100% { transform: scale(1); }
+  0% { transform: scale(1.14) translateY(-2px); }
+  55% { transform: scale(0.95) translateY(0); }
+  100% { transform: scale(1) translateY(0); }
 }
 
 .score-burst {
@@ -2160,6 +2241,15 @@ button:focus-visible {
 @keyframes shufflePop {
   0% { transform: scale(0.88) translateY(3px); opacity: 0.6; }
   100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+
+.rack-tile.tile-draw {
+  animation: tileDraw 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tileDraw {
+  0% { transform: translateY(10px) scale(0.86); opacity: 0; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
 }
 
 .rack-tile .rack-pts {
@@ -3042,7 +3132,13 @@ button.bag-chip::after { content: ' ›'; }
   .btn-busy,
   .ping-chip.pinging,
   .player-pill.ai-thinking .turn-dot,
-  .player-pill.ai-thinking .turn-dot::after {
+  .player-pill.ai-thinking .turn-dot::after,
+  .presence-dot.arrived,
+  .presence-dot.placing::after,
+  .board-tile.just-placed,
+  .board-tile.invalid-shake,
+  .board-tile.just-committed,
+  .rack-tile.tile-draw {
     animation: none !important;
   }
 }

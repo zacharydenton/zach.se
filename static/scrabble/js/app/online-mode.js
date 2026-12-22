@@ -157,7 +157,10 @@ export class OnlineMode {
     if (clearSaved) this._clearSavedMatch(key);
     this.roomId = null;
     this.opponentPresence = 'offline';
+    this._clearOpponentPlacing();
+    this._lastSentPlacing = false;
     this.roomSeries = null;
+    this._renderPresenceUi();
     this._setUrlRoom(null);
     this.gameScreen.classList.add('hidden');
     this.lobbyUI.show();
@@ -187,11 +190,14 @@ export class OnlineMode {
     }
     this._syncChipStartedAt = 0;
     this._clearFallbackTimers();
+    this._clearOpponentPlacing();
+    this._lastSentPlacing = false;
     this._rejectSyncWaiters();
     if (this.room) {
       this.room.destroy();
       this.room = null;
     }
+    this._renderPresenceUi();
     this._renderSyncChip();
   }
 
@@ -246,7 +252,11 @@ export class OnlineMode {
         this._renderSyncChip();
       },
       onPresence: (presence) => {
-        this.opponentPresence = presence?.[1 - this.myIndex] || 'offline';
+        const next = presence?.[1 - this.myIndex] || 'offline';
+        const prev = this.opponentPresence;
+        this.opponentPresence = next;
+        if (next !== 'present') this._clearOpponentPlacing();
+        this._renderPresenceUi(prev !== 'present' && next === 'present');
       },
       onSeries: (series) => {
         this.roomSeries = this._sanitizeSeries(series);
@@ -266,6 +276,8 @@ export class OnlineMode {
       onRelay: (msg) => {
         if (msg?.type && msg.type.startsWith('CALL_')) {
           this.call?.handleSignal(msg.type, msg.payload);
+        } else if (msg?.type === 'ACTIVITY') {
+          this._handleOpponentActivity(Boolean(msg.payload?.placing ?? msg.placing));
         }
       },
     });
@@ -533,7 +545,84 @@ export class OnlineMode {
     this._applySyncedState(serverState);
   }
 
+  _clearOpponentPlacing() {
+    this.opponentPlacing = false;
+    if (this._opponentPlacingTimer) {
+      clearTimeout(this._opponentPlacingTimer);
+      this._opponentPlacingTimer = null;
+    }
+  }
+
+  _handleOpponentActivity(placing) {
+    if (this.isLocalGame || !this.roomId) return;
+    if (this._opponentPlacingTimer) {
+      clearTimeout(this._opponentPlacingTimer);
+      this._opponentPlacingTimer = null;
+    }
+    this.opponentPlacing = Boolean(placing) && this.opponentPresence === 'present';
+    if (this.opponentPlacing) {
+      // Safety auto-clear so a dropped packet can never leave the opponent stuck "placing"
+      this._opponentPlacingTimer = setTimeout(() => {
+        this._opponentPlacingTimer = null;
+        this.opponentPlacing = false;
+        this._renderPresenceUi();
+      }, 14000);
+    }
+    this._renderPresenceUi();
+  }
+
+  _syncPlacingActivity(pendingCount) {
+    if (this.isLocalGame || !this.room || this.room.state !== 'connected') {
+      this._lastSentPlacing = false;
+      return;
+    }
+    const placing = pendingCount > 0 && this._isMyTurn();
+    if (placing === Boolean(this._lastSentPlacing)) return;
+    this._lastSentPlacing = placing;
+    this.room.send('ACTIVITY', { placing });
+  }
+
+  _renderPresenceUi(justArrived = false) {
+    const pills = [this.hudP0, this.hudP1];
+    const dots = [this.hudP0Presence, this.hudP1Presence];
+    const online = Boolean(this.roomId && !this.isLocalGame);
+    const oppIdx = online ? (1 - this.myIndex) : -1;
+    const status = online ? (this.opponentPresence || 'offline') : 'offline';
+    const placing = online && Boolean(this.opponentPlacing) && status === 'present' &&
+      this.view?.status === 'playing' && this.view?.turn === oppIdx;
+
+    for (let i = 0; i < 2; i++) {
+      const dot = dots[i];
+      const pill = pills[i];
+      if (!dot || !pill) continue;
+      const isOpp = i === oppIdx;
+      const show = isOpp && (status === 'present' || status === 'away');
+      dot.classList.toggle('hidden', !show);
+      dot.classList.toggle('live', isOpp && status === 'present');
+      dot.classList.toggle('away', isOpp && status === 'away');
+      dot.classList.toggle('placing', isOpp && placing);
+      pill.classList.toggle('opponent-placing', isOpp && placing);
+      if (isOpp && justArrived && status === 'present') {
+        dot.classList.remove('arrived');
+        void dot.offsetWidth;
+        dot.classList.add('arrived');
+      }
+      if (isOpp && show) {
+        const oppName = this.view?.players?.[oppIdx]?.name || 'Opponent';
+        pill.title = placing
+          ? `${oppName} is placing tiles…`
+          : status === 'present'
+            ? `${oppName} is in the room`
+            : `${oppName} is away`;
+      } else {
+        pill.removeAttribute('title');
+      }
+    }
+    this.callBtn?.classList.toggle('peer-live', online && status === 'present' && this.call?.state === 'idle');
+  }
+
   _applySyncedState(state) {
+    this._clearOpponentPlacing();
     this.canonicalState = state;
     this.rematchRequested = false;
     this._presentOnlineState();

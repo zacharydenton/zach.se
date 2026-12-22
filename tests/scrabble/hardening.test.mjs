@@ -674,3 +674,18 @@ test('low-latency moves: WS MOVE fast-path, HTTP compact fallback, and CORS pref
     else globalThis.WebSocket = origWS;
   }
 });
+
+test('presence & move activity: sanitizeRelayData strips extra ACTIVITY fields and blocks unknown relays', async () => {
+  const { sanitizeRelayData } = await import('../../workers/scrabble-push/src/room-logic.js');
+  assert.deepEqual(
+    sanitizeRelayData({ type: 'ACTIVITY', payload: { placing: true, letters: 'QUIZ', row: 7 } }),
+    { type: 'ACTIVITY', payload: { placing: true } },
+    'strips any extra fields so opponent never sees tile counts, letters, or positions'
+  );
+  assert.deepEqual(
+    sanitizeRelayData({ type: 'ACTIVITY', payload: { placing: false } }),
+    { type: 'ACTIVITY', payload: { placing: false } }
+  );
+  assert.equal(sanitizeRelayData({ type: 'ARBITRARY', payload: {} }), null);
+  assert.ok(sanitizeRelayData({ type: 'CALL_OFFER', payload: { sdp: 'v=0' } }));
+});

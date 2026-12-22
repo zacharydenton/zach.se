@@ -16,6 +16,7 @@ import {
   corsHeaders,
   isAllowedOrigin,
   safePlayerKey,
+  sanitizeRelayData,
   buildNotificationPayload,
   updateRoomSeries,
   formatPublicRoomSeries,
@@ -1147,13 +1148,16 @@ export class ScrabbleRoom extends DurableObject {
 
     if (rawLen > MAX_WS_MESSAGE_BYTES) return;
 
-    // Relay peer call signals (CALL_*) directly to the other player
-    if (msg.type === 'RELAY' && typeof msg.data?.type === 'string' && msg.data.type.startsWith('CALL_')) {
-      this._broadcast(
-        { type: 'RELAY', from: att.playerIndex, data: msg.data },
-        ws,
-        1 - att.playerIndex
-      );
+    // Relay peer call signals (CALL_*) and binary board-activity pulses (ACTIVITY) directly to the other player
+    if (msg.type === 'RELAY') {
+      const clean = sanitizeRelayData(msg.data);
+      if (clean) {
+        this._broadcast(
+          { type: 'RELAY', from: att.playerIndex, data: clean },
+          ws,
+          1 - att.playerIndex
+        );
+      }
     }
   }
 
