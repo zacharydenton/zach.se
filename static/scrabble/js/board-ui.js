@@ -61,6 +61,7 @@ export class BoardUI {
     gridEl,
     rackEl,
     ghostEl,
+    loupeEl,
     zoomToggleBtn,
     onPendingChange,
     onRequestBlankLetter,
@@ -73,6 +74,7 @@ export class BoardUI {
     this.gridEl = gridEl;
     this.rackEl = rackEl;
     this.ghostEl = ghostEl;
+    this.loupeEl = loupeEl || null;
     this.zoomToggleBtn = zoomToggleBtn;
 
     this.onPendingChange = onPendingChange;
@@ -107,11 +109,87 @@ export class BoardUI {
     this.drag = null;
     this.dragRaf = null;
     this.hoverPreview = null; // { row, col, el }
+    this._loupeCells = [];
+    this._loupeKey = null;
+    this._autoZoomedForCursor = false;
 
     this.cellEls = [];
     this._buildGrid();
+    this._buildLoupe();
     this._bindEvents();
     this._setupResizeObserver();
+  }
+
+  _buildLoupe() {
+    if (!this.loupeEl) return;
+    this.loupeEl.innerHTML = '';
+    this._loupeCells = [];
+    for (let i = 0; i < 9; i++) {
+      const c = document.createElement('div');
+      c.className = 'loupe-cell' + (i === 4 ? ' loupe-center' : '');
+      this.loupeEl.appendChild(c);
+      this._loupeCells.push(c);
+    }
+  }
+
+  _updateLoupe(row, col, gx, gy, tile, isValid) {
+    if (!this.loupeEl || this._loupeCells.length !== 9) return;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const lx = Math.max(72, Math.min(vw - 72, gx));
+    const ly = Math.max(82, gy - 98);
+    this.loupeEl.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
+    this.loupeEl.classList.remove('hidden');
+    this.loupeEl.classList.toggle('over-valid', isValid);
+
+    const key = `${row},${col},${tile.id},${isValid ? 1 : 0}`;
+    if (this._loupeKey === key) return;
+    this._loupeKey = key;
+
+    const dragSrc = this.drag?.source === 'board' ? { row: this.drag.fromRow, col: this.drag.fromCol } : null;
+    let idx = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const el = this._loupeCells[idx++];
+        const r = row + dr;
+        const c = col + dc;
+        const isCenter = dr === 0 && dc === 0;
+        el.className = 'loupe-cell' + (isCenter ? ' loupe-center' : '');
+        el.textContent = '';
+
+        if (r < 0 || r >= BOARD_SIZE || c < 0 || c >= BOARD_SIZE) {
+          el.classList.add('loupe-oob');
+          continue;
+        }
+        const prem = getPremium(r, c);
+        if (prem) el.classList.add(`prem-${prem}`);
+
+        if (isCenter && isValid) {
+          el.classList.add('loupe-preview');
+          el.textContent = tile.isBlank ? (tile.assignedLetter || '?') : tile.letter;
+          continue;
+        }
+
+        const committed = this.board?.[r]?.[c];
+        const pendingItem =
+          !(dragSrc && dragSrc.row === r && dragSrc.col === c) ? this._pendingAt(r, c) : null;
+        if (committed) {
+          el.classList.add('loupe-tile');
+          el.textContent = committed.isBlank ? (committed.assignedLetter || '?') : committed.letter;
+        } else if (pendingItem) {
+          el.classList.add('loupe-tile', 'loupe-pending');
+          el.textContent = pendingItem.tile.isBlank ? (pendingItem.tile.assignedLetter || '?') : pendingItem.tile.letter;
+        } else if (prem) {
+          el.textContent = PREMIUM_LABELS[prem];
+        }
+      }
+    }
+  }
+
+  _hideLoupe() {
+    if (!this.loupeEl) return;
+    this.loupeEl.classList.add('hidden');
+    this.loupeEl.classList.remove('over-valid');
+    this._loupeKey = null;
   }
 
   _buildGrid() {
@@ -236,6 +314,7 @@ export class BoardUI {
   resetZoom(animate = true) {
     this._stopMomentum();
     this._resetGestureState();
+    this._autoZoomedForCursor = false;
     this.scale = 1;
     this._clampTransform();
     this._applyTransform(animate);
@@ -247,6 +326,7 @@ export class BoardUI {
   toggleZoom() {
     this._stopMomentum();
     this._resetGestureState();
+    this._autoZoomedForCursor = false;
     if (this.scale >= 1.35) {
       this.resetZoom(true);
       return;
@@ -345,6 +425,9 @@ export class BoardUI {
     this.pending = [];
     this.selectedRackTileId = null;
     this.cursor = null;
+    if (this._autoZoomedForCursor) {
+      this.resetZoom(true);
+    }
     this.renderBoard();
     this.renderRack();
     this.onPendingChange?.(this.pending);
@@ -694,6 +777,7 @@ export class BoardUI {
 
     // Pinch-zoom start
     if (this.pointers.size === 2) {
+      this._autoZoomedForCursor = false;
       this._cancelDrag();
       const [p1, p2] = [...this.pointers.values()];
       this.pinchStart = {
@@ -876,15 +960,28 @@ export class BoardUI {
         }
       }
 
-      // Target cell directly under tile center
+      // Target cell directly under tile center (open squares OR another pending tile for drop-to-swap)
       const cell = this._cellFromClientPoint(gx, gy);
       const ignorePos = d.source === 'board' ? { row: d.fromRow, col: d.fromCol } : null;
-      const isValidCell = Boolean(cell && !this._isOccupied(cell.row, cell.col, ignorePos));
+      const otherPending = cell
+        ? this._pendingAt(cell.row, cell.col)
+        : null;
+      const canSwapPending = Boolean(
+        otherPending && !(ignorePos && ignorePos.row === cell.row && ignorePos.col === cell.col)
+      );
+      const isValidCell = Boolean(cell && (!this._isOccupied(cell.row, cell.col, ignorePos) || canSwapPending));
 
       if (isValidCell) {
         this._setHoverPreview(cell.row, cell.col, d.tile);
       } else {
         this._clearHoverPreview();
+      }
+
+      // Floating 3x3 precision magnifier loupe when touch-dragging on a 1x board
+      if (this.loupeEl && d.isTouch && this.scale < 1.35 && cell) {
+        this._updateLoupe(cell.row, cell.col, gx, gy, d.tile, isValidCell);
+      } else {
+        this._hideLoupe();
       }
 
       // Position ghost 1:1 on GPU compositor
@@ -895,7 +992,7 @@ export class BoardUI {
       // Live rack reordering while dragging horizontally inside rack area
       if (d.source === 'rack' && !cell) {
         const rackRect = this.rackEl.getBoundingClientRect();
-        if (d.curY >= rackRect.top - 14 && d.curY <= rackRect.bottom + 24) {
+        if (d.curY >= rackRect.top - 24 && d.curY <= rackRect.bottom + 32) {
           this._liveReorderRack(d.tile.id, d.curX);
         }
       }
@@ -982,6 +1079,7 @@ export class BoardUI {
         this.pan.moved = true;
       }
       if (this.pan.moved && this.scale > 1.02) {
+        this._autoZoomedForCursor = false;
         e.preventDefault();
         const now = performance.now();
         const dt = Math.max(8, now - this.pan.lastTime);
@@ -1122,6 +1220,7 @@ export class BoardUI {
     }
     this.drag.sourceEl?.classList.remove('pressed', 'dragging-source');
     this._clearHoverPreview();
+    this._hideLoupe();
     this._hideGhostImmediate();
     this.drag = null;
     this.renderBoard();
@@ -1133,6 +1232,7 @@ export class BoardUI {
       clearTimeout(this.ghostReturnTimer);
       this.ghostReturnTimer = null;
     }
+    this._hideLoupe();
     this.ghostEl.classList.add('hidden');
     this.ghostEl.classList.remove('returning', 'over-valid');
   }
@@ -1153,20 +1253,41 @@ export class BoardUI {
   }
 
   _finishTileDrop(drag, targetCell, clientX, clientY) {
+    this._hideLoupe();
     const rackRect = this.rackEl.getBoundingClientRect();
     const droppedOnRack = clientY >= rackRect.top - 28;
 
-    // 1. Valid board cell drop
+    // 1. Valid board cell drop (including drop-to-swap onto another pending tile)
     if (targetCell) {
       this._hideGhostImmediate();
+      const targetPending = this._pendingAt(targetCell.row, targetCell.col);
+
       if (drag.source === 'board') {
         if (targetCell.row === drag.fromRow && targetCell.col === drag.fromCol) {
           this.renderBoard();
           return;
         }
+        if (targetPending) {
+          // Swap the two pending board tiles directly
+          const srcPending = this._pendingAt(drag.fromRow, drag.fromCol);
+          if (srcPending) {
+            srcPending.row = targetCell.row;
+            srcPending.col = targetCell.col;
+            targetPending.row = drag.fromRow;
+            targetPending.col = drag.fromCol;
+            this.onTileSound?.('place', this.pending.length);
+            this.renderBoard();
+            this.renderRack();
+            this.onPendingChange?.(this.pending);
+            return;
+          }
+        }
         this.pending = this.pending.filter(
           (p) => !(p.row === drag.fromRow && p.col === drag.fromCol)
         );
+      } else if (targetPending) {
+        // Rack tile dropped onto a pending tile: swap the old pending tile back to the rack
+        this.pending = this.pending.filter((p) => p !== targetPending);
       }
       this._placeTileAt(drag.tile, targetCell.row, targetCell.col, false);
       return;
@@ -1176,6 +1297,16 @@ export class BoardUI {
     if (drag.source === 'board' && droppedOnRack) {
       this._hideGhostImmediate();
       this._removePendingTile(drag.fromRow, drag.fromCol, clientX);
+      return;
+    }
+
+    // 2b. Rack tile reordered and released in the rack zone -> snap cleanly with no bounce-back flash
+    if (drag.source === 'rack' && droppedOnRack) {
+      this._hideGhostImmediate();
+      this._liveReorderRack(drag.tile.id, clientX);
+      this.onTileSound?.('select');
+      this.renderRack();
+      this.onRackReorder?.(this.myRack);
       return;
     }
 
@@ -1290,6 +1421,7 @@ export class BoardUI {
 
     if (isDoubleTap) {
       this.lastTap.time = 0;
+      this._autoZoomedForCursor = false;
       if (this.cursor) {
         this.cursor = null;
         this.renderBoard();
@@ -1308,13 +1440,24 @@ export class BoardUI {
           this.cursor = { row, col, dir: 'V' };
         } else {
           this.cursor = null;
+          if (this._autoZoomedForCursor && this.pending.length === 0) {
+            this.resetZoom(true);
+          }
         }
       } else {
         this.cursor = { row, col, dir: 'H' };
+        // Gentle tap-to-type auto-zoom on narrow screens when zoomed out at 1x
+        if (this.scale < 1.25 && this.boardSize < 460) {
+          this._zoomAt(1.65, clientX, clientY, true);
+          this._autoZoomedForCursor = true;
+        }
       }
       this.renderBoard();
     } else {
       this.cursor = null;
+      if (this._autoZoomedForCursor && this.pending.length === 0) {
+        this.resetZoom(true);
+      }
       this.renderBoard();
     }
   }
@@ -1346,7 +1489,7 @@ export class BoardUI {
       if (advanceCursor && this.cursor) {
         this._advanceCursor(row, col, this.cursor.dir);
       }
-      this.onTileSound?.('place');
+      this.onTileSound?.('place', this.pending.length);
       this.renderBoard();
       const placedEl = this.cellEls[row]?.[col]?.querySelector('.board-tile.is-pending');
       if (placedEl) {

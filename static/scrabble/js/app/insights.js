@@ -221,7 +221,7 @@ export class Insights {
   }
 
   // ---------- Post-game review ----------
-  async _openReview(gameId = this.view?.gameId, prefetchedEntry = null) {
+  async _openReview(gameId = this.view?.gameId, prefetchedEntry = null, jumpTurnIndex = null) {
     if (!gameId) return;
     const reqId = (this._reviewReqId = (this._reviewReqId || 0) + 1);
     let entry = prefetchedEntry
@@ -240,7 +240,19 @@ export class Insights {
     const myIndex = entry?.myIndex ?? this.view?.myIndex ?? 0;
     const hintsUsed = Math.max(entry?.hintsUsed || 0, this.hintsUsed.get(gameId) || 0);
     const boards = boardsFromHistory(state.history);
-    this.review = { reqId, gameId, state, boards, turns: entry?.review || null, player: myIndex, myIndex, hintsUsed, selected: null, show: 'played' };
+    const hasJump = Number.isInteger(jumpTurnIndex);
+    this.review = {
+      reqId,
+      gameId,
+      state,
+      boards,
+      turns: entry?.review || null,
+      player: myIndex,
+      myIndex,
+      hintsUsed,
+      selected: hasJump ? jumpTurnIndex : null,
+      show: hasJump ? 'best' : 'played',
+    };
     if (!this.reviewBoard) {
       this.reviewBoard = createMiniBoard(this.reviewBoardWrap);
       this.reviewLegend.addEventListener('click', (e) => {

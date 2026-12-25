@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='clay'||t==='slate')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='clay'?'#181513':t==='slate'?'#151618':'#171614'):(t==='clay'?'#faf7f2':t==='slate'?'#f7f7f4':'#faf8f4');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=54">
+  <link rel="stylesheet" href="css/style.css?v=55">
 </head>
 <body>
   <!-- Solid fixed strip at the top edge: iOS 26 hides its scroll-edge top gradient only when a
@@ -218,6 +218,10 @@
         <div class="hud-actions">
           <button id="sync-chip" class="sync-chip hidden" type="button" aria-live="polite" title="Connection status — tap to retry"></button>
           <span id="timer-chip" class="timer-chip hidden" role="timer"></span>
+          <button id="hud-bag-btn" class="hud-bag-btn hidden" type="button" aria-label="Tiles left in bag" title="Tiles left in bag — tap for tile tracker">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 17V7h3.5a2.5 2.5 0 0 1 0 5H9m3.5 0a2.5 2.5 0 0 1 0 5H9"/></svg>
+            <span id="hud-bag-count">0</span>
+          </button>
           <button id="call-btn" class="hud-icon-btn" type="button" aria-label="Start video call">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2.5"/></svg>
           </button>
@@ -283,6 +287,17 @@
             </button>
           </div>
 
+          <!-- Opponent Last-Move Chip + 1-tap Reactions -->
+          <div id="last-move-chip" class="last-move-chip hidden" role="status" aria-live="polite">
+            <button id="last-move-btn" class="last-move-btn" type="button"></button>
+            <div id="last-move-reactions" class="last-move-reactions hidden" role="group" aria-label="React to move">
+              <button type="button" class="react-btn" data-emoji="🔥" aria-label="Fire reaction">🔥</button>
+              <button type="button" class="react-btn" data-emoji="🤯" aria-label="Mind blown reaction">🤯</button>
+              <button type="button" class="react-btn" data-emoji="👏" aria-label="Clap reaction">👏</button>
+              <button type="button" class="react-btn" data-emoji="😤" aria-label="Huff reaction">😤</button>
+            </div>
+          </div>
+
           <!-- Floating Play / Recall Pill (only visible while pending tiles are on board — no score spoiler) -->
           <div id="move-pill" class="move-pill hidden">
             <button id="btn-recall" class="pill-text-btn" type="button">
@@ -302,13 +317,16 @@
         </div>
       </section>
 
-      <!-- Minimal Single-Row Dock: Shuffle Icon on Left + 7-Tile Rack -->
+      <!-- Minimal Single-Row Dock: Shuffle (Left) + 7-Tile Rack + One-Handed Menu (Right) -->
       <footer class="controls-dock">
         <div class="dock-row">
           <button id="btn-shuffle" class="dock-icon-btn" type="button" aria-label="Shuffle rack">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
           </button>
           <div id="rack" class="tile-rack" role="group" aria-label="Tile rack"></div>
+          <button id="btn-dock-menu" class="dock-icon-btn" type="button" aria-label="Game menu">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+          </button>
         </div>
       </footer>
 
@@ -322,8 +340,9 @@
       </div>
     </div>
 
-    <!-- ==================== FLOATING DRAG GHOST ==================== -->
+    <!-- ==================== FLOATING DRAG GHOST & LOUPE ==================== -->
     <div id="drag-ghost" class="drag-ghost hidden" aria-hidden="true"></div>
+    <div id="drag-loupe" class="drag-loupe hidden" aria-hidden="true"></div>
 
     <!-- ==================== TOAST ==================== -->
     <div id="toast" class="toast hidden" role="alert"></div>
@@ -431,6 +450,7 @@
       <div class="modal-sheet">
         <div id="gameover-scores" class="gameover-scores"></div>
         <div id="gameover-series" class="gameover-series hidden"></div>
+        <button id="gameover-insight" class="gameover-insight hidden" type="button"></button>
         <div class="modal-icon-row">
           <button id="gameover-lobby-btn" class="btn btn-secondary" type="button">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -449,6 +469,10 @@
           <button id="replay-btn" class="text-link" type="button">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
             Replay
+          </button>
+          <button id="gameover-share-img-btn" class="text-link" type="button">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            Share card
           </button>
           <button id="gameover-ping-btn" class="text-link" type="button">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
@@ -686,6 +710,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=54"></script>
+  <script type="module" src="js/app.js?v=55"></script>
 </body>
 </html>

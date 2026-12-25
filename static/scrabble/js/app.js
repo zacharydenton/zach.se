@@ -179,8 +179,17 @@ class ScrabbleApp {
     this.hudP1Name = document.getElementById('hud-p1-name');
     this.hudP0Score = document.getElementById('hud-p0-score');
     this.hudP1Score = document.getElementById('hud-p1-score');
+    this.hudBagBtn = document.getElementById('hud-bag-btn');
+    this.hudBagCount = document.getElementById('hud-bag-count');
     this.callBtn = document.getElementById('call-btn');
     this.menuBtn = document.getElementById('menu-btn');
+    this.dockMenuBtn = document.getElementById('btn-dock-menu');
+
+    // Last-move async replay chip & 1-tap play reactions
+    this.lastMoveChip = document.getElementById('last-move-chip');
+    this.lastMoveBtn = document.getElementById('last-move-btn');
+    this.lastMoveReactions = document.getElementById('last-move-reactions');
+    this.lastMoveReactBtns = [...document.querySelectorAll('#last-move-reactions .react-btn')];
 
     // Call UI
     this.incomingCallPill = document.getElementById('incoming-call-pill');
@@ -318,6 +327,8 @@ class ScrabbleApp {
     this.gameoverModal = document.getElementById('gameover-modal');
     this.gameoverScores = document.getElementById('gameover-scores');
     this.gameoverSeries = document.getElementById('gameover-series');
+    this.gameoverInsight = document.getElementById('gameover-insight');
+    this.gameoverShareImgBtn = document.getElementById('gameover-share-img-btn');
     this.rematchBtn = document.getElementById('rematch-btn');
     this.gameoverPingBtn = document.getElementById('gameover-ping-btn');
     this.gameoverLobbyBtn = document.getElementById('gameover-lobby-btn');
@@ -393,6 +404,27 @@ class ScrabbleApp {
       this.menuModal.classList.add('hidden');
       this._openTracker();
     });
+    this.hudBagBtn?.addEventListener('click', () => this._openTracker());
+    this.dockMenuBtn?.addEventListener('click', () => this._openMenuModal());
+    this.lastMoveBtn?.addEventListener('click', () => {
+      const lm = this.view?.lastMove;
+      this._hideLastMoveChip();
+      if (lm?.type === 'play' && Array.isArray(lm.placements) && lm.placements[0]) {
+        this._inspectBoardCell(lm.placements[0].row, lm.placements[0].col);
+      }
+    });
+    for (const btn of this.lastMoveReactBtns) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._sendReaction(btn.dataset.emoji);
+      });
+    }
+    this.gameoverInsight?.addEventListener('click', () => {
+      const jumpRaw = this.gameoverInsight.dataset.jumpTurn;
+      const jump = jumpRaw !== '' && Number.isInteger(Number(jumpRaw)) ? Number(jumpRaw) : null;
+      this._openReview(this.view?.gameId, null, jump);
+    });
+    this.gameoverShareImgBtn?.addEventListener('click', () => this._shareGameOverImage());
     document.getElementById('tracker-close-btn').addEventListener('click', () => this.trackerModal.classList.add('hidden'));
     document.getElementById('review-btn').addEventListener('click', () => this._openReview());
     document.getElementById('review-close-btn').addEventListener('click', () => this._closeReview());
@@ -598,10 +630,11 @@ class ScrabbleApp {
       gridEl: document.getElementById('board-grid'),
       rackEl: document.getElementById('rack'),
       ghostEl: document.getElementById('drag-ghost'),
+      loupeEl: document.getElementById('drag-loupe'),
       zoomToggleBtn: document.getElementById('zoom-toggle-btn'),
       onPendingChange: (pending) => this._updateMovePill(pending),
       onRequestBlankLetter: (_tile, callbacks) => this._openBlankModal(callbacks),
-      onTileSound: (kind) => this.sound.play(kind),
+      onTileSound: (kind, step) => this.sound.play(kind, step),
       onInspectCell: (r, c) => this._inspectBoardCell(r, c),
     });
 
@@ -691,6 +724,7 @@ class ScrabbleApp {
 
     this.incomingCallPill.classList.toggle('hidden', st !== 'incoming');
     if (st === 'incoming') {
+      this._hideLastMoveChip();
       this.incomingCallName.textContent = oppName;
       this.sound.play('turn');
     }
@@ -845,6 +879,7 @@ class ScrabbleApp {
     this._reviewReqId = (this._reviewReqId || 0) + 1;
     this._studyReqId = (this._studyReqId || 0) + 1;
     this._hiscoresReqId = (this._hiscoresReqId || 0) + 1;
+    this._gameoverInsightReqId = (this._gameoverInsightReqId || 0) + 1;
     this.defRequestId = (this.defRequestId || 0) + 1;
     if (this.blankCallbacks) {
       const cbs = this.blankCallbacks;
@@ -942,6 +977,7 @@ class ScrabbleApp {
     this._closeLan();
     this._clearAiTimer();
     this._hidePassShield();
+    this._hideLastMoveChip();
     this._closeAllModals();
     this._cancelScoreAnimation(this.hudP0Score);
     this._cancelScoreAnimation(this.hudP1Score);
@@ -1220,28 +1256,32 @@ class ScrabbleApp {
     this.hudP1.classList.toggle('active-turn', playing && view.turn === 1);
     this.hudP0.classList.toggle('waiting-turn', playing && view.turn !== 0);
     this.hudP1.classList.toggle('waiting-turn', playing && view.turn !== 1);
+    this._renderHudBagChip(view);
     this._renderPresenceUi();
 
     this.boardUI.setGameState(view);
 
-    if (isFreshUpdate && view.lastMove?.type === 'play' && Array.isArray(view.lastMove.placements) && view.lastMove.placements.length > 0) {
+    const isUnseenOpponentMove = this._checkAndMarkUnseenOpponentMove(view);
+    const shouldAnimateMove = isFreshUpdate || isUnseenOpponentMove;
+
+    if (shouldAnimateMove && view.lastMove?.type === 'play' && Array.isArray(view.lastMove.placements) && view.lastMove.placements.length > 0) {
       this.boardUI.animatePlayFeedback({
         placements: view.lastMove.placements,
         score: view.lastMove.score || 0,
         isBingo: view.lastMove.isBingo,
         isMine: view.lastMove.playerIndex === view.myIndex,
       });
-    } else if (isFreshUpdate && !this.isLocalGame && view.lastMove && view.lastMove.playerIndex !== view.myIndex) {
-      if (view.lastMove.type === 'swap') {
-        this.showToast(`${view.lastMove.playerName} swapped ${view.lastMove.count || 'tiles'}`);
-      } else if (view.lastMove.type === 'pass') {
-        this.showToast(`${view.lastMove.playerName} passed`);
-      }
     }
 
     this._updateChallengePill();
     this._updateMovePill(this.boardUI.getPendingPlacements());
     this._updateHintButton();
+
+    if (shouldAnimateMove && view.status === 'playing' && view.lastMove && view.lastMove.playerIndex !== view.myIndex && this.localKind !== 'passplay') {
+      this._showLastMoveChip(view);
+    } else if (isFreshUpdate && view.lastMove?.playerIndex === view.myIndex) {
+      this._hideLastMoveChip();
+    }
 
     if (isNewTurnForMe) {
       this.sound.play('turn');
@@ -1303,6 +1343,7 @@ class ScrabbleApp {
 
   _updateMovePill(pending) {
     this._syncPlacingActivity?.(pending.length);
+    if (pending.length > 0) this._hideLastMoveChip();
     if (!this.view || pending.length === 0) {
       this.movePill.classList.add('hidden');
       this.btnPlay.disabled = true;
@@ -1311,6 +1352,94 @@ class ScrabbleApp {
 
     this.movePill.classList.remove('hidden');
     this.btnPlay.disabled = !this._isMyTurn();
+  }
+
+  _renderHudBagChip(view) {
+    if (!this.hudBagBtn || !this.hudBagCount) return;
+    const show = Boolean(view && this.localKind !== 'puzzle');
+    this.hudBagBtn.classList.toggle('hidden', !show);
+    if (!show) return;
+    const n = view.bagCount ?? 0;
+    this.hudBagCount.textContent = String(n);
+    this.hudBagBtn.classList.toggle('low', n > 0 && n < 7);
+    this.hudBagBtn.classList.toggle('empty', n === 0);
+    this.hudBagBtn.setAttribute('aria-label', `${n} tiles left in bag — open tile tracker`);
+  }
+
+  _checkAndMarkUnseenOpponentMove(view) {
+    if (!view?.gameId || !view.lastMove || this.localKind === 'passplay' || this.localKind === 'puzzle') return false;
+    const SEEN_KEY = 'zach_scrabble_seen_moves_v1';
+    let map = {};
+    try {
+      const raw = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}');
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) map = raw;
+    } catch { /* ignore */ }
+    const prevSeen = Number(map[view.gameId] || 0);
+    const unseenOpp = view.lastMove.playerIndex !== view.myIndex && view.seq > prevSeen;
+    if (view.seq > prevSeen) {
+      map[view.gameId] = view.seq;
+      const entries = Object.entries(map).slice(-50);
+      try { localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(entries))); } catch { /* ignore */ }
+    }
+    return unseenOpp;
+  }
+
+  _showLastMoveChip(view) {
+    if (!this.lastMoveChip || !this.lastMoveBtn) return;
+    // Never overlap the Challenge pill or incoming call pill
+    if (!this.challengePill.classList.contains('hidden') || !this.incomingCallPill.classList.contains('hidden')) {
+      this._hideLastMoveChip();
+      return;
+    }
+    const lm = view.lastMove;
+    if (!lm) return;
+    let label = '';
+    if (lm.type === 'play' && Array.isArray(lm.words) && lm.words[0]) {
+      label = `${lm.playerName} played ${lm.words[0]} +${lm.score || 0}`;
+    } else if (lm.type === 'swap') {
+      label = `${lm.playerName} swapped ${lm.count || 'tiles'}`;
+    } else if (lm.type === 'pass') {
+      label = `${lm.playerName} passed`;
+    } else {
+      return;
+    }
+    this.lastMoveBtn.textContent = label;
+    const canReact = Boolean(!this.isLocalGame && this.roomId && lm.type === 'play');
+    this.lastMoveReactions?.classList.toggle('hidden', !canReact);
+    this.lastMoveChip.classList.remove('hidden');
+    clearTimeout(this._lastMoveChipTimer);
+    this._lastMoveChipTimer = setTimeout(() => this._hideLastMoveChip(), canReact ? 7000 : 5000);
+  }
+
+  _hideLastMoveChip() {
+    clearTimeout(this._lastMoveChipTimer);
+    this._lastMoveChipTimer = null;
+    this.lastMoveChip?.classList.add('hidden');
+  }
+
+  _sendReaction(emoji) {
+    if (!emoji || this.isLocalGame || !this.room) return;
+    this.room.send('REACTION', { emoji });
+    this._spawnReactionFloat(emoji, true);
+    this._hideLastMoveChip();
+  }
+
+  _handleIncomingReaction(emoji) {
+    if (!emoji || this.isLocalGame) return;
+    this._spawnReactionFloat(emoji, false);
+  }
+
+  _spawnReactionFloat(emoji, isMine = false) {
+    const vp = this.boardUI?.viewportEl;
+    if (!vp) return;
+    const ALLOWED = new Set(['🔥', '🤯', '👏', '😤']);
+    if (!ALLOWED.has(emoji)) return;
+    this.sound?.play('react');
+    const el = document.createElement('div');
+    el.className = 'reaction-float' + (isMine ? ' mine' : '');
+    el.textContent = emoji;
+    vp.appendChild(el);
+    setTimeout(() => el.remove(), 1250);
   }
 
   // ==================== MODALS ====================

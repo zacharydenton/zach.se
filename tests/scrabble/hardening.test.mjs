@@ -940,3 +940,101 @@ test('review fixes: board-ui pointercancel never commits drag, pinch snap-back &
   ui._onGlobalPointerUp({ pointerId: 2, clientX: 200, clientY: 180 });
   assert.equal(ui.scale, 1);
 });
+
+test('v55 mobile UX: REACTION allowlist, board drop-to-swap, tap-to-type auto-zoom, and ascending sound', async () => {
+  const { sanitizeRelayData } = await import('../../workers/scrabble-push/src/room-logic.js');
+  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
+  const { SoundFX } = await import('../../static/scrabble/js/app/sound.js');
+
+  // 1. REACTION relay allowlist
+  assert.deepEqual(
+    sanitizeRelayData({ type: 'REACTION', payload: { emoji: '🔥', extra: 'nope' } }),
+    { type: 'REACTION', payload: { emoji: '🔥' } }
+  );
+  assert.equal(sanitizeRelayData({ type: 'REACTION', payload: { emoji: '💩' } }), null);
+  assert.equal(sanitizeRelayData({ type: 'REACTION', payload: { emoji: '<script>' } }), null);
+
+  // 2. BoardUI: drop-to-swap two pending board tiles & tap-to-type auto-zoom + reset on clearPending
+  const ui = Object.create(BoardUI.prototype);
+  ui.boardSize = 360;
+  ui.scale = 1;
+  ui.tx = 0;
+  ui.ty = 0;
+  ui.pointers = new Map();
+  ui.pinchStart = null;
+  ui.pan = null;
+  ui.drag = null;
+  ui.board = Array.from({ length: 15 }, () => Array(15).fill(null));
+  ui.myRack = [
+    { id: 1, letter: 'A', points: 1, isBlank: false },
+    { id: 2, letter: 'B', points: 3, isBlank: false },
+  ];
+  ui.pending = [
+    { row: 7, col: 7, tile: ui.myRack[0] },
+    { row: 7, col: 8, tile: ui.myRack[1] },
+  ];
+  ui.lastTap = { time: 0, x: 0, y: 0 };
+  ui.momentumRaf = null;
+  ui.animTimer = null;
+  ui._autoZoomedForCursor = false;
+  ui.viewportEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: 360 }) };
+  ui.gridEl = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 360, bottom: 360, width: 360, height: 360 }) };
+  ui.rackEl = { getBoundingClientRect: () => ({ left: 0, top: 420, right: 360, bottom: 480 }) };
+  ui.canvasEl = { style: {}, classList: { add() {}, remove() {} } };
+  ui.ghostEl = { style: {}, classList: { add() {}, remove() {} } };
+  ui.loupeEl = null;
+  ui.zoomToggleBtn = null;
+  ui.renderBoard = () => {};
+  ui.renderRack = () => {};
+  const sounds = [];
+  ui.onTileSound = (k, step) => sounds.push([k, step]);
+
+  // Drag pending tile (7,7) onto pending tile (7,8) -> swaps positions
+  ui._finishTileDrop(
+    { source: 'board', fromRow: 7, fromCol: 7, tile: ui.myRack[0] },
+    { row: 7, col: 8 },
+    180,
+    180
+  );
+  assert.equal(ui._pendingAt(7, 8).tile.id, 1);
+  assert.equal(ui._pendingAt(7, 7).tile.id, 2);
+  assert.deepEqual(sounds[0], ['place', 2]);
+
+  // Tap empty cell (5,5) at 1x -> auto-zooms to 1.65x for tap-to-type, clearPending resets back to 1x
+  ui._handleBoardCellTap(5, 5, 132, 132);
+  assert.equal(ui.scale, 1.65);
+  assert.equal(ui._autoZoomedForCursor, true);
+  ui.clearPending();
+  assert.equal(ui.scale, 1);
+  assert.equal(ui._autoZoomedForCursor, false);
+
+  // 3. SoundFX ascending pitch across steps 1..7 + react sound
+  const freqs = [];
+  const fakeCtx = {
+    state: 'running',
+    currentTime: 0,
+    destination: {},
+    createOscillator: () => ({
+      type: '',
+      frequency: {
+        setValueAtTime: (f) => freqs.push(f),
+        exponentialRampToValueAtTime: () => {},
+      },
+      connect: () => {},
+      start: () => {},
+      stop: () => {},
+    }),
+    createGain: () => ({
+      gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+      connect: () => {},
+    }),
+  };
+  const sfx = new SoundFX();
+  sfx.muted = false;
+  sfx.ctx = fakeCtx;
+  for (let step = 1; step <= 7; step++) sfx.play('place', step);
+  for (let i = 1; i < freqs.length; i++) {
+    assert.ok(freqs[i] > freqs[i - 1], `step ${i + 1} pitch rises (${freqs[i - 1]} -> ${freqs[i]})`);
+  }
+  sfx.play('react');
+});

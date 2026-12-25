@@ -1,9 +1,11 @@
 // Modals methods of ScrabbleApp (mixed in by app.js; `this` is the app).
 
-import { MIN_BAG_FOR_SWAP } from '../constants.js';
+import { BOARD_SIZE, MIN_BAG_FOR_SWAP, PREMIUM, getPremium } from '../constants.js';
 import { lexiconOf, lexiconLabel } from '../lexicons.js';
 import { AI_DIFFICULTIES } from '../ai.js';
-import { pointsPerTurn } from '../analysis.js';
+import { pointsPerTurn, isReviewable, summarizeReview } from '../analysis.js';
+import { reviewHistory } from '../analysis-client.js';
+import { getArchivedGame, updateArchivedGame } from '../archive.js';
 import { extractWordsAtCell, fetchDefinition, getCachedDefinition } from '../definitions.js';
 import { fetchPushPlayers, fetchGlobalHiscores } from '../cloud-room.js';
 import { h } from './util.js';
@@ -277,8 +279,249 @@ export class Modals {
     }
 
     this._renderSeriesUi();
+    this._renderGameOverInsight(view);
     this.rematchBtn.disabled = this.rematchRequested;
     this.gameoverModal.classList.remove('hidden');
+  }
+
+  _bestWordFromHistory(history) {
+    let best = null;
+    for (const h of history || []) {
+      if (h?.type !== 'play' || !Array.isArray(h.words) || !h.words[0]) continue;
+      if (!best || (h.score || 0) > best.score) {
+        best = { word: h.words[0], score: h.score || 0, playerName: h.playerName || '' };
+      }
+    }
+    return best;
+  }
+
+  async _renderGameOverInsight(view) {
+    const el = this.gameoverInsight;
+    if (!el || !view?.gameId) return;
+    const state = this.canonicalState?.gameId === view.gameId ? this.canonicalState : view;
+    const bestWord = this._bestWordFromHistory(state.history);
+    const reviewable = isReviewable(state.history);
+
+    if (!bestWord && !reviewable) {
+      el.classList.add('hidden');
+      return;
+    }
+
+    const reqId = (this._gameoverInsightReqId = (this._gameoverInsightReqId || 0) + 1);
+    const gameId = view.gameId;
+    const myIndex = view.myIndex ?? 0;
+
+    const show = (text, jumpTurnIndex = null) => {
+      if (this._gameoverInsightReqId !== reqId) return;
+      el.textContent = text;
+      el.dataset.jumpTurn = jumpTurnIndex !== null ? String(jumpTurnIndex) : '';
+      el.classList.remove('hidden');
+    };
+
+    if (bestWord) {
+      show(`Best play: ${bestWord.word} (+${bestWord.score})${reviewable ? ' · Review →' : ''}`);
+    } else {
+      el.classList.add('hidden');
+    }
+
+    if (!reviewable) return;
+
+    const applyReview = (turns) => {
+      const sum = summarizeReview(turns, myIndex);
+      const mine = turns.filter((t) => t.playerIndex === myIndex);
+      const missedBingo = mine.find((t) => (t.hasBingo || t.best?.isBingo) && !t.played?.isBingo);
+      const biggestMiss = mine.slice().sort((a, b) => (b.lost || 0) - (a.lost || 0))[0];
+      const jump = missedBingo?.index ?? (biggestMiss?.lost > 0 ? biggestMiss.index : null);
+      const bits = [`${sum.efficiency}% efficiency`];
+      const missedBingos = Math.max(0, sum.bingosAvailable - sum.bingosFound);
+      if (missedBingos > 0) bits.push(`${missedBingos} missed bingo${missedBingos === 1 ? '' : 's'}`);
+      else if (sum.bingosFound > 0) bits.push(`${sum.bingosFound} bingo${sum.bingosFound === 1 ? '' : 's'} found`);
+      else if (bestWord) bits.push(`Best: ${bestWord.word} +${bestWord.score}`);
+      show(`${bits.join(' · ')} · Review →`, jump);
+    };
+
+    try {
+      const cached =
+        (Array.isArray(this._archivedGamesCache) && this._archivedGamesCache.find((e) => e?.gameId === gameId)?.review) ||
+        (await getArchivedGame(gameId).catch(() => null))?.review;
+      if (this._gameoverInsightReqId !== reqId) return;
+      if (Array.isArray(cached) && cached.length > 0) {
+        applyReview(cached);
+        return;
+      }
+      const turns = await reviewHistory(state.history, lexiconOf(state));
+      if (this._gameoverInsightReqId !== reqId) return;
+      if (Array.isArray(this._archivedGamesCache)) {
+        const entry = this._archivedGamesCache.find((e) => e?.gameId === gameId);
+        if (entry) entry.review = turns;
+      }
+      updateArchivedGame(gameId, { review: turns }).catch(() => {});
+      applyReview(turns);
+    } catch { /* keep synchronous best-word highlight */ }
+  }
+
+  async _shareGameOverImage() {
+    const view = this.view;
+    if (!view || view.status !== 'finished') return;
+    const state = this.canonicalState?.gameId === view.gameId ? this.canonicalState : view;
+    const cs = getComputedStyle(document.documentElement);
+    const cv = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+
+    const W = 840;
+    const H = 1030;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const roundRect = (x, y, w, h2, r) => {
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(x, y, w, h2, r) : ctx.rect(x, y, w, h2);
+    };
+
+    // Background
+    ctx.fillStyle = cv('--bg', '#faf8f4');
+    ctx.fillRect(0, 0, W, H);
+
+    // Header scores card
+    const pad = 42;
+    const cardW = W - pad * 2;
+    const [p0, p1] = view.players;
+    const winner = view.endSummary?.winnerIndex;
+    ctx.fillStyle = cv('--card', '#ffffff');
+    roundRect(pad, 38, cardW, 114, 22);
+    ctx.fill();
+    ctx.strokeStyle = cv('--border-strong', 'rgba(0,0,0,0.14)');
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const font = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif';
+    ctx.textBaseline = 'middle';
+
+    // Left player
+    ctx.fillStyle = winner === 0 ? cv('--accent', '#2b6b56') : cv('--text', '#1f1c18');
+    ctx.font = `700 30px ${font}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(p0.name, pad + 28, 78);
+    ctx.font = `800 44px ${font}`;
+    ctx.fillText(String(p0.score), pad + 28, 122);
+
+    // Center dash + lexicon
+    ctx.fillStyle = cv('--muted', '#665f56');
+    ctx.font = `600 20px ${font}`;
+    ctx.textAlign = 'center';
+    const badge = winner === null ? 'DRAW' : `${view.players[winner].name} WON`;
+    ctx.fillText(badge, W / 2, 78);
+    ctx.font = `600 18px ${font}`;
+    ctx.fillText(lexiconLabel(lexiconOf(state)), W / 2, 116);
+
+    // Right player
+    ctx.fillStyle = winner === 1 ? cv('--accent', '#2b6b56') : cv('--text', '#1f1c18');
+    ctx.font = `700 30px ${font}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(p1.name, W - pad - 28, 78);
+    ctx.font = `800 44px ${font}`;
+    ctx.fillText(String(p1.score), W - pad - 28, 122);
+
+    // 15x15 Board
+    const boardY = 176;
+    const boardPx = cardW;
+    const gap = 3;
+    const framePad = 8;
+    const cellPx = (boardPx - framePad * 2 - gap * (BOARD_SIZE - 1)) / BOARD_SIZE;
+
+    ctx.fillStyle = cv('--board-frame', '#d6cfc3');
+    roundRect(pad, boardY, boardPx, boardPx, 16);
+    ctx.fill();
+
+    const premColors = {
+      [PREMIUM.TW]: [cv('--cell-tw', '#c93f32'), cv('--cell-tw-ink', '#fff'), 'TW'],
+      [PREMIUM.DW]: [cv('--cell-dw', '#f7d4ce'), cv('--cell-dw-ink', '#8f251b'), 'DW'],
+      [PREMIUM.TL]: [cv('--cell-tl', '#2666a8'), cv('--cell-tl-ink', '#fff'), 'TL'],
+      [PREMIUM.DL]: [cv('--cell-dl', '#d1e4f6'), cv('--cell-dl-ink', '#184573'), 'DL'],
+      [PREMIUM.CENTER]: [cv('--cell-center', '#f7d4ce'), cv('--cell-center-ink', '#8f251b'), '★'],
+    };
+
+    const emptyColor = cv('--cell-empty', '#ece7de');
+    const tileBg = cv('--tile-bg', '#fffdf7');
+    const tileInk = cv('--tile-ink', '#1f1c18');
+    const tileBlank = cv('--tile-blank', '#2b6b56');
+    const tilePts = cv('--tile-pts', 'rgba(31,28,24,0.62)');
+
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        const x = pad + framePad + c * (cellPx + gap);
+        const y = boardY + framePad + r * (cellPx + gap);
+        const t = view.board?.[r]?.[c];
+        if (t) {
+          ctx.fillStyle = tileBg;
+          roundRect(x, y, cellPx, cellPx, 5);
+          ctx.fill();
+          ctx.fillStyle = t.isBlank ? tileBlank : tileInk;
+          ctx.font = `700 ${Math.round(cellPx * 0.56)}px ${font}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(t.isBlank ? (t.assignedLetter || '?') : t.letter, x + cellPx / 2, y + cellPx * 0.5);
+          if (!t.isBlank) {
+            ctx.fillStyle = tilePts;
+            ctx.font = `700 ${Math.round(cellPx * 0.24)}px ${font}`;
+            ctx.textAlign = 'right';
+            ctx.fillText(String(t.points), x + cellPx - 4, y + cellPx - 6);
+          }
+        } else {
+          const prem = getPremium(r, c);
+          const pc = prem ? premColors[prem] : null;
+          ctx.fillStyle = pc ? pc[0] : emptyColor;
+          roundRect(x, y, cellPx, cellPx, 4);
+          ctx.fill();
+          if (pc) {
+            ctx.fillStyle = pc[1];
+            ctx.font = `700 ${Math.round(cellPx * 0.34)}px ${font}`;
+            ctx.textAlign = 'center';
+            ctx.fillText(pc[2], x + cellPx / 2, y + cellPx * 0.52);
+          }
+        }
+      }
+    }
+
+    // Footer: best word + brand
+    const bestWord = this._bestWordFromHistory(state.history);
+    const footY = boardY + boardPx + 50;
+    ctx.fillStyle = cv('--muted', '#665f56');
+    ctx.font = `600 22px ${font}`;
+    ctx.textAlign = 'left';
+    if (bestWord) {
+      ctx.fillText(`Best play: ${bestWord.word} (+${bestWord.score})`, pad, footY);
+    }
+    ctx.textAlign = 'right';
+    ctx.fillStyle = cv('--accent', '#2b6b56');
+    ctx.fillText('zach.se/scrabble', W - pad, footY);
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) {
+      this.showToast('Could not render image');
+      return;
+    }
+    const file = new File([blob], `scrabble-${p0.score}-${p1.score}.png`, { type: 'image/png' });
+    const text = `Scrabble: ${p0.name} ${p0.score} – ${p1.score} ${p1.name}`;
+    try {
+      if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+        await navigator.share({ files: [file], title: 'Scrabble', text });
+        return;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+    // Fallback: download PNG
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    this.showToast('Saved game card');
   }
 
   _renderSeriesUi() {

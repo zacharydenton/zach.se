@@ -31,10 +31,14 @@ const ALLOWED_CALL_TYPES = new Set([
   'CALL_ICE',
 ]);
 
+export const ALLOWED_REACTION_EMOJIS = Object.freeze(['🔥', '🤯', '👏', '😤']);
+const ALLOWED_REACTION_SET = new Set(ALLOWED_REACTION_EMOJIS);
+
 /**
  * Filter peer-to-peer WebSocket RELAY payloads:
  * - Allowlisted CALL_* signals pass through for WebRTC call setup
  * - ACTIVITY signals are stripped down to a strictly binary { placing: boolean } pulse (never leaks tiles/coords)
+ * - REACTION signals are restricted to the 4 allowlisted emoji reactions
  * - Anything else is rejected (returns null)
  */
 export function sanitizeRelayData(data) {
@@ -48,6 +52,13 @@ export function sanitizeRelayData(data) {
   if (data.type === 'ACTIVITY') {
     const placing = Boolean(data.payload?.placing ?? data.placing);
     return { type: 'ACTIVITY', payload: { placing } };
+  }
+  if (data.type === 'REACTION') {
+    const emoji = data.payload?.emoji ?? data.emoji;
+    if (typeof emoji === 'string' && ALLOWED_REACTION_SET.has(emoji)) {
+      return { type: 'REACTION', payload: { emoji } };
+    }
+    return null;
   }
   return null;
 }

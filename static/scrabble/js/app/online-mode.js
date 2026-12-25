@@ -296,6 +296,8 @@ export class OnlineMode {
           this.call?.handleSignal(msg.type, msg.payload);
         } else if (msg?.type === 'ACTIVITY') {
           this._handleOpponentActivity(Boolean(msg.payload?.placing ?? msg.placing));
+        } else if (msg?.type === 'REACTION') {
+          this._handleIncomingReaction?.(msg.payload?.emoji ?? msg.emoji);
         }
       },
     });

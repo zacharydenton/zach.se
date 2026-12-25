@@ -127,7 +127,16 @@ export class GamesList {
   _gameRow({ key, entry, myTurn }) {
     const { title, status, score } = describe(entry);
     const s = entry.state;
-    const bits = [score, s ? lexiconLabel(lexiconOf(s)) : null, entry.savedAt ? timeAgo(entry.savedAt) : null];
+    let lastPlay = null;
+    const lm = s?.lastMove;
+    if (lm?.type === 'play' && Array.isArray(lm.words) && lm.words[0]) {
+      lastPlay = `${lm.words[0]} +${lm.score ?? 0}`;
+    } else if (lm?.type === 'swap') {
+      lastPlay = 'Swapped';
+    } else if (lm?.type === 'pass') {
+      lastPlay = 'Passed';
+    }
+    const bits = [score, lastPlay, s ? lexiconLabel(lexiconOf(s)) : null, entry.savedAt ? timeAgo(entry.savedAt) : null];
     // The move timer runs for whoever is on turn; say whose clock it is
     if (entry.deadlineAt && s?.status === 'playing') {
       bits.push(myTurn ? timeLeft(entry.deadlineAt) : `they have ${timeLeft(entry.deadlineAt).replace(' left', '')}`);

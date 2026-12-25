@@ -33,11 +33,12 @@ export class SoundFX {
     return this.ctx;
   }
 
-  play(kind) {
+  play(kind, step = 1) {
     if (kind === 'place') navigator.vibrate?.(10);
     else if (kind === 'submit') navigator.vibrate?.([12, 22, 14]);
     else if (kind === 'bingo') navigator.vibrate?.([14, 22, 14, 22, 24]);
     else if (kind === 'error') navigator.vibrate?.([18, 28, 18]);
+    else if (kind === 'react') navigator.vibrate?.(8);
 
     const ctx = this._ensureCtx();
     if (!ctx) return;
@@ -46,30 +47,46 @@ export class SoundFX {
       try {
         ctx.resume().then(() => {
           if (!this.muted && ctx.state === 'running' && Date.now() - issuedAt < 250) {
-            this._playTone(ctx, kind);
+            this._playTone(ctx, kind, step);
           }
         }).catch(() => {});
       } catch { /* ignore */ }
       return;
     }
-    this._playTone(ctx, kind);
+    this._playTone(ctx, kind, step);
   }
 
-  _playTone(ctx, kind) {
+  _playTone(ctx, kind, step = 1) {
     const now = ctx.currentTime;
     if (kind === 'place' || kind === 'select') {
-      // Crisp wooden click transient + warm low body
+      // Crisp wooden click transient + warm low body; ascending pentatonic cadence across placements 1..7
+      const PLACE_PITCHES = [360, 404, 453, 508, 570, 640, 720];
+      const idx = Math.max(0, Math.min(PLACE_PITCHES.length - 1, (Number(step) || 1) - 1));
+      const startFreq = kind === 'place' ? PLACE_PITCHES[idx] : 520;
+      const endFreq = kind === 'place' ? Math.round(startFreq * 0.37) : 210;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(kind === 'place' ? 390 : 520, now);
-      osc.frequency.exponentialRampToValueAtTime(kind === 'place' ? 145 : 210, now + 0.042);
+      osc.frequency.setValueAtTime(startFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.042);
       gain.gain.setValueAtTime(kind === 'place' ? 0.095 : 0.065, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.046);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 0.05);
+    } else if (kind === 'react') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, now);
+      osc.frequency.exponentialRampToValueAtTime(780, now + 0.065);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.085);
     } else if (kind === 'remove') {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
