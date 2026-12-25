@@ -2,10 +2,13 @@
   "hosting": {
     "public": "_site",
     "headers": [{
-      "source": "**",
+      "source": "/**",
       "headers": [{
         "key": "Cache-Control",
         "value": "no-cache"
+      }, {
+        "key": "Strict-Transport-Security",
+        "value": "max-age=31536000; includeSubDomains"
       }, {
         "key": "X-Content-Type-Options",
         "value": "nosniff"
@@ -23,13 +26,13 @@
         "value": "public, max-age=86400, stale-while-revalidate=604800"
       }]
     }, {
-      "source": "scrabble/data/*.gz",
+      "source": "/scrabble/data/*.gz",
       "headers": [{
         "key": "Cache-Control",
         "value": "public, max-age=604800, stale-while-revalidate=2592000"
       }]
     }, {
-      "source": "scrabble/data/puzzles.json",
+      "source": "/scrabble/data/puzzles.json",
       "headers": [{
         "key": "Cache-Control",
         "value": "public, max-age=86400, stale-while-revalidate=604800"

@@ -153,8 +153,9 @@ export function markRevealed(date, storage = defaultStorage()) {
 
 /** Consecutive days with a scored attempt, ending today (or yesterday if today isn't played yet). */
 export function streak(progress, today) {
-  const played = (d) => (progress.results[d]?.best || 0) > 0;
+  const played = (d) => (progress?.results?.[d]?.best || 0) > 0;
   let day = dayIndex(today);
+  if (!Number.isFinite(day)) return 0;
   if (!played(today)) day -= 1;
   let n = 0;
   while (played(new Date(day * 86400000).toISOString().slice(0, 10))) {

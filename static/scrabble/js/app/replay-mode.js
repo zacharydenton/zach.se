@@ -5,7 +5,7 @@
 import { boardsFromHistory, isReviewable } from '../analysis.js';
 import { getArchivedGame } from '../archive.js';
 import { fetchArchivedGame, fetchReplay, createReplayLink } from '../cloud-room.js';
-import { buildReplayUrl } from '../room-code.js';
+import { buildReplayUrl, getReplayFromLocation } from '../room-code.js';
 import { validateGameState, validatePlayerView } from '../state-schema.js';
 import { createMiniBoard } from '../mini-board.js';
 import { h, copyText } from './util.js';
@@ -103,9 +103,11 @@ export class ReplayMode {
   }
 
   _closeReplay() {
+    this._replayReqId = (this._replayReqId || 0) + 1;
     if (this.replay?.timer) clearInterval(this.replay.timer);
     this.replay = null;
     this.replayModal.classList.add('hidden');
+    if (getReplayFromLocation()) history.replaceState(null, '', window.location.pathname + window.location.search);
     this._returnToGameover();
   }
 
@@ -128,13 +130,18 @@ export class ReplayMode {
       } else {
         if (r.step >= n) this._replayGo(0);
         r.timer = setInterval(() => {
-          if (!this.replay || this.replay.step >= n) {
+          if (!this.replay || this.replay !== r || this.replay.step >= n) {
             clearInterval(r.timer);
             r.timer = null;
             this._renderReplayControls();
             return;
           }
           this._replayGo(this.replay.step + 1);
+          if (this.replay === r && r.step >= n) {
+            clearInterval(r.timer);
+            r.timer = null;
+            this._renderReplayControls();
+          }
         }, AUTOPLAY_MS);
       }
     }
@@ -201,11 +208,13 @@ export class ReplayMode {
         this._shareReplayBusy = false;
         this.replayShareBtn?.classList.remove('btn-busy');
       }
+      if (this.replay !== r) return;
       if (!r.replayId) {
         this.showToast('Could not make a replay link');
         return;
       }
     }
+    if (this.replay !== r) return;
     const url = buildReplayUrl(r.replayId);
     const [a, b] = r.state.players;
     const text = `Scrabble replay: ${a.name} ${a.score} – ${b.score} ${b.name}`;

@@ -52,9 +52,17 @@ export function todayIndex(now = Date.now()) {
 export function loadStudy(storage = defaultStorage()) {
   try {
     const raw = JSON.parse(storage?.getItem(STORAGE_KEY) || '{}');
+    const cards = {};
+    if (raw?.cards && typeof raw.cards === 'object' && !Array.isArray(raw.cards)) {
+      for (const [id, rec] of Object.entries(raw.cards)) {
+        if (rec && typeof rec === 'object' && Number.isFinite(rec.box) && Number.isFinite(rec.due)) {
+          cards[id] = { box: rec.box, due: rec.due, seen: Number.isFinite(rec.seen) ? rec.seen : 0 };
+        }
+      }
+    }
     return {
-      cards: raw.cards && typeof raw.cards === 'object' && !Array.isArray(raw.cards) ? raw.cards : {},
-      rejected: Array.isArray(raw.rejected) ? raw.rejected.filter((w) => /^[A-Z]{2,15}$/.test(w)) : [],
+      cards,
+      rejected: Array.isArray(raw?.rejected) ? raw.rejected.filter((w) => /^[A-Z]{2,15}$/.test(w)) : [],
     };
   } catch {
     return { cards: {}, rejected: [] };
@@ -129,9 +137,9 @@ function missedBingos(archive) {
 /** A one-letter change of `word` that isn't in the dictionary (deterministic for a given word). */
 export function nearMiss(word, dictionary) {
   let seed = 0;
-  for (const ch of word) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  for (const ch of word) seed = (Math.imul(seed, 31) + ch.charCodeAt(0)) >>> 0;
   for (let k = 0; k < 60; k++) {
-    seed = (seed * 1103515245 + 12345) >>> 0;
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
     const pos = seed % word.length;
     const ch = ALPHABET[(seed >>> 8) % 26];
     if (ch === word[pos]) continue;
@@ -207,5 +215,5 @@ export function dueCount(cards, study, today = todayIndex()) {
 /** Check an anagram answer: any valid word using exactly the rack's letters counts. */
 export function checkAnagram(rack, guess, dictionary) {
   const g = String(guess || '').trim().toUpperCase();
-  return g.length === rack.length && sorted(g) === sorted(rack) && dictionary.isValidWord(g);
+  return g.length === rack.length && sorted(g) === sorted(rack) && Boolean(dictionary?.isValidWord(g));
 }

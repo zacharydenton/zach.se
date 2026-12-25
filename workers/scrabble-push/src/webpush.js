@@ -97,10 +97,11 @@ export async function isCryptographicallyValidPushSubscription(sub) {
 const vapidKeyCache = new Map();
 
 async function getVapidPrivateKey(privateKeyJwk) {
-  const cacheKey = typeof privateKeyJwk === 'string' ? privateKeyJwk : JSON.stringify(privateKeyJwk);
+  const jwk = typeof privateKeyJwk === 'string' ? JSON.parse(privateKeyJwk) : privateKeyJwk;
+  // Key cache by public coordinates rather than retaining the plaintext private scalar `d`
+  const cacheKey = jwk?.x && jwk?.y ? `${jwk.x}.${jwk.y}` : 'default';
   let key = vapidKeyCache.get(cacheKey);
   if (!key) {
-    const jwk = typeof privateKeyJwk === 'string' ? JSON.parse(privateKeyJwk) : privateKeyJwk;
     key = await crypto.subtle.importKey(
       'jwk',
       jwk,

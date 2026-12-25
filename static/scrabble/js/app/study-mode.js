@@ -78,13 +78,16 @@ export class StudyMode {
   }
 
   async _openStudy() {
+    const reqId = (this._studyReqId = (this._studyReqId || 0) + 1);
     let data;
     try {
       data = await this._studyCards();
     } catch {
+      if (this._studyReqId !== reqId) return;
       this.showToast('Dictionary unavailable');
       return;
     }
+    if (this._studyReqId !== reqId || this.roomId || this.localKind) return;
     const session = pickSession(data.cards, data.study);
     if (!session.length) {
       this.showToast('Nothing to study right now');
@@ -96,6 +99,7 @@ export class StudyMode {
   }
 
   _closeStudy() {
+    this._studyReqId = (this._studyReqId || 0) + 1;
     this.studyModal.classList.add('hidden');
     this.studySession = null;
     this._renderStudyCard();
@@ -140,8 +144,13 @@ export class StudyMode {
       const input = h('input', 'text-input study-input');
       Object.assign(input, { type: 'text', maxLength: 7, autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, placeholder: 'Your word' });
       const check = this._studyButton('Check', 'btn-primary', () => {
-        const right = checkAnagram(card.rack, input.value, s.dictionary);
-        this._answerStudy(right, feedback, [check, giveUp], right ? input.value.toUpperCase() : card.answer);
+        const guess = input.value.trim().toUpperCase();
+        if (!guess) {
+          input.focus();
+          return;
+        }
+        const right = checkAnagram(card.rack, guess, s.dictionary);
+        this._answerStudy(right, feedback, [check, giveUp], right ? guess : card.answer);
       });
       const giveUp = this._studyButton('Show', 'btn-secondary', () => this._answerStudy(false, feedback, [check, giveUp], card.answer));
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') check.click(); });

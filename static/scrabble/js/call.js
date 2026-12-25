@@ -120,10 +120,11 @@ export class MediaCallManager {
     this.isInitiator = true;
     this.audioEnabled = true;
     this.videoEnabled = video;
+    const gen = this.gen;
     try {
       const stream = await this._acquireForCall({ video });
       if (!stream) return;
-      if (this.state !== 'idle') {
+      if (gen !== this.gen || this.state !== 'idle') {
         // An incoming call took over while we were asking for permission
         this._stopStream(stream);
         return;
@@ -132,7 +133,11 @@ export class MediaCallManager {
       this.videoEnabled = this.localStream.getVideoTracks().length > 0;
       this.onLocalStream?.(this.localStream);
       this._setState('calling');
-      this.sendSignal('CALL_INVITE', { video: this.videoEnabled });
+      if (this.sendSignal('CALL_INVITE', { video: this.videoEnabled }) === false) {
+        this.cleanup();
+        this.onError?.('Not connected to room');
+        return;
+      }
 
       this._clearRingTimer();
       this.ringTimer = setTimeout(() => {
@@ -142,6 +147,7 @@ export class MediaCallManager {
         }
       }, CALL_RING_TIMEOUT_MS);
     } catch (err) {
+      if (gen !== this.gen) return;
       this.cleanup();
       this.onError?.(err?.message || 'Mic/camera permission denied');
     }
@@ -152,10 +158,11 @@ export class MediaCallManager {
     this.isInitiator = false;
     this.audioEnabled = true;
     this.videoEnabled = video;
+    const gen = this.gen;
     try {
       const stream = await this._acquireForCall({ video });
       if (!stream) return;
-      if (this.state !== 'incoming') {
+      if (gen !== this.gen || this.state !== 'incoming') {
         this._stopStream(stream);
         return;
       }
@@ -164,9 +171,15 @@ export class MediaCallManager {
       this.onLocalStream?.(this.localStream);
       this._setState('connecting');
       this._createPc();
-      this.sendSignal('CALL_ACCEPT', { video: this.videoEnabled });
+      if (this.sendSignal('CALL_ACCEPT', { video: this.videoEnabled }) === false) {
+        this.cleanup();
+        this.onError?.('Not connected to room');
+        return;
+      }
       this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: this.videoEnabled });
+      this._startConnectTimer();
     } catch (err) {
+      if (gen !== this.gen) return;
       this.declineIncoming();
       this.onError?.(err?.message || 'Mic/camera permission denied');
     }
@@ -198,25 +211,30 @@ export class MediaCallManager {
 
   async toggleVideo() {
     if (!this.localStream || this.togglingVideo) return this.videoEnabled;
+    this.togglingVideo = true;
+    const gen = this.gen;
 
     // Turning video OFF: stop camera hardware so the device camera LED turns off
     if (this.videoEnabled) {
-      for (const t of this.localStream.getVideoTracks()) {
-        try { t.stop(); } catch { /* ignore */ }
-        this.localStream.removeTrack(t);
+      try {
+        for (const t of this.localStream.getVideoTracks()) {
+          try { t.stop(); } catch { /* ignore */ }
+          this.localStream.removeTrack(t);
+        }
+        this.videoEnabled = false;
+        if (this.videoSender) {
+          try { await this.videoSender.replaceTrack(null); } catch { /* ignore */ }
+        }
+        if (gen !== this.gen) return false;
+        this.onLocalStream?.(this.localStream);
+        this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: false });
+        return false;
+      } finally {
+        if (gen === this.gen) this.togglingVideo = false;
       }
-      this.videoEnabled = false;
-      if (this.videoSender) {
-        try { await this.videoSender.replaceTrack(null); } catch { /* ignore */ }
-      }
-      this.onLocalStream?.(this.localStream);
-      this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: false });
-      return false;
     }
 
     // Turning video ON: re-acquire camera and reuse existing video sender/transceiver (or add + renegotiate)
-    this.togglingVideo = true;
-    const gen = this.gen;
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -249,29 +267,40 @@ export class MediaCallManager {
       this.onLocalStream?.(this.localStream);
 
       if (this.pc) {
+        const pc = this.pc;
+        let needsOffer = false;
         if (this.videoSender) {
           if (this.videoTransceiver && this.videoTransceiver.direction === 'recvonly') {
             this.videoTransceiver.direction = 'sendrecv';
-            await this.videoSender.replaceTrack(camTrack);
-            this._capVideoBitrate(this.videoSender);
-            if (this.pc.signalingState === 'stable') await this._sendOffer();
-          } else {
-            await this.videoSender.replaceTrack(camTrack);
-            this._capVideoBitrate(this.videoSender);
+            needsOffer = true;
+          }
+          await this.videoSender.replaceTrack(camTrack);
+          if (gen !== this.gen || this.pc !== pc) return false;
+          this._capVideoBitrate(this.videoSender);
+          if (this.videoTransceiver && this.videoTransceiver.currentDirection && this.videoTransceiver.currentDirection !== 'sendrecv') {
+            needsOffer = true;
           }
         } else {
-          this.videoSender = this.pc.addTrack(camTrack, this.localStream);
+          this.videoSender = pc.addTrack(camTrack, this.localStream);
           this._capVideoBitrate(this.videoSender);
-          if (this.pc.signalingState === 'stable') await this._sendOffer();
+          needsOffer = true;
+        }
+        if (needsOffer) {
+          if (pc.signalingState === 'stable') {
+            await this._enqueueSignal(gen, () => this._sendOffer());
+          } else {
+            this._pendingRenegotiation = true;
+          }
         }
       }
+      if (gen !== this.gen) return false;
       this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: true });
       return true;
     } catch {
-      this.onError?.('Camera unavailable');
+      if (gen === this.gen) this.onError?.('Camera unavailable');
       return false;
     } finally {
-      this.togglingVideo = false;
+      if (gen === this.gen) this.togglingVideo = false;
     }
   }
 
@@ -290,6 +319,35 @@ export class MediaCallManager {
       clearTimeout(this.iceRestartTimer);
       this.iceRestartTimer = null;
     }
+  }
+
+  _startConnectTimer() {
+    this._clearConnectTimer();
+    const gen = this.gen;
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (gen === this.gen && this.state === 'connecting') {
+        this.onError?.('Could not connect call');
+        this.endCall(true);
+      }
+    }, 20000);
+  }
+
+  _clearConnectTimer() {
+    if (this.connectTimer) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
+  _enqueueSignal(gen, fn) {
+    const prev = this._signalChain || Promise.resolve();
+    const next = prev.then(async () => {
+      if (gen !== this.gen) return;
+      await fn();
+    });
+    this._signalChain = next.catch(() => {});
+    return next;
   }
 
   _createPc() {
@@ -319,9 +377,8 @@ export class MediaCallManager {
 
     pc.ontrack = (evt) => {
       if (this.pc !== pc) return;
-      if (evt.streams && evt.streams[0]) {
-        this.remoteStream = evt.streams[0];
-      } else {
+      if (!this.remoteStream) this.remoteStream = new MediaStream();
+      if (evt.track && !this.remoteStream.getTracks().includes(evt.track)) {
         this.remoteStream.addTrack(evt.track);
       }
       this.onRemoteStream?.(this.remoteStream);
@@ -340,9 +397,12 @@ export class MediaCallManager {
       const st = pc.iceConnectionState;
       if (st === 'connected' || st === 'completed') {
         this._clearRingTimer();
+        this._clearConnectTimer();
         this._clearIceRestartTimer();
         this.iceRestartAttempted = false;
         this._setState('active');
+      } else if (st === 'checking') {
+        this._clearIceRestartTimer();
       } else if (st === 'disconnected') {
         // Give brief cellular handoffs 4s to self-heal before trying an ICE restart
         this._clearIceRestartTimer();
@@ -350,17 +410,29 @@ export class MediaCallManager {
           this.iceRestartTimer = null;
           if (this.pc === pc && pc.iceConnectionState === 'disconnected' && !this.iceRestartAttempted && this.isInitiator) {
             this.iceRestartAttempted = true;
-            this._sendOffer({ iceRestart: true }).catch(() => {});
+            this._enqueueSignal(this.gen, () => this._sendOffer({ iceRestart: true })).catch(() => {});
           }
         }, ICE_DISCONNECT_GRACE_MS);
       } else if (st === 'failed') {
         this._clearIceRestartTimer();
         if (!this.iceRestartAttempted && this.isInitiator && pc.signalingState === 'stable') {
           this.iceRestartAttempted = true;
-          this._sendOffer({ iceRestart: true }).catch(() => {
+          this._enqueueSignal(this.gen, () => this._sendOffer({ iceRestart: true })).catch(() => {
             this.onError?.('Media connection failed (NAT/firewall)');
             this.endCall(true);
           });
+          return;
+        }
+        if (!this.isInitiator && !this.iceRestartAttempted) {
+          // Give the initiator time to send an ICE restart offer before tearing down both sides
+          this.iceRestartAttempted = true;
+          this.iceRestartTimer = setTimeout(() => {
+            this.iceRestartTimer = null;
+            if (this.pc === pc && pc.iceConnectionState === 'failed') {
+              this.onError?.('Media connection failed (NAT/firewall)');
+              this.endCall(true);
+            }
+          }, 6000);
           return;
         }
         this.onError?.('Media connection failed (NAT/firewall)');
@@ -372,13 +444,16 @@ export class MediaCallManager {
   }
 
   async _sendOffer(options = {}) {
-    if (!this.pc) return;
+    const pc = this.pc;
+    const gen = this.gen;
+    if (!pc || pc.signalingState !== 'stable') return;
     this.makingOffer = true;
     try {
-      const offer = await this.pc.createOffer(options);
-      if (!this.pc) return;
-      await this.pc.setLocalDescription(offer);
-      this.sendSignal('CALL_OFFER', { sdp: this.pc.localDescription.sdp });
+      const offer = await pc.createOffer(options);
+      if (gen !== this.gen || this.pc !== pc || pc.signalingState !== 'stable') return;
+      await pc.setLocalDescription(offer);
+      if (gen !== this.gen || this.pc !== pc) return;
+      this.sendSignal('CALL_OFFER', { sdp: pc.localDescription.sdp });
     } finally {
       this.makingOffer = false;
     }
@@ -427,11 +502,13 @@ export class MediaCallManager {
       this.onRemoteMediaState?.(this.remoteMedia);
       this._setState('connecting');
       this._createPc();
+      this._startConnectTimer();
       this.sendSignal('CALL_MEDIA_STATE', { audio: this.audioEnabled, video: this.videoEnabled });
+      const gen = this.gen;
       try {
-        await this._sendOffer();
+        await this._enqueueSignal(gen, () => this._sendOffer());
       } catch {
-        this.endCall(true);
+        if (gen === this.gen) this.endCall(true);
       }
       return;
     }
@@ -461,34 +538,60 @@ export class MediaCallManager {
 
     if (type === 'CALL_OFFER') {
       if (this.state !== 'connecting' && this.state !== 'active') return;
-      if (!this.pc) this._createPc();
-      try {
-        // Perfect Negotiation glare handling for simultaneous camera upgrades
-        const offerCollision = this.makingOffer || this.pc.signalingState !== 'stable';
-        if (offerCollision) {
-          if (!this.isPolite) return;
-          await this.pc.setLocalDescription({ type: 'rollback' });
+      if (typeof payload?.sdp !== 'string' || !payload.sdp) return;
+      const gen = this.gen;
+      return this._enqueueSignal(gen, async () => {
+        if (this.state !== 'connecting' && this.state !== 'active') return;
+        if (!this.pc) this._createPc();
+        const pc = this.pc;
+        this._clearIceRestartTimer();
+        try {
+          // Perfect Negotiation glare handling for simultaneous camera upgrades
+          const offerCollision = this.makingOffer || pc.signalingState !== 'stable';
+          if (offerCollision) {
+            if (!this.isPolite) return;
+            if (pc.signalingState !== 'stable') {
+              await pc.setLocalDescription({ type: 'rollback' });
+              if (gen !== this.gen || this.pc !== pc) return;
+            }
+          }
+          await pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
+          if (gen !== this.gen || this.pc !== pc) return;
+          await this._flushIce();
+          if (gen !== this.gen || this.pc !== pc) return;
+          const answer = await pc.createAnswer();
+          if (gen !== this.gen || this.pc !== pc) return;
+          await pc.setLocalDescription(answer);
+          if (gen !== this.gen || this.pc !== pc) return;
+          this.sendSignal('CALL_ANSWER', { sdp: pc.localDescription.sdp });
+          if (this._pendingRenegotiation && pc.signalingState === 'stable') {
+            this._pendingRenegotiation = false;
+            await this._sendOffer();
+          }
+        } catch {
+          if (gen === this.gen) this.endCall(true);
         }
-        await this.pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
-        await this._flushIce();
-        const answer = await this.pc.createAnswer();
-        await this.pc.setLocalDescription(answer);
-        this.sendSignal('CALL_ANSWER', { sdp: this.pc.localDescription.sdp });
-      } catch {
-        this.endCall(true);
-      }
-      return;
+      });
     }
 
     if (type === 'CALL_ANSWER') {
-      if (!this.pc || this.pc.signalingState !== 'have-local-offer') return;
-      try {
-        await this.pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
-        await this._flushIce();
-      } catch {
-        this.endCall(true);
-      }
-      return;
+      if (typeof payload?.sdp !== 'string' || !payload.sdp) return;
+      const gen = this.gen;
+      return this._enqueueSignal(gen, async () => {
+        const pc = this.pc;
+        if (!pc || pc.signalingState !== 'have-local-offer') return;
+        try {
+          await pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
+          if (gen !== this.gen || this.pc !== pc) return;
+          await this._flushIce();
+          if (gen === this.gen && this.pc === pc && this._pendingRenegotiation && pc.signalingState === 'stable') {
+            this._pendingRenegotiation = false;
+            await this._sendOffer();
+          }
+        } catch {
+          if (gen === this.gen) this.endCall(true);
+        }
+      });
     }
 
     if (type === 'CALL_ICE') {
@@ -504,8 +607,10 @@ export class MediaCallManager {
   }
 
   _closePc() {
+    this._clearConnectTimer();
     this._clearIceRestartTimer();
     this.iceRestartAttempted = false;
+    this._pendingRenegotiation = false;
     this.queuedIce = [];
     this.videoSender = null;
     this.videoTransceiver = null;

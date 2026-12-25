@@ -173,27 +173,32 @@ test('cloud room: events from a replaced WebSocket never clobber the current one
     send(m) { this.sent.push(m); }
     close() { this.readyState = 3; }
   }
+  const origWS = globalThis.WebSocket;
   globalThis.WebSocket = FakeWS;
-  const { CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
-  const room = new CloudRoomSession({ roomId: 'ABCD-EFGH', playerIndex: 0, isPresent: () => true });
-  room.start();
-  const first = sockets[0];
-  first.readyState = 2; // closing
-  room._handleVisibility(); // reconnect while the old socket is still closing
-  const second = sockets[1];
-  assert.ok(second && room.ws === second);
-  first.onclose?.(); // late close from the old socket (handlers were detached)
-  assert.equal(room.ws, second);
-  // A CONNECTING socket is left alone (no duplicate sockets)
-  room._handleVisibility();
-  assert.equal(sockets.length, 2);
-  second.readyState = 1;
-  second.onopen();
-  second.onclose();
-  assert.equal(room.ws, null);
-  assert.ok(room.reconnectTimer);
-  room.destroy();
-  delete globalThis.WebSocket;
+  try {
+    const { CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
+    const room = new CloudRoomSession({ roomId: 'ABCD-EFGH', playerIndex: 0, isPresent: () => true });
+    room.start();
+    const first = sockets[0];
+    first.readyState = 2; // closing
+    room._handleVisibility(); // reconnect while the old socket is still closing
+    const second = sockets[1];
+    assert.ok(second && room.ws === second);
+    first.onclose?.(); // late close from the old socket (handlers were detached)
+    assert.equal(room.ws, second);
+    // A CONNECTING socket is left alone (no duplicate sockets)
+    room._handleVisibility();
+    assert.equal(sockets.length, 2);
+    second.readyState = 1;
+    second.onopen();
+    second.onclose();
+    assert.equal(room.ws, null);
+    assert.ok(room.reconnectTimer);
+    room.destroy();
+  } finally {
+    if (origWS === undefined) delete globalThis.WebSocket;
+    else globalThis.WebSocket = origWS;
+  }
 });
 
 test('call: ending a call during the permission prompt releases the camera', async () => {
@@ -278,7 +283,7 @@ test('versions: modules import without query strings; index.html and the SW cach
     .map((n) => n.split(path.sep).join('/'));
   for (const f of modules) {
     const src = fs.readFileSync(path.join(jsDir, f), 'utf8');
-    assert.equal(/from\s+['"]\.\/[^'"]+\?v=/.test(src) || /import\(\s*['"][^'"]+\?v=/.test(src), false, f);
+    assert.equal(/from\s+['"]\.\.?\/[^'"]+\?v=/.test(src) || /import\(\s*['"][^'"]+\?v=/.test(src), false, f);
   }
   const html = fs.readFileSync(path.join(ROOT, 'static/scrabble/index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'static/scrabble/sw.js'), 'utf8');
@@ -438,7 +443,7 @@ test('bin/katex.js: renders Pandoc 3.6 inline and display math without stripping
   const out = execFileSync('node', [path.join(ROOT, 'bin/katex.js')], { input: html, encoding: 'utf8' });
   assert.match(out, /katex-html/);
   assert.equal(out.includes('katex-error'), false);
-  assert.match(out, /d/);
+  assert.ok(out.includes('d_1') && out.includes('d_2') && out.includes('&lt;'));
 });
 
 test('poor connections: fetchWithTimeout aborts stalled calls, sendRoomActions sets keepalive, WS probes on resume', async () => {
@@ -687,5 +692,251 @@ test('presence & move activity: sanitizeRelayData strips extra ACTIVITY fields a
     { type: 'ACTIVITY', payload: { placing: false } }
   );
   assert.equal(sanitizeRelayData({ type: 'ARBITRARY', payload: {} }), null);
-  assert.ok(sanitizeRelayData({ type: 'CALL_OFFER', payload: { sdp: 'v=0' } }));
+  assert.equal(sanitizeRelayData({ type: 'CALL_UNKNOWN', payload: {} }), null);
+  assert.deepEqual(
+    sanitizeRelayData({ type: 'CALL_OFFER', payload: { sdp: 'v=0' }, extra: 1 }),
+    { type: 'CALL_OFFER', payload: { sdp: 'v=0' } }
+  );
+});
+
+test('review fixes: challenge 6-scoreless-turns, malformed placements, rematch guestJoined, JOIN on finished', async () => {
+  const { applyPlay, applyChallenge, acceptPendingEndGame, seededRng } = await import('../../static/scrabble/js/game.js');
+  const { validateAndScoreMove } = await import('../../static/scrabble/js/rules.js');
+
+  // 1. Malformed placement elements must fail cleanly without throwing
+  const g0 = fresh();
+  assert.equal(validateAndScoreMove(g0.board, [null]).valid, false);
+  assert.equal(applyPlay(g0, 0, [null], dict).ok, false);
+  assert.equal(applyAction(g0, { type: 'PLAY', playerIndex: 0, placements: [null] }, { dictionary: dict }).ok, false);
+
+  // 2. Challenge Mode: 5 scoreless turns -> 0-pt two-blank play sets pendingEndGame with scoreless_turns
+  const g1 = createGame({ roomId: 'CHAL-ZERO', mode: 'challenge', rng: seededRng('cz') });
+  g1.guestJoined = true;
+  g1.turn = 0;
+  g1.consecutiveScorelessTurns = 5;
+  const all = [...g1.players[0].rack, ...g1.players[1].rack, ...g1.bag];
+  const blanks = all.filter((t) => t.isBlank);
+  const rest = all.filter((t) => !t.isBlank);
+  g1.players[0].rack = [...blanks, ...rest.slice(0, 5)];
+  g1.players[1].rack = rest.slice(5, 12);
+  g1.bag = rest.slice(12);
+  const p = applyPlay(g1, 0, [
+    { row: 7, col: 7, tileId: blanks[0].id, assignedLetter: 'Z' },
+    { row: 7, col: 8, tileId: blanks[1].id, assignedLetter: 'A' },
+  ], dict);
+  assert.equal(p.ok, true);
+  assert.equal(p.state.pendingEndGame, true);
+  assert.equal(p.state.pendingEndReason, 'scoreless_turns');
+  assert.equal(validateGameState(p.state), true);
+  const acc = acceptPendingEndGame(p.state, 1);
+  assert.equal(acc.ok, true);
+  assert.equal(acc.state.status, 'finished');
+  assert.equal(acc.state.endSummary.reason, 'scoreless_turns');
+
+  // 3. Challenge Mode: 4 scoreless turns -> 0-pt valid play (5) -> failed challenge (6) ends game
+  const g2 = clone(g1);
+  g2.consecutiveScorelessTurns = 4;
+  const p2 = applyPlay(g2, 0, [
+    { row: 7, col: 7, tileId: blanks[0].id, assignedLetter: 'Z' },
+    { row: 7, col: 8, tileId: blanks[1].id, assignedLetter: 'A' },
+  ], dict);
+  assert.equal(p2.state.pendingEndGame, false);
+  const ch = applyChallenge(p2.state, 1, dict);
+  assert.equal(ch.ok, true);
+  assert.equal(ch.succeeded, false);
+  assert.equal(ch.state.consecutiveScorelessTurns, 6);
+  assert.equal(ch.state.status, 'finished');
+  assert.equal(ch.state.endSummary.reason, 'scoreless_turns');
+
+  // 4. Rematch preserves guestJoined and JOIN rejects finished games
+  const finished = acc.state;
+  const rematchState = createGame({ roomId: finished.roomId, rng: seededRng('rematch') });
+  rematchState.guestJoined = false; // malicious attempt to reset guestJoined
+  const remRes = applyAction(finished, { type: 'NEW_GAME', prevGameId: finished.gameId, state: rematchState }, { roomId: finished.roomId });
+  assert.equal(remRes.ok, true);
+  assert.equal(remRes.state.guestJoined, true);
+
+  const finUnjoined = clone(finished);
+  finUnjoined.guestJoined = false;
+  assert.equal(applyAction(finUnjoined, { type: 'JOIN', name: 'Bob' }, { byPlayer: 1 }).ok, false);
+});
+
+test('review fixes: lexicons prototype safety, study nearMiss LCG balance, worker helpers', async () => {
+  const { lexiconFile, lexiconLabel } = await import('../../static/scrabble/js/lexicons.js');
+  const { nearMiss } = await import('../../static/scrabble/js/study.js');
+  const {
+    sanitizeActionsForBroadcast,
+    buildServerMoveNotify,
+    checkDeliverRateLimit,
+    DELIVER_HOURLY_LIMIT,
+    recordGlobalHiscores,
+  } = await import('../../workers/scrabble-push/src/room-logic.js');
+
+  assert.equal(lexiconFile('toString'), 'words.gz');
+  assert.equal(lexiconLabel('constructor'), 'Collins');
+
+  // Study nearMiss should mutate both positions roughly evenly on 2-letter words
+  let pos0 = 0, pos1 = 0;
+  for (const w of dict.words) {
+    if (w.length !== 2) continue;
+    const f = nearMiss(w, dict);
+    if (!f) continue;
+    if (f[0] !== w[0]) pos0++;
+    else pos1++;
+  }
+  assert.ok(pos0 > 35 && pos1 > 35, `balanced 2-letter mutations (pos0=${pos0}, pos1=${pos1})`);
+
+  // sanitizeActionsForBroadcast strips extra properties
+  const clean = sanitizeActionsForBroadcast([
+    { type: 'PLAY', placements: [{ row: 7, col: 7, tileId: 1, extra: 'drop' }], evil: true },
+    { type: 'PASS', extra: 'drop' },
+  ]);
+  assert.deepEqual(clean, [
+    { type: 'PLAY', placements: [{ row: 7, col: 7, tileId: 1 }] },
+    { type: 'PASS' },
+  ]);
+
+  // buildServerMoveNotify ignores unjoined games and derives server copy
+  const g = fresh();
+  g.guestJoined = false;
+  assert.equal(buildServerMoveNotify(g, 0, [{ type: 'NEW_GAME' }]), null);
+  g.guestJoined = true;
+  const note = buildServerMoveNotify(g, 1, [{ type: 'JOIN', name: 'Bob' }]);
+  assert.match(note.title, /joined Scrabble/);
+
+  // Deliver rate limit caps hourly fallback notifications
+  const now = 1_000_000;
+  const fullRec = { deliverTimestamps: Array.from({ length: DELIVER_HOURLY_LIMIT }, () => now - 1000) };
+  assert.equal(checkDeliverRateLimit(fullRec, now).allowed, false);
+
+  // recordGlobalHiscores does not dirty storage for sub-cutoff word plays
+  let board = null;
+  for (let i = 0; i < 15; i++) {
+    board = recordGlobalHiscores(board, { gameId: `g${i}`, seq: 2, lexicon: 'nwl', wordPlay: { id: `g${i}:2`, word: 'QUIZ', score: 50 + i, playerName: 'A' } }, now + i).board;
+  }
+  const lowRes = recordGlobalHiscores(board, { gameId: 'low', seq: 2, lexicon: 'nwl', wordPlay: { id: 'low:2', word: 'ZA', score: 11, playerName: 'B' } }, now + 99);
+  assert.equal(lowRes.changed, false);
+});
+
+test('review fixes: CloudRoomSession reconnect state + destroy abort & OnlineMode sync edge cases', async () => {
+  const { CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
+  const { OnlineMode } = await import('../../static/scrabble/js/app/online-mode.js');
+  const origWS = globalThis.WebSocket;
+  const origFetch = globalThis.fetch;
+  let fetchCount = 0;
+  const sockets = [];
+  class FakeWS {
+    static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+    constructor(url) { this.url = url; this.readyState = 0; this.sent = []; sockets.push(this); }
+    send(m) { this.sent.push(m); }
+    close() { this.readyState = 3; }
+  }
+  globalThis.WebSocket = FakeWS;
+  globalThis.fetch = async () => { fetchCount++; return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
+  try {
+    const states = [];
+    const room = new CloudRoomSession({
+      roomId: 'SYNC-1234',
+      playerIndex: 0,
+      isPresent: () => true,
+      onConnectionChange: (s) => states.push(s),
+    });
+    room.start();
+    const ws = sockets[0];
+    ws.readyState = 1;
+    ws.onopen();
+    assert.equal(room.state, 'connected');
+    room._onOffline();
+    assert.equal(room.state, 'reconnecting');
+    // Receiving PONG recovers back to connected
+    ws.onmessage({ data: JSON.stringify({ type: 'PONG' }) });
+    assert.equal(room.state, 'connected');
+
+    // Destroying during an in-flight WS move must NOT fall back to HTTP POST
+    const pending = room.sendActions({ baseGameId: 'g1', baseSeq: 1, actions: [{ type: 'PASS' }], finalGameId: 'g1', finalSeq: 2 });
+    room.destroy();
+    await assert.rejects(() => pending, /ws_/);
+    assert.equal(fetchCount, 0);
+
+    // OnlineMode: ROOM_INIT { unchanged: true } keeps & flushes outbox matching meta
+    const app = Object.create(OnlineMode.prototype);
+    let flushed = 0;
+    app.outbox = { baseGameId: 'g1', baseSeq: 5, actions: [{ type: 'PASS' }] };
+    app.canonicalState = { gameId: 'g1', seq: 6 };
+    app._flushOutbox = () => { flushed++; };
+    app._refreshCurrentRoom = () => { throw new Error('should not force refresh'); };
+    app._handleRoomInit(null, { unchanged: true, gameId: 'g1', seq: 5 });
+    assert.equal(flushed, 1);
+    assert.ok(app.outbox !== null, 'outbox preserved on ROOM_INIT unchanged');
+
+    // OnlineMode: Guest auto-joins when NEW_GAME arrives via STATE_SYNC (_handleIncomingState)
+    const guestApp = Object.create(OnlineMode.prototype);
+    const queued = [];
+    guestApp.role = 'guest';
+    guestApp.myName = 'Bob';
+    guestApp.canonicalState = null;
+    guestApp.outbox = null;
+    guestApp._queueOnlineAction = (a) => queued.push(a);
+    guestApp._presentOnlineState = () => {};
+    guestApp._applySyncedState = () => { throw new Error('should queue JOIN first'); };
+    const hostFresh = fresh();
+    hostFresh.guestJoined = false;
+    guestApp._handleIncomingState(hostFresh);
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].type, 'JOIN');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origWS === undefined) delete globalThis.WebSocket;
+    else globalThis.WebSocket = origWS;
+  }
+});
+
+test('review fixes: board-ui pointercancel never commits drag, pinch snap-back & immediate isPrimary eviction', async () => {
+  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
+  const ui = Object.create(BoardUI.prototype);
+  ui.boardSize = 360;
+  ui.scale = 1.01;
+  ui.tx = -5;
+  ui.ty = -5;
+  ui.pointers = new Map();
+  ui.pinchStart = null;
+  ui.pan = null;
+  ui.drag = null;
+  ui.pending = [];
+  ui.momentumRaf = null;
+  ui.animTimer = null;
+  ui.viewportEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: 360 }) };
+  ui.gridEl = { getBoundingClientRect: () => ({ left: -5, top: -5, right: 358, bottom: 358, width: 363, height: 363 }) };
+  ui.canvasEl = { style: {}, classList: { add() {}, remove() {} } };
+  ui.ghostEl = { style: {}, classList: { add() {}, remove() {} } };
+  ui.zoomToggleBtn = null;
+  ui._startMomentum = () => {};
+  ui._clearHoverPreview = () => {};
+  ui.renderBoard = () => {};
+  ui.renderRack = () => {};
+
+  // 1. Immediate eviction of recent ghost touch (<2.5s old) on new primary touch
+  ui.pointers.set(77, { x: 50, y: 50, time: Date.now() - 200 });
+  ui._onBoardPointerDown({ button: 0, pointerId: 78, pointerType: 'touch', isPrimary: true, clientX: 180, clientY: 180, target: { closest: () => null } });
+  assert.equal(ui.pointers.size, 1);
+  assert.equal(ui.pinchStart, null);
+
+  // 2. pointercancel cancels active drag instead of dropping
+  let dropped = false;
+  ui._finishTileDrop = () => { dropped = true; };
+  ui.drag = { pointerId: 90, active: true, source: 'rack', tile: { id: 1 }, sourceEl: null, holdTimer: null };
+  ui._onGlobalPointerCancel({ pointerId: 90 });
+  assert.equal(dropped, false);
+  assert.equal(ui.drag, null);
+
+  // 3. Lifting finger 1 of a tiny pinch (scale 1.01) hands off to pan and snaps to 1x on finger 2 lift
+  ui.pointers.clear();
+  ui.pointers.set(1, { x: 100, y: 180, time: Date.now() });
+  ui.pointers.set(2, { x: 200, y: 180, time: Date.now() });
+  ui.pinchStart = { dist: 100, midX: 150, midY: 180, scale: 1, tx: 0, ty: 0 };
+  ui.scale = 1.01;
+  ui._onGlobalPointerUp({ pointerId: 1, clientX: 100, clientY: 180 });
+  assert.ok(ui.pan && ui.pan.fromPinch === true);
+  ui._onGlobalPointerUp({ pointerId: 2, clientX: 200, clientY: 180 });
+  assert.equal(ui.scale, 1);
 });

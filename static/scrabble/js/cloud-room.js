@@ -108,17 +108,21 @@ async function getOrCreatePushSubscription({ prompt = true } = {}) {
     return { ok: false, reason: perm === 'denied' ? 'denied' : 'not_granted' };
   }
 
-  const reg = await navigator.serviceWorker.register('sw.js');
-  await navigator.serviceWorker.ready;
+  try {
+    const reg = await navigator.serviceWorker.register('sw.js');
+    await navigator.serviceWorker.ready;
 
-  let sub = await reg.pushManager.getSubscription();
-  if (!sub) {
-    sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
-    });
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+      });
+    }
+    return { ok: true, subscription: sub };
+  } catch {
+    return { ok: false, reason: 'subscribe_failed' };
   }
-  return { ok: true, subscription: sub };
 }
 
 /**
@@ -129,21 +133,26 @@ export async function enableRoomWebPush(roomId, playerIndex, { prompt = true, pl
   const subRes = await getOrCreatePushSubscription({ prompt });
   if (!subRes.ok) return subRes;
 
-  const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      playerIndex,
-      playerName,
-      ownerKey: getOwnerKey(playerName),
-      subscription: subRes.subscription.toJSON(),
-    }),
-  });
+  let res;
+  try {
+    res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playerIndex,
+        playerName,
+        ownerKey: getOwnerKey(playerName),
+        subscription: subRes.subscription.toJSON(),
+      }),
+    });
+  } catch {
+    return { ok: false, reason: 'network_error' };
+  }
 
   if (!res.ok) return { ok: false, reason: 'server_error' };
   const data = await res.json().catch(() => null);
   storeOwnerKey(playerName, data?.ownerKey);
-  return { ok: true, subscription: subRes.subscription };
+  return { ok: true, subscription: subRes.subscription, nameTaken: Boolean(data?.nameTaken) };
 }
 
 export async function disableRoomWebPush(roomId, playerIndex, playerName = '') {
@@ -178,11 +187,16 @@ export async function enableLobbyWebPush(playerName, { prompt = true } = {}) {
   const subRes = await getOrCreatePushSubscription({ prompt });
   if (!subRes.ok) return subRes;
 
-  const res = await fetchWithTimeout(`${WORKER_ORIGIN}/push/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, ownerKey: getOwnerKey(name), subscription: subRes.subscription.toJSON() }),
-  });
+  let res;
+  try {
+    res = await fetchWithTimeout(`${WORKER_ORIGIN}/push/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, ownerKey: getOwnerKey(name), subscription: subRes.subscription.toJSON() }),
+    });
+  } catch {
+    return { ok: false, reason: 'network_error' };
+  }
   const data = await res.json().catch(() => null);
   if (res.status === 409 && data?.reason === 'name_taken') return { ok: false, reason: 'name_taken' };
   if (!res.ok) return { ok: false, reason: 'server_error' };
@@ -313,6 +327,9 @@ export class CloudRoomSession {
     this._onFocus = () => this.sendPresence(true);
     this._onBlur = () => this.sendPresence(false);
     this._onPageHide = () => this.sendPresence(false);
+    this._onPageShow = (e) => {
+      if (e?.persisted) this._handleVisibility();
+    };
     this._onOnline = () => this.probeOrReconnect();
     this._onOffline = () => {
       if (!this.destroyed && this.state === 'connected') this._setState('reconnecting');
@@ -333,6 +350,7 @@ export class CloudRoomSession {
       window.addEventListener('focus', this._onFocus);
       window.addEventListener('blur', this._onBlur);
       window.addEventListener('pagehide', this._onPageHide);
+      window.addEventListener('pageshow', this._onPageShow);
       window.addEventListener('online', this._onOnline);
       window.addEventListener('offline', this._onOffline);
     }
@@ -401,6 +419,9 @@ export class CloudRoomSession {
         clearTimeout(this.pongTimer);
         this.pongTimer = null;
       }
+      if (this.state !== 'connected') {
+        this._setState('connected');
+      }
       let msg;
       try {
         msg = JSON.parse(evt.data);
@@ -410,7 +431,7 @@ export class CloudRoomSession {
       if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'ROOM_INIT') {
-        if (msg.series) this.onSeries?.(msg.series);
+        this.onSeries?.(msg.series ?? null);
         this.onPresence?.(msg.presence);
         this.onInit?.(msg.gameState ?? null, msg.presence, { unchanged: Boolean(msg.unchanged), gameId: msg.gameId, seq: msg.seq });
         this.onDeadline?.(msg.deadlineAt ?? null);
@@ -606,10 +627,10 @@ export class CloudRoomSession {
       this.pendingMoves.set(id, { resolve, reject, timer });
       try {
         ws.send(raw);
-      } catch (err) {
+      } catch {
         clearTimeout(timer);
         this.pendingMoves.delete(id);
-        reject(err);
+        reject(new Error('ws_send_failed'));
       }
     });
   }
@@ -621,9 +642,11 @@ export class CloudRoomSession {
    * Throws on network/server errors so the caller retries later.
    */
   async sendActions(payload) {
+    if (this.destroyed) throw new Error('ws_destroyed');
     if (this.ws?.readyState === WebSocket.OPEN) {
       try {
         const ack = await this._sendActionsViaWs(payload);
+        if (this.destroyed) throw new Error('ws_destroyed');
         if (ack.status === 409) {
           return { ok: false, stale: true, reason: ack.reason, gameState: ack.gameState || null, deadlineAt: null };
         }
@@ -640,14 +663,19 @@ export class CloudRoomSession {
             deadlineAt: ack.deadlineAt ?? null,
           };
         }
-        throw new Error(ack.error || `Sync failed (${ack.status || 'ws'})`);
+        const err = new Error(ack.error || `Sync failed (${ack.status || 'ws'})`);
+        if (Number.isInteger(ack.status)) err.status = ack.status;
+        throw err;
       } catch (err) {
+        if (this.destroyed) throw err;
         // Only fall through to HTTP on transport/timeout failures (not explicit server 4xx errors)
         if (!/^ws_/.test(String(err?.message || ''))) throw err;
       }
     }
 
+    if (this.destroyed) throw new Error('ws_destroyed');
     const result = await sendRoomActions(this.roomId, this.playerIndex, payload, { compact: true });
+    if (this.destroyed) throw new Error('ws_destroyed');
     if (result.ok) {
       if (result.series) this.onSeries?.(result.series);
       if (result.hasDeadline) this.onDeadline?.(result.deadlineAt);
@@ -673,6 +701,7 @@ export class CloudRoomSession {
       window.removeEventListener('focus', this._onFocus);
       window.removeEventListener('blur', this._onBlur);
       window.removeEventListener('pagehide', this._onPageHide);
+      window.removeEventListener('pageshow', this._onPageShow);
       window.removeEventListener('online', this._onOnline);
       window.removeEventListener('offline', this._onOffline);
     }
@@ -719,7 +748,9 @@ export async function sendRoomActions(
     return { ok: false, stale: true, reason: data?.reason, gameState: data?.gameState || null, deadlineAt: null };
   }
   if (!res.ok) {
-    throw new Error(data?.error || `Sync failed (${res.status})`);
+    const err = new Error(data?.error || `Sync failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   return {
     ok: true,

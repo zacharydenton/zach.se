@@ -19,10 +19,16 @@ export class SoundFX {
   _ensureCtx() {
     if (this.muted) return null;
     if (!this.ctx && typeof AudioContext !== 'undefined') {
-      this.ctx = new AudioContext();
+      try {
+        this.ctx = new AudioContext();
+      } catch {
+        return null;
+      }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx && this.ctx.state !== 'running') {
+      try {
+        this.ctx.resume().catch(() => {});
+      } catch { /* ignore */ }
     }
     return this.ctx;
   }
@@ -34,8 +40,22 @@ export class SoundFX {
     else if (kind === 'error') navigator.vibrate?.([18, 28, 18]);
 
     const ctx = this._ensureCtx();
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx) return;
+    if (ctx.state !== 'running') {
+      const issuedAt = Date.now();
+      try {
+        ctx.resume().then(() => {
+          if (!this.muted && ctx.state === 'running' && Date.now() - issuedAt < 250) {
+            this._playTone(ctx, kind);
+          }
+        }).catch(() => {});
+      } catch { /* ignore */ }
+      return;
+    }
+    this._playTone(ctx, kind);
+  }
 
+  _playTone(ctx, kind) {
     const now = ctx.currentTime;
     if (kind === 'place' || kind === 'select') {
       // Crisp wooden click transient + warm low body

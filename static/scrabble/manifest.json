@@ -1,8 +1,10 @@
 {
+  "id": "/scrabble/",
   "name": "Scrabble",
   "short_name": "Scrabble",
   "description": "1v1 Multiplayer Scrabble",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#faf8f4",
   "theme_color": "#faf8f4",

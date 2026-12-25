@@ -73,7 +73,12 @@ export function applyAction(state, action, ctx = {}) {
       pendingEndGame: false,
       endSummary: null,
     };
-    if (fresh.guestJoined !== undefined) next.guestJoined = fresh.guestJoined;
+    if (state) {
+      // Rematch preserves room membership so a client cannot reset guestJoined back to false
+      if (state.guestJoined !== undefined) next.guestJoined = state.guestJoined;
+    } else if (fresh.guestJoined !== undefined) {
+      next.guestJoined = fresh.guestJoined;
+    }
     return { ok: true, state: next };
   }
 
@@ -81,6 +86,7 @@ export function applyAction(state, action, ctx = {}) {
 
   if (action.type === 'JOIN') {
     if (byPlayer !== undefined && byPlayer !== 1) return fail('Only the guest can join');
+    if (state.status !== 'playing') return fail('Game is already over');
     if (state.guestJoined !== false) return fail('Guest already joined');
     const next = structuredClone(state);
     next.players[1].name = cleanName(action.name, 'P2');

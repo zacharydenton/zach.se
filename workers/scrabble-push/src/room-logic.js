@@ -20,20 +20,67 @@ export function safePlayerKey(rawName) {
   return key;
 }
 
+const ALLOWED_CALL_TYPES = new Set([
+  'CALL_INVITE',
+  'CALL_ACCEPT',
+  'CALL_DECLINE',
+  'CALL_END',
+  'CALL_MEDIA_STATE',
+  'CALL_OFFER',
+  'CALL_ANSWER',
+  'CALL_ICE',
+]);
+
 /**
  * Filter peer-to-peer WebSocket RELAY payloads:
- * - CALL_* signals pass through for WebRTC call setup
+ * - Allowlisted CALL_* signals pass through for WebRTC call setup
  * - ACTIVITY signals are stripped down to a strictly binary { placing: boolean } pulse (never leaks tiles/coords)
  * - Anything else is rejected (returns null)
  */
 export function sanitizeRelayData(data) {
   if (!data || typeof data !== 'object' || typeof data.type !== 'string') return null;
-  if (data.type.startsWith('CALL_')) return data;
+  if (ALLOWED_CALL_TYPES.has(data.type)) {
+    const payload = data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)
+      ? data.payload
+      : {};
+    return { type: data.type, payload };
+  }
   if (data.type === 'ACTIVITY') {
     const placing = Boolean(data.payload?.placing ?? data.placing);
     return { type: 'ACTIVITY', payload: { placing } };
   }
   return null;
+}
+
+/**
+ * Strip non-canonical properties from delta actions before broadcasting ACTION_SYNC.
+ */
+export function sanitizeActionsForBroadcast(actions) {
+  if (!Array.isArray(actions)) return [];
+  const out = [];
+  for (const a of actions) {
+    if (!a || typeof a !== 'object' || typeof a.type !== 'string') continue;
+    if (a.type === 'JOIN') {
+      out.push({ type: 'JOIN', name: typeof a.name === 'string' ? a.name : '' });
+    } else if (a.type === 'PLAY' && Array.isArray(a.placements)) {
+      out.push({
+        type: 'PLAY',
+        placements: a.placements.map((p) => {
+          const clean = { row: p.row, col: p.col, tileId: p.tileId ?? p.tile?.id };
+          const assigned = p.assignedLetter ?? p.tile?.assignedLetter;
+          if (typeof assigned === 'string') clean.assignedLetter = assigned;
+          return clean;
+        }),
+      });
+    } else if (a.type === 'SWAP' && Array.isArray(a.tileIds)) {
+      out.push({ type: 'SWAP', tileIds: [...a.tileIds] });
+    } else if (a.type === 'PASS') {
+      out.push({ type: 'PASS' });
+    } else if (a.type === 'ACCEPT_END') {
+      out.push({ type: 'ACCEPT_END' });
+    }
+  }
+  return out;
 }
 
 export function isAllowedOrigin(origin, allowedOriginsCsv = 'https://zach.se') {
@@ -83,7 +130,7 @@ export function isValidGameState(state) {
 
 function clampString(val, fallback, maxLen) {
   if (typeof val !== 'string') return fallback;
-  const cleaned = val.replace(/[\r\n\t]+/g, ' ').trim();
+  const cleaned = val.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (!cleaned) return fallback;
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen - 1) + '…' : cleaned;
 }
@@ -115,6 +162,59 @@ export function buildNotificationPayload(roomId, notifyInfo, kind = 'turn') {
     roomId: String(roomId || '').toUpperCase(),
     kind: kind === 'turn' ? 'turn' : 'update',
   };
+}
+
+/**
+ * Derive move notification copy strictly server-side from verified game state + actions,
+ * preventing unauthenticated clients from injecting arbitrary push titles/bodies.
+ */
+export function buildServerMoveNotify(state, byPlayer, actions = []) {
+  if (!state || (byPlayer !== 0 && byPlayer !== 1)) return null;
+  if (state.guestJoined === false) return null;
+  const opp = 1 - byPlayer;
+  const actor = cleanPlayerName(state.players?.[byPlayer]?.name, byPlayer === 0 ? 'P1' : 'P2');
+  const hasJoin = Array.isArray(actions) && actions.some((a) => a?.type === 'JOIN');
+  const hasNewGame = Array.isArray(actions) && actions.some((a) => a?.type === 'NEW_GAME');
+
+  if (hasJoin && state.seq <= 2) {
+    const guest = cleanPlayerName(state.players?.[1]?.name, 'P2');
+    return {
+      title: `${guest} joined Scrabble`,
+      body: state.turn === opp ? 'Your turn to open' : `Waiting for ${guest}`,
+    };
+  }
+  if (hasNewGame && !state.lastMove) {
+    return {
+      title: `${actor} started a rematch`,
+      body: state.turn === opp ? 'Your turn to open' : 'New game started',
+    };
+  }
+  if (state.status === 'finished') {
+    const s0 = state.endSummary?.finalScores?.[0] ?? state.players?.[0]?.score ?? 0;
+    const s1 = state.endSummary?.finalScores?.[1] ?? state.players?.[1]?.score ?? 0;
+    return {
+      title: `Game over vs ${actor}`,
+      body: `Final score ${s0}–${s1}`,
+    };
+  }
+  const lm = state.lastMove;
+  if (!lm) return { title: 'Your turn in Scrabble', body: 'Open to play your move' };
+  if (lm.type === 'play') {
+    const word = Array.isArray(lm.words) && lm.words[0] ? lm.words[0] : 'a word';
+    return {
+      title: `${actor} played ${word} (+${lm.score ?? 0})`,
+      body: state.pendingEndGame ? 'Accept or challenge final move' : 'Your turn in Scrabble',
+    };
+  }
+  if (lm.type === 'pass') return { title: `${actor} passed`, body: 'Your turn in Scrabble' };
+  if (lm.type === 'swap') return { title: `${actor} swapped tiles`, body: 'Your turn in Scrabble' };
+  if (lm.type === 'challenge_success') {
+    return { title: `${actor} challenged your play`, body: 'Words were reverted' };
+  }
+  if (lm.type === 'challenge_fail') {
+    return { title: `${actor}'s challenge failed`, body: 'Your turn in Scrabble' };
+  }
+  return { title: 'Your turn in Scrabble', body: 'Open to play your move' };
 }
 
 // ==================== PER-ROOM ONGOING SERIES SCOREBOARD ====================
@@ -279,17 +379,22 @@ export function recordGlobalHiscores(existing, event, now = Date.now()) {
     const score = validScore(wp.score, MAX_WORD_SCORE);
     const id = typeof wp.id === 'string' ? wp.id : `${event.gameId}:${event.seq}`;
     if (word && score && score > 0 && !board.topWords.some((e) => e.id === id)) {
-      board.topWords.push({
-        id,
-        word,
-        score,
-        playerName: cleanPlayerName(wp.playerName, 'Player'),
-        lexicon: lexiconOf(event),
-        at: now,
-      });
-      board.topWords.sort((a, b) => b.score - a.score || a.at - b.at);
-      board.topWords = board.topWords.slice(0, MAX_TOP_ENTRIES);
-      changed = true;
+      const qualifies =
+        board.topWords.length < MAX_TOP_ENTRIES ||
+        score > board.topWords[board.topWords.length - 1].score;
+      if (qualifies) {
+        board.topWords.push({
+          id,
+          word,
+          score,
+          playerName: cleanPlayerName(wp.playerName, 'Player'),
+          lexicon: lexiconOf(event),
+          at: now,
+        });
+        board.topWords.sort((a, b) => b.score - a.score || a.at - b.at);
+        board.topWords = board.topWords.slice(0, MAX_TOP_ENTRIES);
+        if (board.topWords.some((e) => e.id === id)) changed = true;
+      }
     }
   }
 
@@ -410,6 +515,7 @@ const MAX_DIRECTORY_PLAYERS = 100;
 const DIRECTORY_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 export const PING_COOLDOWN_MS = 60 * 1000;       // max 1 ping per target per 60s
 export const PING_HOURLY_LIMIT = 10;              // max 10 pings per target per hour
+export const DELIVER_HOURLY_LIMIT = 30;           // max 30 directory fallback move pushes per target per hour
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 export function emptyPushDirectory() {
@@ -473,6 +579,20 @@ export function checkPingRateLimit(record, now = Date.now()) {
   }
   const recent = (record.pingTimestamps || []).filter((ts) => now - ts < ONE_HOUR_MS);
   if (recent.length >= PING_HOURLY_LIMIT) {
+    const oldest = recent[0];
+    return {
+      allowed: false,
+      reason: 'hourly_limit',
+      retryAfterSec: Math.ceil((ONE_HOUR_MS - (now - oldest)) / 1000),
+    };
+  }
+  return { allowed: true, recent };
+}
+
+export function checkDeliverRateLimit(record, now = Date.now()) {
+  if (!record) return { allowed: false, reason: 'not_found' };
+  const recent = (record.deliverTimestamps || []).filter((ts) => now - ts < ONE_HOUR_MS);
+  if (recent.length >= DELIVER_HOURLY_LIMIT) {
     const oldest = recent[0];
     return {
       allowed: false,

@@ -120,6 +120,9 @@ export class BoardUI {
 
     const frag = document.createDocumentFragment();
     for (let r = 0; r < BOARD_SIZE; r++) {
+      const rowEl = document.createElement('div');
+      rowEl.setAttribute('role', 'row');
+      rowEl.style.display = 'contents';
       for (let c = 0; c < BOARD_SIZE; c++) {
         const cell = document.createElement('div');
         cell.className = 'cell';
@@ -137,8 +140,9 @@ export class BoardUI {
         }
 
         this.cellEls[r][c] = cell;
-        frag.appendChild(cell);
+        rowEl.appendChild(cell);
       }
+      frag.appendChild(rowEl);
     }
     this.gridEl.appendChild(frag);
   }
@@ -294,6 +298,7 @@ export class BoardUI {
   }
 
   setGameState(view) {
+    if (this.drag) this._cancelDrag();
     this.board = view.board;
     this.lastMoveCells = new Set();
     this.lastMoveFocus = null;
@@ -535,6 +540,9 @@ export class BoardUI {
         freshIdx += 1;
       }
       el.dataset.tileId = tile.id;
+      el.setAttribute('role', 'button');
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('aria-label', tile.isBlank ? 'Blank tile, 0 points' : `Letter ${tile.letter}, ${tile.points} points`);
       setTileFace(el, tile.isBlank ? '?' : tile.letter, tile.isBlank ? '' : tile.points, 'rack-pts');
       frag.appendChild(el);
     }
@@ -546,10 +554,20 @@ export class BoardUI {
 
     this.viewportEl.addEventListener('pointerdown', (e) => this._onBoardPointerDown(e));
     this.rackEl.addEventListener('pointerdown', (e) => this._onRackPointerDown(e));
+    this.rackEl.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const tileEl = e.target.closest('.rack-tile');
+      if (!tileEl) return;
+      const tile = this.myRack.find((t) => t.id === Number(tileEl.dataset.tileId));
+      if (!tile) return;
+      e.preventDefault();
+      this._handleRackTileTap(tile);
+    });
+    window.addEventListener('keydown', (e) => this._onKeyDown(e));
 
     window.addEventListener('pointermove', (e) => this._onGlobalPointerMove(e), { passive: false });
     window.addEventListener('pointerup', (e) => this._onGlobalPointerUp(e));
-    window.addEventListener('pointercancel', (e) => this._onGlobalPointerUp(e));
+    window.addEventListener('pointercancel', (e) => this._onGlobalPointerCancel(e));
     window.addEventListener('blur', () => {
       this._resetGestureState();
       this._cancelDrag();
@@ -667,12 +685,10 @@ export class BoardUI {
     }
     this._stopMomentum();
     const now = Date.now();
-    // Standard Pointer Events guard: evict dropped ghost pointers on a fresh primary touch
+    // Standard Pointer Events guard: a new primary touch guarantees all prior touch contacts ended
     if (e.pointerType === 'touch' && e.isPrimary && this.pointers.size > 0) {
-      for (const [id, pt] of this.pointers) {
-        if (now - (pt.time || 0) > 2500) this.pointers.delete(id);
-      }
-      if (this.pointers.size < 2) this.pinchStart = null;
+      this.pointers.clear();
+      this.pinchStart = null;
     }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, time: now });
 
@@ -692,7 +708,7 @@ export class BoardUI {
       return;
     }
 
-    if (this.pointers.size > 2) return;
+    if (this.pointers.size > 2 || this.drag) return;
 
     const hit = this._cellFromClientPoint(e.clientX, e.clientY);
     const pendingItem = hit ? this._pendingAt(hit.row, hit.col) : null;
@@ -733,7 +749,7 @@ export class BoardUI {
   }
 
   _onRackPointerDown(e) {
-    if (e.button && e.button !== 0) return;
+    if ((e.button && e.button !== 0) || this.drag) return;
     const tileEl = e.target.closest('.rack-tile');
     if (!tileEl) return;
 
@@ -983,13 +999,40 @@ export class BoardUI {
     }
   }
 
+  _onGlobalPointerCancel(e) {
+    this.pointers.delete(e.pointerId);
+    if (this.pointers.size < 2) {
+      this.pinchStart = null;
+      if (this.pointers.size === 0 && this.scale < SNAP_TO_1X) {
+        this.resetZoom(true);
+      }
+    }
+    if (this.drag && this.drag.pointerId === e.pointerId) {
+      this._cancelDrag();
+    }
+    if (this.pan && this.pan.pointerId === e.pointerId) {
+      this.pan = null;
+    }
+  }
+
   _onGlobalPointerUp(e) {
     const wasPinching = Boolean(this.pinchStart);
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
     if (wasPinching) {
-      if (this.pointers.size === 1 && this.scale > 1.02) {
-        // Hand the remaining finger over to a one-finger pan, so lifting one finger doesn't freeze the board
+      if (this.pointers.size >= 2) {
+        // Re-baseline pinch on remaining two pointers so lifting a 3rd finger never jumps
+        const [p1, p2] = [...this.pointers.values()];
+        this.pinchStart = {
+          dist: Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1,
+          midX: (p1.x + p2.x) / 2,
+          midY: (p1.y + p2.y) / 2,
+          scale: this.scale,
+          tx: this.tx,
+          ty: this.ty,
+        };
+      } else if (this.pointers.size === 1) {
+        // Always hand the remaining finger over to a pan (even near 1x so lifting finger 2 snaps back cleanly)
         const [remId, rem] = [...this.pointers.entries()][0];
         this.pan = {
           pointerId: remId,
@@ -1007,7 +1050,6 @@ export class BoardUI {
           fromPinch: true,
         };
       } else if (this.pointers.size === 0 && this.scale < SNAP_TO_1X) {
-        // A pinch that barely zoomed snaps back to the full board instead of sitting slightly off-centre
         this.resetZoom(true);
       }
       return;
@@ -1087,14 +1129,23 @@ export class BoardUI {
   }
 
   _hideGhostImmediate() {
+    if (this.ghostReturnTimer) {
+      clearTimeout(this.ghostReturnTimer);
+      this.ghostReturnTimer = null;
+    }
     this.ghostEl.classList.add('hidden');
     this.ghostEl.classList.remove('returning', 'over-valid');
   }
 
   _animateGhostBack(toX, toY) {
+    if (this.ghostReturnTimer) {
+      clearTimeout(this.ghostReturnTimer);
+      this.ghostReturnTimer = null;
+    }
     this.ghostEl.classList.add('returning');
     this.ghostEl.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(0.85)`;
-    setTimeout(() => {
+    this.ghostReturnTimer = setTimeout(() => {
+      this.ghostReturnTimer = null;
       if (!this.drag?.active) {
         this._hideGhostImmediate();
       }
@@ -1239,6 +1290,10 @@ export class BoardUI {
 
     if (isDoubleTap) {
       this.lastTap.time = 0;
+      if (this.cursor) {
+        this.cursor = null;
+        this.renderBoard();
+      }
       if (this.scale >= 1.35) {
         this.resetZoom(true);
       } else {
@@ -1283,6 +1338,10 @@ export class BoardUI {
 
   _placeTileAt(tile, row, col, advanceCursor) {
     const commit = (placedTile) => {
+      // Re-verify cell and rack ownership in case an incoming sync arrived while blank modal was open
+      if (this._isOccupied(row, col)) return;
+      if (!this.myRack.some((t) => t.id === placedTile.id)) return;
+      if (this.pending.some((p) => p.tile.id === placedTile.id)) return;
       this.pending.push({ row, col, tile: placedTile });
       if (advanceCursor && this.cursor) {
         this._advanceCursor(row, col, this.cursor.dir);
@@ -1324,5 +1383,46 @@ export class BoardUI {
       this._liveReorderRack(removed.tile.id, dropClientX);
     }
     this.onPendingChange?.(this.pending);
+  }
+
+  _onKeyDown(e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
+    if (this.viewportEl.closest('.hidden')) return;
+    if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
+
+    if (e.key === 'Backspace' && this.pending.length > 0) {
+      e.preventDefault();
+      const last = this.pending[this.pending.length - 1];
+      this.cursor = { row: last.row, col: last.col, dir: this.cursor?.dir || 'H' };
+      this._removePendingTile(last.row, last.col);
+      return;
+    }
+
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      e.preventDefault();
+      const cur = this.cursor || { row: 7, col: 7, dir: 'H' };
+      const dr = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+      const dc = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+      const nr = Math.max(0, Math.min(BOARD_SIZE - 1, cur.row + dr));
+      const nc = Math.max(0, Math.min(BOARD_SIZE - 1, cur.col + dc));
+      this.cursor = { row: nr, col: nc, dir: dr !== 0 ? 'V' : 'H' };
+      this.renderBoard();
+      return;
+    }
+
+    if (/^[a-zA-Z]$/.test(e.key) && this.cursor && !this._isOccupied(this.cursor.row, this.cursor.col)) {
+      const ch = e.key.toUpperCase();
+      const avail = this._getAvailableRackTiles();
+      const exact = avail.find((t) => !t.isBlank && t.letter === ch);
+      const blank = !exact ? avail.find((t) => t.isBlank) : null;
+      const picked = exact || blank;
+      if (picked) {
+        e.preventDefault();
+        const tileToPlace = picked.isBlank ? { ...picked, assignedLetter: ch } : picked;
+        this._placeTileAt(tileToPlace, this.cursor.row, this.cursor.col, true);
+      }
+    }
   }
 }

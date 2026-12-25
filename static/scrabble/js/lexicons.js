@@ -18,11 +18,11 @@ export function lexiconOf(state) {
 }
 
 export function lexiconFile(lexicon) {
-  return (LEXICONS[lexicon] || LEXICONS[LEGACY_LEXICON]).file;
+  return (isLexicon(lexicon) ? LEXICONS[lexicon] : LEXICONS[LEGACY_LEXICON]).file;
 }
 
 export function lexiconLabel(lexicon) {
-  return (LEXICONS[lexicon] || LEXICONS[LEGACY_LEXICON]).label;
+  return (isLexicon(lexicon) ? LEXICONS[lexicon] : LEXICONS[LEGACY_LEXICON]).label;
 }
 
 /** The player's chosen word list for new games (NWL unless they picked another). */

@@ -149,6 +149,9 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary) {
   const placements = [];
 
   for (const p of rawPlacements) {
+    if (!p || typeof p !== 'object') {
+      return { ok: false, error: 'Invalid tile placement.' };
+    }
     const tileId = p.tileId ?? p.tile?.id;
     const rackTile = rackById.get(tileId);
     if (!rackTile) {
@@ -236,11 +239,17 @@ export function applyPlay(state, playerIndex, rawPlacements, dictionary) {
     if (next.mode === 'challenge') {
       // Allow opponent to challenge or accept the game-ending play
       next.pendingEndGame = true;
+      next.pendingEndReason = 'went_out';
     } else {
       finalizeGame(next, 'went_out', playerIndex);
     }
-  } else if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS && next.mode !== 'challenge') {
-    finalizeGame(next, 'scoreless_turns', null);
+  } else if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS) {
+    if (next.mode === 'challenge') {
+      next.pendingEndGame = true;
+      next.pendingEndReason = 'scoreless_turns';
+    } else {
+      finalizeGame(next, 'scoreless_turns', null);
+    }
   }
 
   return { ok: true, state: next, moveResult };
@@ -257,10 +266,12 @@ export function acceptPendingEndGame(state, playerIndex) {
     return { ok: false, error: 'Only the opponent can accept or challenge.' };
   }
   const next = structuredClone(state);
+  const reason = next.pendingEndReason === 'scoreless_turns' ? 'scoreless_turns' : 'went_out';
   next.pendingEndGame = false;
+  delete next.pendingEndReason;
   const wentOutIndex = next.lastMove?.playerIndex ?? (1 - playerIndex);
   if (next.lastMove) next.lastMove.challengeable = false;
-  finalizeGame(next, 'went_out', wentOutIndex);
+  finalizeGame(next, reason, reason === 'went_out' ? wentOutIndex : null);
   next.seq += 1;
   return { ok: true, state: next };
 }
@@ -322,6 +333,7 @@ export function applyChallenge(state, challengerIndex, dictionary, rng = rngFor(
     offender.score -= next.lastMove.score;
 
     next.pendingEndGame = false;
+    delete next.pendingEndReason;
     next.consecutiveScorelessTurns = (next.lastMove.prevScorelessTurns || 0) + 1;
     next.lastMove = {
       type: 'challenge_success',
@@ -361,7 +373,9 @@ export function applyChallenge(state, challengerIndex, dictionary, rng = rngFor(
     });
 
     const wasPendingEnd = next.pendingEndGame;
+    const pendingReason = next.pendingEndReason === 'scoreless_turns' ? 'scoreless_turns' : 'went_out';
     next.pendingEndGame = false;
+    delete next.pendingEndReason;
     const prevMove = next.lastMove;
     next.lastMove = {
       type: 'challenge_fail',
@@ -373,7 +387,9 @@ export function applyChallenge(state, challengerIndex, dictionary, rng = rngFor(
 
     next.seq += 1;
     if (wasPendingEnd) {
-      finalizeGame(next, 'went_out', offenderIndex);
+      finalizeGame(next, pendingReason, pendingReason === 'went_out' ? offenderIndex : null);
+    } else if (next.consecutiveScorelessTurns >= MAX_SCORELESS_TURNS) {
+      finalizeGame(next, 'scoreless_turns', null);
     } else {
       next.turn = 1 - challengerIndex;
     }

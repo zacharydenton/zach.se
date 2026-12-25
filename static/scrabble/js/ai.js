@@ -2,7 +2,7 @@
 // Uses a compact 26-bit letter bitmask index (~1 MB) + perpendicular cross-check bitmasks
 // to evaluate all legal board moves in tens of milliseconds without blocking mobile UI.
 
-import { BOARD_SIZE, CENTER, MIN_BAG_FOR_SWAP } from './constants.js';
+import { BOARD_SIZE, CENTER, MIN_BAG_FOR_SWAP, MAX_SCORELESS_TURNS } from './constants.js';
 import { validateAndScoreMove, isBoardEmpty } from './rules.js';
 
 const ALL_LETTERS_MASK = (1 << 26) - 1;
@@ -141,10 +141,9 @@ function computeCrossChecks(board, dr, dc, dictionary) {
  * Find all legal moves for `rack` on `board` using SOWPODS `dictionary`.
  * Returns an array of `{ word, score, placements, usedCount, keptBlank, keptS }`.
  */
-export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = Infinity, timeBudgetMs = 260 } = {}) {
+export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = Infinity, timeBudgetMs = null } = {}) {
   const dictIdx = getDictionaryIndex(dictionary);
   if (!dictIdx || !Array.isArray(rack) || rack.length === 0) return [];
-  const deadline = performance.now() + timeBudgetMs;
 
   const rackCounts = new Uint8Array(26);
   let rackMask = 0;
@@ -160,6 +159,8 @@ export function generateAllLegalMoves(board, rack, dictionary, { maxMoves = Infi
       }
     }
   }
+  const budget = timeBudgetMs ?? (blankCount >= 2 ? 750 : 400);
+  const deadline = performance.now() + budget;
 
   const moves = [];
   const seenSingleMoves = new Set();
@@ -498,10 +499,15 @@ export function chooseAiAction(state, aiPlayerIndex, dictionary, difficulty = 'm
       return a.usedCount - b.usedCount;
     });
 
+    const canSafeSwap =
+      state.bag.length >= MIN_BAG_FOR_SWAP &&
+      rack.length >= 5 &&
+      (state.consecutiveScorelessTurns || 0) < MAX_SCORELESS_TURNS - 1;
+
     if (difficulty === 'hard') {
       const best = moves[moves.length - 1];
       // If stuck with a terrible <=5pt play and plenty of tiles in bag, swap bad tiles
-      if (best.score <= 5 && state.bag.length >= MIN_BAG_FOR_SWAP && rack.length >= 5) {
+      if (best.score <= 5 && canSafeSwap) {
         const swapIds = pickTilesToSwap(rack);
         if (swapIds.length > 0) return { type: 'swap', tileIds: swapIds };
       }
@@ -510,7 +516,7 @@ export function chooseAiAction(state, aiPlayerIndex, dictionary, difficulty = 'm
 
     if (difficulty === 'matched') {
       const best = moves[moves.length - 1];
-      if (best.score <= 5 && state.bag.length >= MIN_BAG_FOR_SWAP && rack.length >= 5) {
+      if (best.score <= 5 && canSafeSwap) {
         const swapIds = pickTilesToSwap(rack);
         if (swapIds.length > 0) return { type: 'swap', tileIds: swapIds };
       }

@@ -4,6 +4,36 @@ import { enableRoomWebPush, disableRoomWebPush, enableLobbyWebPush, disableLobby
 import { h } from './util.js';
 
 const PUSH_PLAYERS_CACHE_KEY = 'zach_scrabble_push_players_v1';
+const PUSH_OPTOUT_LOBBY_KEY = 'zach_scrabble_push_optout_lobby';
+const PUSH_OPTOUT_ROOMS_KEY = 'zach_scrabble_push_optout_rooms';
+
+function isLobbyPushOptedOut() {
+  try { return localStorage.getItem(PUSH_OPTOUT_LOBBY_KEY) === '1'; } catch { return false; }
+}
+function setLobbyPushOptOut(optOut) {
+  try {
+    if (optOut) localStorage.setItem(PUSH_OPTOUT_LOBBY_KEY, '1');
+    else localStorage.removeItem(PUSH_OPTOUT_LOBBY_KEY);
+  } catch { /* ignore */ }
+}
+function readOptedOutRooms() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PUSH_OPTOUT_ROOMS_KEY) || '[]');
+    return new Set(Array.isArray(raw) ? raw.filter((r) => typeof r === 'string') : []);
+  } catch { return new Set(); }
+}
+function isRoomPushOptedOut(roomId) {
+  return Boolean(roomId && readOptedOutRooms().has(roomId));
+}
+function setRoomPushOptOut(roomId, optOut) {
+  if (!roomId) return;
+  try {
+    const set = readOptedOutRooms();
+    if (optOut) set.add(roomId);
+    else set.delete(roomId);
+    localStorage.setItem(PUSH_OPTOUT_ROOMS_KEY, JSON.stringify([...set].slice(-40)));
+  } catch { /* ignore */ }
+}
 
 function readCachedPushPlayers() {
   try {
@@ -24,7 +54,10 @@ function writeCachedPushPlayers(players) {
 export class PushUi {
   _renderNotifyButton() {
     this.notifyToggleBtn.classList.toggle('active-icon', this.pushEnabled);
-    this.lobbyNotifyBtn?.classList.toggle('active-icon', this.lobbyPushEnabled || this.pushEnabled);
+    this.notifyToggleBtn.setAttribute('aria-pressed', String(Boolean(this.pushEnabled)));
+    const lobbyOn = Boolean(this.lobbyPushEnabled || this.pushEnabled);
+    this.lobbyNotifyBtn?.classList.toggle('active-icon', lobbyOn);
+    this.lobbyNotifyBtn?.setAttribute('aria-pressed', String(lobbyOn));
   }
 
   _getCurrentPlayerName() {
@@ -39,19 +72,22 @@ export class PushUi {
   }
 
   async _syncLobbyPushSubscription() {
-    if (!isPushSupported() || Notification.permission !== 'granted') return;
+    if (!isPushSupported() || Notification.permission !== 'granted' || isLobbyPushOptedOut()) return;
     const name = this._getCurrentPlayerName();
     if (!name) return;
-    const res = await enableLobbyWebPush(name, { prompt: false });
-    this.lobbyPushEnabled = res.ok;
-    this._renderNotifyButton();
+    try {
+      const res = await enableLobbyWebPush(name, { prompt: false });
+      this.lobbyPushEnabled = Boolean(res?.ok);
+      this._renderNotifyButton();
+    } catch { /* ignore offline */ }
   }
 
   async _toggleLobbyWebPush() {
     if (this._lobbyPushBusy) return;
     const name = this._getCurrentPlayerName();
     if (this.lobbyPushEnabled) {
-      // Optimistic turn-off: instant UI response, network unsubscribe in background
+      // Optimistic turn-off: instant UI response, persist opt-out so reload doesn't re-enable
+      setLobbyPushOptOut(true);
       this.lobbyPushEnabled = false;
       this._renderNotifyButton();
       this.showToast('Invite pings off');
@@ -72,44 +108,55 @@ export class PushUi {
     this.lobbyNotifyBtn?.classList.add('btn-busy', 'active-icon');
     try {
       const res = await enableLobbyWebPush(name, { prompt: true });
-      if (res.ok) {
+      if (res?.ok) {
+        setLobbyPushOptOut(false);
         this.lobbyPushEnabled = true;
-        this._renderNotifyButton();
         this.showToast(`Ready for pings as ${name}`);
       } else {
         this.lobbyPushEnabled = false;
-        this._renderNotifyButton();
-        if (res.reason === 'name_taken') this.showToast('Name in use on another device');
-        else if (res.reason === 'denied') this.showToast('Notifications blocked in browser');
+        if (res?.reason === 'name_taken') this.showToast('Name in use on another device');
+        else if (res?.reason === 'denied') this.showToast('Notifications blocked in browser');
+        else if (res?.reason === 'network_error') this.showToast('Offline — try again when connected');
         else this.showToast('Push unavailable');
       }
+    } catch {
+      this.lobbyPushEnabled = false;
+      this.showToast('Push unavailable');
     } finally {
       this._lobbyPushBusy = false;
       this.lobbyNotifyBtn?.classList.remove('btn-busy');
+      this._renderNotifyButton();
     }
   }
 
   async _syncExistingPushSubscription() {
-    if (!this.roomId || !isPushSupported()) return;
+    const roomId = this.roomId;
+    if (!roomId || !isPushSupported() || isRoomPushOptedOut(roomId)) return;
     if (Notification.permission !== 'granted') return;
-    const res = await enableRoomWebPush(this.roomId, this.myIndex, {
-      prompt: false,
-      playerName: this.myName,
-    });
-    this.pushEnabled = res.ok;
-    if (res.ok) this.lobbyPushEnabled = true;
-    this._renderNotifyButton();
+    try {
+      const res = await enableRoomWebPush(roomId, this.myIndex, {
+        prompt: false,
+        playerName: this.myName,
+      });
+      if (this.roomId !== roomId) return;
+      this.pushEnabled = Boolean(res?.ok);
+      if (res?.ok && !res.nameTaken && !isLobbyPushOptedOut()) this.lobbyPushEnabled = true;
+      this._renderNotifyButton();
+    } catch { /* ignore offline */ }
   }
 
   async _toggleWebPush() {
-    if (!this.roomId || this._roomPushBusy) return;
+    const roomId = this.roomId;
+    if (!roomId || this._roomPushBusy) return;
     if (this.pushEnabled) {
-      // Optimistic turn-off: instant UI response, network unsubscribe in background
+      // Optimistic turn-off: persist opt-out so reopening room doesn't re-enable
+      setRoomPushOptOut(roomId, true);
+      setLobbyPushOptOut(true);
       this.pushEnabled = false;
       this.lobbyPushEnabled = false;
       this._renderNotifyButton();
       this.showToast('Push off');
-      disableRoomWebPush(this.roomId, this.myIndex, this.myName).catch(() => {});
+      disableRoomWebPush(roomId, this.myIndex, this.myName).catch(() => {});
       return;
     }
 
@@ -121,24 +168,32 @@ export class PushUi {
     this._roomPushBusy = true;
     this.notifyToggleBtn?.classList.add('btn-busy', 'active-icon');
     try {
-      const res = await enableRoomWebPush(this.roomId, this.myIndex, {
+      const res = await enableRoomWebPush(roomId, this.myIndex, {
         prompt: true,
         playerName: this.myName,
       });
-      if (res.ok) {
+      if (this.roomId !== roomId) return;
+      if (res?.ok) {
+        setRoomPushOptOut(roomId, false);
+        setLobbyPushOptOut(false);
         this.pushEnabled = true;
-        this.lobbyPushEnabled = true;
-        this._renderNotifyButton();
+        if (!res.nameTaken) this.lobbyPushEnabled = true;
         this.showToast('Push notifications on');
       } else {
         this.pushEnabled = false;
-        this._renderNotifyButton();
-        if (res.reason === 'denied') this.showToast('Notifications blocked in browser');
+        if (res?.reason === 'denied') this.showToast('Notifications blocked in browser');
+        else if (res?.reason === 'network_error') this.showToast('Offline — try again when connected');
         else this.showToast('Push unavailable');
+      }
+    } catch {
+      if (this.roomId === roomId) {
+        this.pushEnabled = false;
+        this.showToast('Push unavailable');
       }
     } finally {
       this._roomPushBusy = false;
       this.notifyToggleBtn?.classList.remove('btn-busy');
+      this._renderNotifyButton();
     }
   }
 
@@ -164,9 +219,12 @@ export class PushUi {
       this.waitingPingList.classList.add('hidden');
       return;
     }
-    const existingPinged = new Set(
-      [...this.waitingPingList.querySelectorAll('.ping-chip.pinged')].map((el) => el.dataset.targetName)
-    );
+    const roomKey = this.roomId || '';
+    if (this._pingStateRoom !== roomKey) {
+      this._pingStateRoom = roomKey;
+      this._pingedTargets = new Set();
+      this._pingingTargets = new Set();
+    }
     const frag = document.createDocumentFragment();
     for (const targetName of others) {
       const chip = document.createElement('button');
@@ -174,36 +232,48 @@ export class PushUi {
       chip.className = 'ping-chip';
       chip.dataset.targetName = targetName;
       const sendSvg =
-        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
+        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
       const setLabel = (iconHtml, label) => {
         chip.innerHTML = iconHtml;
         chip.append(h('span', '', label));
       };
-      if (existingPinged.has(targetName)) {
+      if (this._pingedTargets.has(targetName)) {
         chip.classList.add('pinged');
         chip.disabled = true;
         setLabel(sendSvg, `Pinged ${targetName}`);
+      } else if (this._pingingTargets.has(targetName)) {
+        chip.classList.add('pinging');
+        chip.disabled = true;
+        setLabel('<span class="spinner" aria-hidden="true"></span>', `Pinging ${targetName}…`);
       } else {
         setLabel(sendSvg, `Ping ${targetName}`);
       }
       chip.addEventListener('click', async () => {
         const targetRoom = this.roomId;
-        if (!targetRoom || chip.disabled) return;
+        if (!targetRoom || this._pingingTargets.has(targetName) || this._pingedTargets.has(targetName)) return;
+        this._pingingTargets.add(targetName);
         chip.disabled = true;
         chip.classList.add('pinging');
         setLabel('<span class="spinner" aria-hidden="true"></span>', `Pinging ${targetName}…`);
-        await this._waitForSync();
-        if (this.roomId !== targetRoom) return;
+        const synced = await this._waitForSync();
+        if (this.roomId !== targetRoom) {
+          this._pingingTargets.delete(targetName);
+          return;
+        }
+        if (!synced) {
+          this._pingingTargets.delete(targetName);
+          this.showToast('Offline — try again when connected');
+          this._renderWaitingPingChips(this.pushPlayers?.length ? this.pushPlayers : readCachedPushPlayers());
+          return;
+        }
         const res = await inviteToRoom(targetRoom, targetName);
-        chip.classList.remove('pinging');
+        this._pingingTargets.delete(targetName);
+        if (this.roomId !== targetRoom) return;
         this.showToast(this._formatPingResultToast(res, targetName));
         if (res?.pushed) {
-          chip.classList.add('pinged');
-          setLabel(sendSvg, `Pinged ${targetName}`);
-        } else {
-          chip.disabled = false;
-          setLabel(sendSvg, `Ping ${targetName}`);
+          this._pingedTargets.add(targetName);
         }
+        this._renderWaitingPingChips(this.pushPlayers?.length ? this.pushPlayers : readCachedPushPlayers());
       });
       frag.appendChild(chip);
     }
@@ -240,14 +310,20 @@ export class PushUi {
     this.showToast(`Pinging ${targetName}…`);
     const roomId = this.roomId;
     // The invite is sent by the room itself, so the room must exist on the server first
-    await this._waitForSync();
+    const synced = await this._waitForSync();
     if (this.roomId !== roomId) return;
+    if (!synced) {
+      this.showToast('Offline — try again when connected');
+      return;
+    }
     const res = await inviteToRoom(roomId, targetName);
+    if (this.roomId !== roomId) return;
     this.showToast(this._formatPingResultToast(res, targetName));
   }
 
   async _pingCurrentOpponent(kind = 'nudge', btnEl = null) {
-    if (!this.roomId || this._pingInFlight) return;
+    const roomId = this.roomId;
+    if (!roomId || this._pingInFlight) return;
     const oppName = this.view?.players?.[1 - this.myIndex]?.name || 'Opponent';
     this._pingInFlight = true;
     if (btnEl) {
@@ -256,7 +332,8 @@ export class PushUi {
     }
     try {
       // The server falls back to the global push directory if the opponent enabled pings from the lobby
-      const res = await pingRoomOpponent(this.roomId, { byPlayer: this.myIndex, kind });
+      const res = await pingRoomOpponent(roomId, { byPlayer: this.myIndex, kind });
+      if (this.roomId !== roomId) return;
       this.showToast(this._formatPingResultToast(res, oppName));
       if (res?.pushed && btnEl) {
         btnEl.classList.add('active-icon');

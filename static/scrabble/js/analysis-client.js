@@ -21,6 +21,7 @@ function getWorker() {
         return;
       }
       pending.delete(id);
+      if (req.timer) clearTimeout(req.timer);
       if (ok) req.resolve(result);
       else req.reject(new Error(error));
     };
@@ -31,6 +32,7 @@ function getWorker() {
       try { dead?.terminate(); } catch { /* ignore */ }
       for (const [id, req] of pending) {
         pending.delete(id);
+        if (req.timer) clearTimeout(req.timer);
         runInline(req.message, req.onProgress).then(req.resolve, req.reject);
       }
     };
@@ -46,18 +48,32 @@ function getWorker() {
 async function runInline(message, onProgress) {
   const { rankMoves, reviewGame } = await import('./analysis.js');
   const dict = await getDictionary(message.lexicon);
-  if (message.type === 'best') return rankMoves(message.board, message.rack, dict).slice(0, message.limit || 5);
+  if (message.type === 'best') return rankMoves(message.board, message.rack, dict).slice(0, message.limit ?? 5);
   if (message.type === 'review') return reviewGame(message.history, dict, { onProgress });
   throw new Error(`Unknown analysis message type: ${message.type}`);
 }
+
+const WORKER_TIMEOUT_MS = 60000;
 
 function request(message, onProgress) {
   const w = getWorker();
   if (!w) return runInline(message, onProgress);
   const id = nextId++;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject, onProgress, message });
-    w.postMessage({ ...message, id });
+    const timer = setTimeout(() => {
+      const req = pending.get(id);
+      if (!req) return;
+      pending.delete(id);
+      reject(new Error('Analysis timed out'));
+    }, WORKER_TIMEOUT_MS);
+    pending.set(id, { resolve, reject, onProgress, message, timer });
+    try {
+      w.postMessage({ ...message, id });
+    } catch (err) {
+      clearTimeout(timer);
+      pending.delete(id);
+      reject(err);
+    }
   });
 }
 

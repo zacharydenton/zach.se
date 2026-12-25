@@ -6,8 +6,10 @@ import { isLexicon } from './lexicons.js';
 
 const TOTAL_TILES = createTileBag().length;
 const MAX_NAME_LEN = 32;
-const MAX_HISTORY = 400;
+const MAX_HISTORY = 1200;
+const MAX_MOVE_WORDS = 8;
 const MOVE_TYPES = new Set(['play', 'swap', 'pass', 'challenge_success', 'challenge_fail']);
+const END_REASONS = new Set(['went_out', 'scoreless_turns', 'timeout']);
 
 const isInt = (n) => Number.isSafeInteger(n);
 const isWord = (w) => typeof w === 'string' && /^[A-Z]{2,15}$/.test(w);
@@ -35,18 +37,27 @@ function isValidLastMove(m) {
   if (m === null || m === undefined) return true;
   if (typeof m !== 'object' || Array.isArray(m)) return false;
   if (!MOVE_TYPES.has(m.type) || !isIdx(m.playerIndex) || !isName(m.playerName ?? '')) return false;
-  if (m.words !== undefined && !(Array.isArray(m.words) && m.words.every(isWord))) return false;
-  if (m.invalidWords !== undefined && !(Array.isArray(m.invalidWords) && m.invalidWords.every(isWord))) return false;
+  if (m.words !== undefined && !(Array.isArray(m.words) && m.words.length <= MAX_MOVE_WORDS && m.words.every(isWord))) return false;
+  if (m.invalidWords !== undefined && !(Array.isArray(m.invalidWords) && m.invalidWords.length <= MAX_MOVE_WORDS && m.invalidWords.every(isWord))) return false;
   for (const k of ['score', 'count', 'revertedScore', 'prevScorelessTurns']) {
     if (m[k] !== undefined && !isInt(m[k])) return false;
   }
+  if (m.challengeable !== undefined && typeof m.challengeable !== 'boolean') return false;
   if (m.placements !== undefined) {
     if (!Array.isArray(m.placements) || m.placements.length > RACK_SIZE) return false;
     for (const p of m.placements) {
       if (!p || !isCell(p.row) || !isCell(p.col) || !isValidBoardTile(p.tile)) return false;
     }
   }
-  if (m.drawnTileIds !== undefined && !(Array.isArray(m.drawnTileIds) && m.drawnTileIds.every(isInt))) return false;
+  if (
+    m.drawnTileIds !== undefined &&
+    !(Array.isArray(m.drawnTileIds) && m.drawnTileIds.length <= RACK_SIZE && m.drawnTileIds.every((id) => isInt(id) && id >= 0 && id < TOTAL_TILES))
+  ) {
+    return false;
+  }
+  if (m.type === 'play' && m.challengeable === true) {
+    if (!Array.isArray(m.placements) || !Array.isArray(m.words) || m.words.length === 0) return false;
+  }
   if (m.targetName !== undefined && !isName(m.targetName)) return false;
   return true;
 }
@@ -57,8 +68,8 @@ function isValidHistoryEntry(h) {
   if (h.seq !== undefined && !isInt(h.seq)) return false;
   if (h.score !== undefined && !isInt(h.score)) return false;
   if (h.count !== undefined && !isInt(h.count)) return false;
-  if (h.words !== undefined && !(Array.isArray(h.words) && h.words.every(isWord))) return false;
-  if (h.invalidWords !== undefined && !(Array.isArray(h.invalidWords) && h.invalidWords.every(isWord))) return false;
+  if (h.words !== undefined && !(Array.isArray(h.words) && h.words.length <= MAX_MOVE_WORDS && h.words.every(isWord))) return false;
+  if (h.invalidWords !== undefined && !(Array.isArray(h.invalidWords) && h.invalidWords.length <= MAX_MOVE_WORDS && h.invalidWords.every(isWord))) return false;
   if (h.isBingo !== undefined && typeof h.isBingo !== 'boolean') return false;
   if (h.rackBefore !== undefined && !(typeof h.rackBefore === 'string' && /^[A-Z_]{0,7}$/.test(h.rackBefore))) return false;
   if (h.targetIndex !== undefined && !isIdx(h.targetIndex)) return false;
@@ -76,10 +87,12 @@ function isValidHistoryEntry(h) {
 
 function isValidEndSummary(s) {
   if (s === null || s === undefined) return true;
-  if (typeof s !== 'object') return false;
+  if (typeof s !== 'object' || Array.isArray(s)) return false;
+  if (s.reason !== undefined && !END_REASONS.has(s.reason)) return false;
   if (!Array.isArray(s.finalScores) || s.finalScores.length !== 2 || !s.finalScores.every(isInt)) return false;
   if (!Array.isArray(s.adjustments) || s.adjustments.length !== 2 || !s.adjustments.every(isInt)) return false;
   if (!(s.winnerIndex === null || isIdx(s.winnerIndex))) return false;
+  if (s.wentOutIndex !== undefined && s.wentOutIndex !== null && !isIdx(s.wentOutIndex)) return false;
   if (s.timedOutIndex !== undefined && !isIdx(s.timedOutIndex)) return false;
   return true;
 }
@@ -98,6 +111,7 @@ export function validateGameState(state) {
   if (!isIdx(state.turn)) return false;
   if (!isInt(state.consecutiveScorelessTurns) || state.consecutiveScorelessTurns < 0) return false;
   if (typeof state.pendingEndGame !== 'boolean') return false;
+  if (state.pendingEndReason !== undefined && state.pendingEndReason !== 'went_out' && state.pendingEndReason !== 'scoreless_turns') return false;
   if (state.guestJoined !== undefined && typeof state.guestJoined !== 'boolean') return false;
   if (state.turnLimitHours !== undefined && ![0, 24, 72].includes(state.turnLimitHours)) return false;
 
@@ -142,6 +156,7 @@ export function validateGameState(state) {
   if (!Array.isArray(state.history) || state.history.length > MAX_HISTORY) return false;
   if (!state.history.every(isValidHistoryEntry)) return false;
   if (!isValidEndSummary(state.endSummary)) return false;
+  if (state.status === 'finished' && !state.endSummary) return false;
   return true;
 }
 
@@ -173,19 +188,39 @@ export function validatePlayerView(view) {
   if (view.status !== 'playing' && view.status !== 'finished') return false;
   if (!isIdx(view.turn) || !isIdx(view.myIndex)) return false;
   if (typeof view.pendingEndGame !== 'boolean') return false;
+  if (view.pendingEndReason !== undefined && view.pendingEndReason !== 'went_out' && view.pendingEndReason !== 'scoreless_turns') return false;
+  if (view.consecutiveScorelessTurns !== undefined && (!isInt(view.consecutiveScorelessTurns) || view.consecutiveScorelessTurns < 0)) return false;
+  if (view.roomId !== undefined && (typeof view.roomId !== 'string' || view.roomId.length > 40)) return false;
+  const seen = new Set();
+  const take = (t) => {
+    if (seen.has(t.id)) return false;
+    seen.add(t.id);
+    return true;
+  };
   if (!Array.isArray(view.board) || view.board.length !== BOARD_SIZE) return false;
   for (const row of view.board) {
     if (!Array.isArray(row) || row.length !== BOARD_SIZE) return false;
-    if (!row.every((c) => c === null || isValidBoardTile(c))) return false;
+    for (const cell of row) {
+      if (cell === null) continue;
+      if (!isValidBoardTile(cell) || !take(cell)) return false;
+    }
   }
-  if (!Array.isArray(view.myRack) || view.myRack.length > RACK_SIZE || !view.myRack.every(isValidTile)) return false;
+  if (!Array.isArray(view.myRack) || view.myRack.length > RACK_SIZE) return false;
+  for (const t of view.myRack) {
+    if (!isValidTile(t) || !take(t)) return false;
+  }
   if (!Array.isArray(view.players) || view.players.length !== 2) return false;
   for (let i = 0; i < 2; i++) {
     const p = view.players[i];
     if (!p || typeof p !== 'object' || p.index !== i || !isName(p.name) || !isInt(p.score)) return false;
     if (!isInt(p.rackCount) || p.rackCount < 0 || p.rackCount > RACK_SIZE) return false;
-    if (p.rack !== undefined && !(Array.isArray(p.rack) && p.rack.length <= RACK_SIZE && p.rack.every(isValidTile))) {
-      return false;
+    if (i === view.myIndex && p.rackCount !== view.myRack.length) return false;
+    if (p.rack !== undefined) {
+      if (!Array.isArray(p.rack) || p.rack.length > RACK_SIZE || p.rack.length !== p.rackCount) return false;
+      for (const t of p.rack) {
+        if (!isValidTile(t)) return false;
+        if (i !== view.myIndex && !take(t)) return false;
+      }
     }
   }
   if (!isValidLastMove(view.lastMove)) return false;
@@ -193,5 +228,6 @@ export function validatePlayerView(view) {
     return false;
   }
   if (!isValidEndSummary(view.endSummary)) return false;
+  if (view.status === 'finished' && !view.endSummary) return false;
   return true;
 }

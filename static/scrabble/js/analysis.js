@@ -113,7 +113,9 @@ export function reviewGame(history, dictionary, { onProgress, timeBudgetMs = 300
   const out = [];
   turns.forEach(({ entry, i }, n) => {
     const rack = rackFromLetters(entry.rackBefore);
-    const best = rankMoves(before[i], rack, dictionary, { timeBudgetMs })[0] || null;
+    const ranked = rankMoves(before[i], rack, dictionary, { timeBudgetMs });
+    const best = ranked[0] || null;
+    const hasBingo = ranked.some((m) => m.isBingo);
     const wasReverted = entry.type === 'play' && reverted.has(i);
     const played = entry.type === 'play' && !wasReverted ? entry.score : 0;
     out.push({
@@ -123,6 +125,7 @@ export function reviewGame(history, dictionary, { onProgress, timeBudgetMs = 300
       type: entry.type,
       rack: entry.rackBefore,
       challengedOff: wasReverted,
+      hasBingo,
       played: entry.type === 'play'
         ? {
             words: entry.words,
@@ -159,8 +162,9 @@ export function summarizeReview(turns, playerIndex) {
     const pScore = t.challengedOff ? 0 : (t.played?.score || 0);
     played += pScore;
     best += Math.max(t.best?.score || 0, pScore);
-    if (t.best?.isBingo) bingosAvailable++;
-    if (!t.challengedOff && t.played?.isBingo) bingosFound++;
+    const playedBingo = !t.challengedOff && Boolean(t.played?.isBingo);
+    if (t.hasBingo || t.best?.isBingo || playedBingo) bingosAvailable++;
+    if (playedBingo) bingosFound++;
   }
   return {
     played,

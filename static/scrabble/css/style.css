@@ -35,7 +35,8 @@
   --amber-ink: #ffffff;
   --amber-soft: rgba(168, 83, 18, 0.2);
   --amber-shadow: rgba(168, 83, 18, 0.24);
-  --danger: #c8372d;
+  --danger: #be3027;
+  --danger-bg: #be3027;
   --danger-ink: #ffffff;
   --danger-soft: rgba(200, 55, 45, 0.1);
   --danger-border: rgba(200, 55, 45, 0.3);
@@ -109,6 +110,7 @@
   --amber-soft: rgba(232, 156, 72, 0.3);
   --amber-shadow: rgba(0, 0, 0, 0.45);
   --danger: #ef645b;
+  --danger-bg: #c43830;
   --danger-ink: #ffffff;
   --danger-soft: rgba(239, 100, 91, 0.18);
   --danger-border: rgba(239, 100, 91, 0.42);
@@ -177,6 +179,7 @@
     --amber-soft: rgba(232, 156, 72, 0.3);
     --amber-shadow: rgba(0, 0, 0, 0.45);
     --danger: #ef645b;
+    --danger-bg: #c43830;
     --danger-ink: #ffffff;
     --danger-soft: rgba(239, 100, 91, 0.18);
     --danger-border: rgba(239, 100, 91, 0.42);
@@ -231,17 +234,18 @@
   --text: #211b17;
   --muted: #695e55;
 
-  --accent: #b84e30;
-  --accent-bg: #b84e30;
+  --accent: #a84427;
+  --accent-bg: #a84427;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(184, 78, 48, 0.13);
-  --accent-shadow: rgba(184, 78, 48, 0.24);
+  --accent-soft: rgba(168, 68, 39, 0.13);
+  --accent-shadow: rgba(168, 68, 39, 0.24);
   --amber: #9c5e0e;
   --amber-bg: #9c5e0e;
   --amber-ink: #ffffff;
   --amber-soft: rgba(156, 94, 14, 0.2);
   --amber-shadow: rgba(156, 94, 14, 0.24);
-  --danger: #c4322b;
+  --danger: #bc2f28;
+  --danger-bg: #bc2f28;
   --danger-ink: #ffffff;
   --danger-soft: rgba(196, 50, 43, 0.1);
   --danger-border: rgba(196, 50, 43, 0.3);
@@ -300,7 +304,9 @@
   --amber-bg: #9c5c0e;
   --amber-ink: #ffffff;
   --amber-soft: rgba(232, 168, 72, 0.3);
+  --amber-shadow: rgba(0, 0, 0, 0.45);
   --danger: #f0645b;
+  --danger-bg: #c43830;
   --danger-ink: #ffffff;
   --danger-soft: rgba(240, 100, 91, 0.18);
   --danger-border: rgba(240, 100, 91, 0.42);
@@ -362,7 +368,9 @@
     --amber-bg: #9c5c0e;
     --amber-ink: #ffffff;
     --amber-soft: rgba(232, 168, 72, 0.3);
+    --amber-shadow: rgba(0, 0, 0, 0.45);
     --danger: #f0645b;
+    --danger-bg: #c43830;
     --danger-ink: #ffffff;
     --danger-soft: rgba(240, 100, 91, 0.18);
     --danger-border: rgba(240, 100, 91, 0.42);
@@ -426,7 +434,8 @@
   --amber-ink: #ffffff;
   --amber-soft: rgba(168, 85, 16, 0.2);
   --amber-shadow: rgba(168, 85, 16, 0.24);
-  --danger: #c9322c;
+  --danger: #be2f29;
+  --danger-bg: #be2f29;
   --danger-ink: #ffffff;
   --danger-soft: rgba(201, 50, 44, 0.1);
   --danger-border: rgba(201, 50, 44, 0.3);
@@ -485,7 +494,9 @@
   --amber-bg: #a65514;
   --amber-ink: #ffffff;
   --amber-soft: rgba(235, 160, 70, 0.3);
+  --amber-shadow: rgba(0, 0, 0, 0.45);
   --danger: #f0645b;
+  --danger-bg: #c43830;
   --danger-ink: #ffffff;
   --danger-soft: rgba(240, 100, 91, 0.18);
   --danger-border: rgba(240, 100, 91, 0.42);
@@ -547,7 +558,9 @@
     --amber-bg: #a65514;
     --amber-ink: #ffffff;
     --amber-soft: rgba(235, 160, 70, 0.3);
+    --amber-shadow: rgba(0, 0, 0, 0.45);
     --danger: #f0645b;
+    --danger-bg: #c43830;
     --danger-ink: #ffffff;
     --danger-soft: rgba(240, 100, 91, 0.18);
     --danger-border: rgba(240, 100, 91, 0.42);
@@ -623,6 +636,7 @@ input, button { font-family: inherit; }
 
 .app-shell {
   position: relative;
+  height: 100%;
   height: 100dvh;
   width: 100vw;
   display: flex;
@@ -641,7 +655,6 @@ input, button { font-family: inherit; }
 .lobby-screen {
   position: relative;
   align-items: center;
-  justify-content: center;
   padding: calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom));
   overflow-y: auto;
 }
@@ -714,6 +727,7 @@ input, button { font-family: inherit; }
 .lobby-card {
   width: 100%;
   max-width: 340px;
+  margin: auto 0;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -725,6 +739,9 @@ input, button { font-family: inherit; }
 }
 
 .brand-tiles {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
   display: inline-flex;
   gap: 4px;
 }
@@ -1272,7 +1289,7 @@ button:focus-visible {
   font-weight: 600;
   cursor: pointer;
 }
-.games-list-all { margin-top: 0; max-height: 60vh; overflow-y: auto; }
+.games-list-all { margin-top: 0; max-height: 60dvh; overflow-y: auto; }
 
 .settings-sheet { gap: 8px; }
 .settings-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 4px; }
@@ -1426,7 +1443,7 @@ button:focus-visible {
 #hud-p1 { justify-self: end; justify-content: flex-end; }
 
 .player-pill.waiting-turn {
-  opacity: 0.36;
+  opacity: 0.66;
 }
 
 .player-pill.active-turn {
@@ -1991,7 +2008,7 @@ button:focus-visible {
 }
 
 .call-ctrl-btn.end {
-  background: var(--danger);
+  background: var(--danger-bg);
   color: var(--danger-ink);
 }
 
@@ -3122,6 +3139,16 @@ button.bag-chip::after { content: ' ›'; }
   gap: 8px;
 }
 
+.menu-chip.active-icon {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.text-link.active-icon {
+  color: var(--accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .game-screen,
   .toast,
@@ -3138,7 +3165,15 @@ button.bag-chip::after { content: ' ›'; }
   .board-tile.just-placed,
   .board-tile.invalid-shake,
   .board-tile.just-committed,
-  .rack-tile.tile-draw {
+  .rack-tile.tile-draw,
+  .rack-tile.shuffle-pop,
+  .study-tile.shuffle-pop,
+  .score-burst {
     animation: none !important;
+  }
+  .board-canvas.animating,
+  .drag-ghost.returning,
+  .player-score.score-bump {
+    transition: none !important;
   }
 }

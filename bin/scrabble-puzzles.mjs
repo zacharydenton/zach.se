@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
@@ -28,17 +29,24 @@ function addDays(iso, n) {
 }
 
 if (isMainThread) {
-  const args = process.argv.slice(2);
-  const opt = (name, def) => {
-    const i = args.indexOf(name);
-    return i >= 0 ? args[i + 1] : def;
-  };
-  const start = opt('--start', '2026-12-01');
-  const days = Number(opt('--days', 760));
+  const { values: opts } = parseArgs({
+    args: process.argv.slice(2),
+    strict: true,
+    options: {
+      start: { type: 'string', default: '2026-12-01' },
+      days: { type: 'string', default: '760' },
+      threads: { type: 'string' },
+    },
+  });
+  const start = opts.start;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || addDays(start, 0) !== start) {
+    throw new Error(`--start must be a valid YYYY-MM-DD date (got ${start})`);
+  }
+  const days = Number(opts.days);
   if (!Number.isInteger(days) || days < 1) {
     throw new Error(`--days must be a positive integer (got ${days})`);
   }
-  const rawThreads = Number(opt('--threads', os.availableParallelism?.() || os.cpus().length));
+  const rawThreads = opts.threads !== undefined ? Number(opts.threads) : (os.availableParallelism?.() || os.cpus().length);
   const threads = Math.max(1, Math.min(days, Number.isFinite(rawThreads) ? Math.floor(rawThreads) : 1));
   const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
 
@@ -46,21 +54,35 @@ if (isMainThread) {
     .filter((c) => c.length > 0);
   const t0 = Date.now();
   let done = 0;
-  const results = await Promise.all(chunks.map((chunk) => new Promise((resolve, reject) => {
-    const w = new Worker(fileURLToPath(import.meta.url), { workerData: { dates: chunk } });
-    const out = [];
-    w.on('message', (m) => {
-      out.push(m);
-      done++;
-      if (done % 50 === 0) process.stderr.write(`${done}/${days} (${Math.round((Date.now() - t0) / 1000)}s)\n`);
-    });
-    w.on('error', reject);
-    w.on('exit', (code) => (code === 0 ? resolve(out) : reject(new Error(`worker exited ${code}`))));
-  })));
+  const activeWorkers = new Set();
+  let results;
+  try {
+    results = await Promise.all(chunks.map((chunk) => new Promise((resolve, reject) => {
+      const w = new Worker(fileURLToPath(import.meta.url), { workerData: { dates: chunk } });
+      activeWorkers.add(w);
+      const out = [];
+      w.on('message', (m) => {
+        out.push(m);
+        done++;
+        if (done % 50 === 0) process.stderr.write(`${done}/${days} (${Math.round((Date.now() - t0) / 1000)}s)\n`);
+      });
+      w.on('error', reject);
+      w.on('exit', (code) => {
+        activeWorkers.delete(w);
+        if (code === 0) resolve(out);
+        else reject(new Error(`worker exited ${code}`));
+      });
+    })));
+  } catch (err) {
+    for (const w of activeWorkers) w.terminate().catch(() => {});
+    throw err;
+  }
 
-  const puzzles = results.flat().sort((a, b) => a.d.localeCompare(b.d));
+  const puzzles = results.flat().sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
   const file = path.join(DATA, 'puzzles.json');
-  fs.writeFileSync(file, JSON.stringify({ version: 1, start, puzzles }) + '\n');
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, start, puzzles }) + '\n');
+  fs.renameSync(tmp, file);
   const bests = puzzles.map((p) => p.best);
   console.log(`${puzzles.length} puzzles ${puzzles[0].d}..${puzzles.at(-1).d} in ${Math.round((Date.now() - t0) / 1000)}s; ` +
     `best ${Math.min(...bests)}-${Math.max(...bests)} pts; ${fs.statSync(file).size} bytes`);
@@ -76,7 +98,14 @@ if (isMainThread) {
 
   const rankMoves = (board, rack) =>
     generateAllLegalMoves(board, rack, both, { timeBudgetMs: Infinity })
-      .sort((a, b) => b.score - a.score || a.usedCount - b.usedCount || a.word.localeCompare(b.word));
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (a.usedCount !== b.usedCount) return a.usedCount - b.usedCount;
+        if (a.word !== b.word) return a.word < b.word ? -1 : 1;
+        const ap = a.placements[0] || { row: 0, col: 0 };
+        const bp = b.placements[0] || { row: 0, col: 0 };
+        return (ap.row - bp.row) || (ap.col - bp.col);
+      });
 
   const boardString = (board) =>
     board.map((row) => row.map((c) => (c ? (c.isBlank ? c.assignedLetter.toLowerCase() : c.letter) : '.')).join('')).join('');

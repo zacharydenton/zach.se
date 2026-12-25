@@ -4,6 +4,7 @@ import { getPreferredLexicon, setPreferredLexicon } from './lexicons.js';
 import { getDictionary } from './dictionary.js';
 import { buildRoomUrl, normalizeRoomCode } from './room-code.js';
 import { renderQrSvg } from './qr.js';
+import { copyText } from './app/util.js';
 
 const TURN_LIMIT_KEY = 'zach_scrabble_turn_limit';
 const AI_LEVEL_KEY = 'zach_scrabble_ai_level';
@@ -76,6 +77,7 @@ export class LobbyUI {
     onCancelRoom,
     onRetryConnection,
     onRetryLobby,
+    onLexiconChange,
     onToast,
   }) {
     this.onCreateRoom = onCreateRoom;
@@ -86,6 +88,7 @@ export class LobbyUI {
     this.onCancelRoom = onCancelRoom;
     this.onRetryConnection = onRetryConnection;
     this.onRetryLobby = onRetryLobby;
+    this.onLexiconChange = onLexiconChange;
     this.onToast = onToast;
 
     this.selectedMode = readMode();
@@ -218,6 +221,7 @@ export class LobbyUI {
         setPreferredLexicon(this.selectedLexicon);
         this._renderLexiconButtons();
         getDictionary(this.selectedLexicon).catch(() => {});
+        this.onLexiconChange?.(this.selectedLexicon);
       });
     }
     const renderModes = () => {
@@ -267,11 +271,15 @@ export class LobbyUI {
       this.onOpenPassPlay?.({ name, mode: this.selectedMode });
     });
 
-    // Remember the name as it's typed, not only when a game starts
+    // Remember the name as it's typed and keep both name inputs in sync
     for (const input of [this.nameInput, this.guestNameInput]) {
       input.addEventListener('change', () => {
         const val = input.value.trim();
-        if (val) try { localStorage.setItem('zach_scrabble_player_name', val); } catch { /* ignore */ }
+        if (val) {
+          try { localStorage.setItem('zach_scrabble_player_name', val); } catch { /* ignore */ }
+          const other = input === this.nameInput ? this.guestNameInput : this.nameInput;
+          if (other && other.value !== val) other.value = val;
+        }
       });
     }
 
@@ -463,6 +471,8 @@ export class LobbyUI {
         this.setGuestConnecting(true, { text: 'Waiting for host to come online…', offline: false, showRetry: true });
       } else if (state === 'reconnecting') {
         this.setGuestConnecting(true, { text: 'Connection lost — reconnecting…', offline: false, showRetry: true });
+      } else {
+        this.setGuestConnecting(true, { text: 'Connecting to room…', offline: false, showRetry: false });
       }
     }
   }
@@ -484,19 +494,10 @@ export class LobbyUI {
   async copyRoomLink(roomId) {
     if (!roomId) return;
     const url = buildRoomUrl(roomId);
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       this.onToast?.('Copied');
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = url;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-      this.onToast?.('Copied');
+    } else {
+      this.onToast?.('Could not copy link');
     }
   }
 }

@@ -78,19 +78,36 @@ export function loadGames(validate, storage = defaultStorage()) {
 /** Save one game (replacing its slot). Keeps at most MAX_ONLINE_GAMES online rooms (oldest dropped). */
 export function saveGame(entry, storage = defaultStorage()) {
   const key = gameKey(entry);
-  if (!key) return;
+  if (!key) return false;
   const games = readRaw(storage);
+  for (const [k, v] of Object.entries(games)) {
+    if (!v || typeof v !== 'object') delete games[k];
+  }
   games[key] = { ...entry, savedAt: entry.savedAt || Date.now() };
   const online = Object.entries(games).filter(([k]) => k.startsWith('room:'))
-    .sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0));
+    .sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0));
   for (const [k] of online.slice(MAX_ONLINE_GAMES)) delete games[k];
-  writeRaw(games, storage);
+  if (writeRaw(games, storage)) return true;
+
+  // On QuotaExceededError, evict oldest finished (then inactive) online rooms other than `key` and retry
+  const candidates = online
+    .filter(([k]) => k !== key && Object.prototype.hasOwnProperty.call(games, k))
+    .sort((a, b) => {
+      const finA = a[1]?.state?.status === 'finished' ? 0 : 1;
+      const finB = b[1]?.state?.status === 'finished' ? 0 : 1;
+      return (finA - finB) || ((a[1]?.savedAt || 0) - (b[1]?.savedAt || 0));
+    });
+  for (const [k] of candidates) {
+    delete games[k];
+    if (writeRaw(games, storage)) return true;
+  }
+  return false;
 }
 
 export function removeGame(key, storage = defaultStorage()) {
   if (!key) return;
   const games = readRaw(storage);
-  if (!(key in games)) return;
+  if (!Object.prototype.hasOwnProperty.call(games, key)) return;
   delete games[key];
   writeRaw(games, storage);
 }

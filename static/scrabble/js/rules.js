@@ -112,6 +112,9 @@ export function validateAndScoreMove(board, placements) {
   const newCellKeys = new Set();
 
   for (const p of placements) {
+    if (!p || typeof p !== 'object') {
+      return fail('Invalid tile placement.');
+    }
     const { row, col, tile } = p;
     if (
       !Number.isInteger(row) ||

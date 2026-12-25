@@ -103,8 +103,18 @@ try {
   await app(H.p, () => window.__scrabbleApp._startRematch());
   const newGame = await app(H.p, () => window.__scrabbleApp.canonicalState.gameId);
   // reload while offline to prove the queued rematch is persisted, then come back online
+  const swControlled = await H.p.evaluate(() => Boolean(navigator.serviceWorker?.controller));
+  if (swControlled) {
+    await H.p.reload();
+    await H.p.waitForFunction(() => window.__scrabbleApp);
+    const hasOutbox = await app(H.p, () => Boolean(window.__scrabbleApp.outbox?.actions?.length));
+    ok('C2a queued rematch survived offline reload', hasOutbox);
+  }
   await H.c.setOffline(false);
-  await H.p.reload(); await H.p.waitForFunction(() => window.__scrabbleApp);
+  if (!swControlled) {
+    await H.p.reload();
+    await H.p.waitForFunction(() => window.__scrabbleApp);
+  }
   await G.p.waitForFunction((g) => window.__scrabbleApp.view?.gameId === g, newGame, { timeout: 20000 });
   ok('C2 offline rematch survived reload + reconnect', newGame !== oldGame);
 
@@ -387,7 +397,7 @@ try {
         const { dictionaryFor } = await import('./js/dictionary.js');
         return dictionaryFor('nwl').isValidWord(w);
       }, word);
-      await S.p.click(`#study-body button:has-text("${valid ? 'Word' : 'Not a word'}")`);
+      await S.p.locator('#study-body').getByRole('button', { name: valid ? 'Word' : 'Not a word', exact: true }).click();
       if (await S.p.isVisible('#study-body .study-right')) correct++;
       await S.p.click('#study-body button:has-text("Next")');
     }

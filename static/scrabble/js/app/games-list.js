@@ -194,49 +194,64 @@ export class GamesList {
       this._updateLobbyStatus();
       return;
     }
+    if (this._remoteRefreshPromise) {
+      if (force) this._pendingForceRefresh = true;
+      return this._remoteRefreshPromise;
+    }
     if (!force && Date.now() - (this.lastGamesRefresh || 0) < REFRESH_MIN_MS) {
       this._updateLobbyStatus();
       return;
     }
-    this.lastGamesRefresh = Date.now();
-    const online = Object.entries(this._savedGames())
-      .filter(([key]) => key.startsWith('room:'))
-      .map(([, entry]) => entry)
-      // Prioritize rooms with unsent moves, then active games, then most recently touched
-      .sort((a, b) => {
-        const aOut = a.outbox?.actions?.length ? 1 : 0;
-        const bOut = b.outbox?.actions?.length ? 1 : 0;
-        if (aOut !== bOut) return bOut - aOut;
-        const aPlay = a.state?.status === 'playing' ? 1 : 0;
-        const bPlay = b.state?.status === 'playing' ? 1 : 0;
-        if (aPlay !== bPlay) return bPlay - aPlay;
-        return (b.savedAt || 0) - (a.savedAt || 0);
-      });
-    if (online.length === 0) {
-      this._updateLobbyStatus();
-      return;
-    }
-    // Only show "Updating games…" if network takes >300ms so fast links never flicker
-    const showSpinnerTimer = setTimeout(() => this._updateLobbyStatus({ syncing: true }), 300);
-    const queue = online.slice();
-    let changed = false;
-    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
-      while (queue.length && !this.roomId && !this.localKind) {
-        const entry = queue.shift();
-        if (await this._refreshOneGame(entry).catch(() => false)) changed = true;
+    this._remoteRefreshPromise = (async () => {
+      this.lastGamesRefresh = Date.now();
+      const online = Object.entries(this._savedGames())
+        .filter(([key]) => key.startsWith('room:'))
+        .map(([, entry]) => entry)
+        // Prioritize rooms with unsent moves, then active games, then most recently touched
+        .sort((a, b) => {
+          const aOut = a.outbox?.actions?.length ? 1 : 0;
+          const bOut = b.outbox?.actions?.length ? 1 : 0;
+          if (aOut !== bOut) return bOut - aOut;
+          const aPlay = a.state?.status === 'playing' ? 1 : 0;
+          const bPlay = b.state?.status === 'playing' ? 1 : 0;
+          if (aPlay !== bPlay) return bPlay - aPlay;
+          return (b.savedAt || 0) - (a.savedAt || 0);
+        });
+      if (online.length === 0) {
+        this._updateLobbyStatus();
+        return;
       }
-    });
+      // Only show "Updating games…" if network takes >300ms so fast links never flicker
+      const showSpinnerTimer = setTimeout(() => this._updateLobbyStatus({ syncing: true }), 300);
+      const queue = online.slice();
+      let changed = false;
+      const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+        while (queue.length && !this.roomId && !this.localKind) {
+          const entry = queue.shift();
+          if (await this._refreshOneGame(entry).catch(() => false)) changed = true;
+        }
+      });
+      try {
+        await Promise.all(workers);
+      } finally {
+        clearTimeout(showSpinnerTimer);
+      }
+      if (this.roomId || this.localKind) return; // a game was opened meanwhile
+      if (changed) {
+        this._renderGamesList({ deferIfPressed: true });
+        this._updateBadge();
+      }
+      this._updateLobbyStatus();
+    })();
     try {
-      await Promise.all(workers);
+      await this._remoteRefreshPromise;
     } finally {
-      clearTimeout(showSpinnerTimer);
+      this._remoteRefreshPromise = null;
+      if (this._pendingForceRefresh) {
+        this._pendingForceRefresh = false;
+        this._refreshRemoteGames({ force: true });
+      }
     }
-    if (this.roomId || this.localKind) return; // a game was opened meanwhile
-    if (changed) {
-      this._renderGamesList({ deferIfPressed: true });
-      this._updateBadge();
-    }
-    this._updateLobbyStatus();
   }
 
   async _refreshOneGame(entry) {

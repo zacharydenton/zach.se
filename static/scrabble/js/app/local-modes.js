@@ -140,72 +140,81 @@ export class LocalModes {
   }
 
   async _runAiTurn() {
-    if (!this.isAiGame || !this.canonicalState) return;
+    if (!this.isAiGame || !this.canonicalState) {
+      this.hudP1?.classList.remove('ai-thinking');
+      return;
+    }
     const state = this.canonicalState;
-    if (state.status !== 'playing' || state.turn !== 1) return;
+    if (state.status !== 'playing' || state.turn !== 1) {
+      this.hudP1?.classList.remove('ai-thinking');
+      return;
+    }
 
-    let dict;
     try {
-      dict = await getDictionary(lexiconOf(state));
-    } catch {
-      this.showToast('Dictionary error');
-      return;
-    }
-
-    // Re-check after async dictionary load in case user left the game
-    if (!this.isAiGame || this.canonicalState !== state) return;
-
-    // Challenge-mode adjudication when player went out or played an invalid word
-    if (state.pendingEndGame) {
-      const invalid = (state.lastMove?.words || []).filter((w) => !dict.isValidWord(w));
-      const res =
-        invalid.length > 0
-          ? applyChallenge(state, 1, dict)
-          : acceptPendingEndGame(state, 1);
-      if (res?.ok) {
-        if (invalid.length > 0) this.showToast(`AI challenged: ${invalid.join(', ')}`);
-        this._commitLocalState(res.state);
+      let dict;
+      try {
+        dict = await getDictionary(lexiconOf(state));
+      } catch {
+        this.showToast('Dictionary error');
+        return;
       }
-      return;
-    }
 
-    if (state.mode === 'challenge' && state.lastMove?.challengeable && state.lastMove.type === 'play') {
-      const invalid = (state.lastMove.words || []).filter((w) => !dict.isValidWord(w));
-      if (invalid.length > 0) {
-        const chalRes = applyChallenge(state, 1, dict);
-        if (chalRes?.ok) {
-          this.showToast(`AI challenged: ${invalid.join(', ')}`);
-          this._commitLocalState(chalRes.state);
-          return;
+      // Re-check after async dictionary load in case user left the game
+      if (!this.isAiGame || this.canonicalState !== state) return;
+
+      // Challenge-mode adjudication when player went out or played an invalid word
+      if (state.pendingEndGame) {
+        const invalid = (state.lastMove?.words || []).filter((w) => !dict.isValidWord(w));
+        const res =
+          invalid.length > 0
+            ? applyChallenge(state, 1, dict)
+            : acceptPendingEndGame(state, 1);
+        if (res?.ok) {
+          if (invalid.length > 0) this.showToast(`AI challenged: ${invalid.join(', ')}`);
+          this._commitLocalState(res.state);
+        }
+        return;
+      }
+
+      if (state.mode === 'challenge' && state.lastMove?.challengeable && state.lastMove.type === 'play') {
+        const invalid = (state.lastMove.words || []).filter((w) => !dict.isValidWord(w));
+        if (invalid.length > 0) {
+          const chalRes = applyChallenge(state, 1, dict);
+          if (chalRes?.ok) {
+            this.showToast(`AI challenged: ${invalid.join(', ')}`);
+            this._commitLocalState(chalRes.state);
+            return;
+          }
         }
       }
-    }
 
-    if (this.aiDifficulty === 'matched' && this.matchTargetPromise) {
-      await this.matchTargetPromise;
-      if (!this.isAiGame || this.canonicalState !== state) return;
-    }
-    const aiName = state.players[1]?.name || 'AI';
-    const act = chooseAiAction(state, 1, dict, this.aiDifficulty, Math.random, {
-      targetPerTurn: this.matchTarget ?? DEFAULT_TARGET_PER_TURN,
-    });
-    let res;
-    if (act.type === 'play') {
-      res = applyPlay(state, 1, act.placements, dict);
-    } else if (act.type === 'swap') {
-      res = applySwap(state, 1, act.tileIds);
-      if (res?.ok) this.showToast(`${aiName} swapped ${act.tileIds.length}`);
-    } else {
-      res = applyPass(state, 1);
-      if (res?.ok) this.showToast(`${aiName} passed`);
-    }
+      if (this.aiDifficulty === 'matched' && this.matchTargetPromise) {
+        await this.matchTargetPromise;
+        if (!this.isAiGame || this.canonicalState !== state) return;
+      }
+      const aiName = state.players[1]?.name || 'AI';
+      const act = chooseAiAction(state, 1, dict, this.aiDifficulty, Math.random, {
+        targetPerTurn: this.matchTarget ?? DEFAULT_TARGET_PER_TURN,
+      });
+      let res;
+      if (act.type === 'play') {
+        res = applyPlay(state, 1, act.placements, dict);
+      } else if (act.type === 'swap') {
+        res = applySwap(state, 1, act.tileIds);
+        if (res?.ok) this.showToast(`${aiName} swapped ${act.tileIds.length}`);
+      } else {
+        res = applyPass(state, 1);
+        if (res?.ok) this.showToast(`${aiName} passed`);
+      }
 
-    if (!res?.ok) {
-      res = applyPass(state, 1);
-    }
-    this.hudP1?.classList.remove('ai-thinking');
-    if (res?.ok) {
-      this._commitLocalState(res.state);
+      if (!res?.ok) {
+        res = applyPass(state, 1);
+      }
+      if (res?.ok) {
+        this._commitLocalState(res.state);
+      }
+    } finally {
+      this.hudP1?.classList.remove('ai-thinking');
     }
   }
 

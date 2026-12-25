@@ -60,7 +60,10 @@ export function createMiniBoard(container, { onCellTap } = {}) {
       }
     }
     for (const { placements = [], className = '' } of overlays) {
-      for (const p of placements) setTile(cells[p.row][p.col], p.letter, p.isBlank, className);
+      for (const p of placements) {
+        const cell = cells[p?.row]?.[p?.col];
+        if (cell) setTile(cell, p.letter, p.isBlank, className);
+      }
     }
     for (const { row, col, className } of highlight) cells[row]?.[col]?.classList.add(className);
   }

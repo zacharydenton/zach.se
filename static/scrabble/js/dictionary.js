@@ -63,6 +63,11 @@ export async function gunzipToString(responseOrBytes) {
     return new TextDecoder().decode(bytes);
   }
 
+  if (typeof DecompressionStream !== 'function') {
+    const err = new Error('Browser does not support DecompressionStream("gzip")');
+    err.nonRetryable = true;
+    throw err;
+  }
   const stream = new Blob([bytes]).stream();
   const decompressed = stream.pipeThrough(new DecompressionStream('gzip'));
   return new Response(decompressed).text();
@@ -103,7 +108,13 @@ export class Dictionary {
             opts.signal = ctrl.signal;
           }
           const res = await fetch(url, opts);
-          if (!res.ok) throw new Error(`Dictionary fetch failed (${res.status})`);
+          if (!res.ok) {
+            const err = new Error(`Dictionary fetch failed (${res.status})`);
+            if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+              err.nonRetryable = true;
+            }
+            throw err;
+          }
           const encoded = await gunzipToString(res);
           const words = decodeFrontCoded(encoded);
           if (words.size < 1000) throw new Error('Dictionary response was empty or invalid');
@@ -112,6 +123,7 @@ export class Dictionary {
           return this;
         } catch (err) {
           lastErr = err;
+          if (err?.nonRetryable) break;
         } finally {
           if (timer) clearTimeout(timer);
         }

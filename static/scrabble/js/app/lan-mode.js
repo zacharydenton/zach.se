@@ -73,10 +73,13 @@ export class LanMode {
 
   _sendLanView() {
     if (this.localKind !== 'lan-host' || !this.lanSession || !this.canonicalState) return;
-    this.lanSession.send('LAN_VIEW', {
+    const sent = this.lanSession.send('LAN_VIEW', {
       view: serializeForPlayer(this.canonicalState, 1),
       series: this.roomSeries,
     });
+    if (!sent) {
+      this.showToast('Could not reach LAN peer');
+    }
   }
 
   _handleLanMessage(msg) {

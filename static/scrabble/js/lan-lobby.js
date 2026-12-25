@@ -94,6 +94,8 @@ export class LanLobby {
     this.role = role;
     this.tabHost?.classList.toggle('active', role === 'host');
     this.tabJoin?.classList.toggle('active', role === 'join');
+    this.tabHost?.setAttribute('aria-selected', String(role === 'host'));
+    this.tabJoin?.setAttribute('aria-selected', String(role === 'join'));
     this._reset();
     this._newSession();
     if (role === 'host') this._startHost();
@@ -115,8 +117,13 @@ export class LanLobby {
       },
       onError: (msg) => {
         if (attempt !== this.attempt) return;
+        this.busy = false;
         this._setStep(msg);
         this.onToast?.(msg);
+        this.pasteForm.classList.remove('hidden');
+        if (this.role === 'host' && this.currentCode) {
+          this.qrPanel.classList.remove('hidden');
+        }
       },
     });
   }
@@ -196,7 +203,7 @@ export class LanLobby {
       if (this.role === 'host') {
         this.qrPanel.classList.remove('hidden');
       } else {
-        this._startScanner();
+        this._startScanning();
       }
     }
   }
@@ -213,6 +220,7 @@ export class LanLobby {
       await navigator.clipboard.writeText(this.currentCode);
       this.onToast?.('Code copied');
     } catch {
+      this.pasteForm.classList.remove('hidden');
       this.codeInput.value = this.currentCode;
       this.codeInput.select();
       this.onToast?.('Copy the code from the box');

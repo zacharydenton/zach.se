@@ -1,10 +1,12 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_VERSION = '53';
+const CACHE_VERSION = '54';
+const DICT_VERSION = '1';
 const CACHE_NAME = `zach-scrabble-v${CACHE_VERSION}`;
+const DICT_CACHE_NAME = `zach-scrabble-dict-${DICT_VERSION}`;
 
-// Heavy, rarely changing word lists: reuse from an older zach-scrabble-* cache on upgrade
-// instead of re-downloading ~607 KB on every release over a slow cellular link.
+// Heavy, rarely changing word lists: stored in a version-gated dict cache so upgrades don't
+// re-download ~607 KB on every release, while bumping DICT_VERSION cleanly invalidates them.
 const REUSABLE_URLS = new Set([
   './data/words.gz',
   './data/words-nwl.gz',
@@ -67,23 +69,19 @@ const OPTIONAL_URLS = [
   './icons/icon-512.png',
 ];
 
-async function findInOldCaches(url) {
-  const keys = (await caches.keys()).filter((k) => k.startsWith('zach-scrabble-') && k !== CACHE_NAME);
-  for (const key of keys) {
-    const oldCache = await caches.open(key);
-    const hit = await oldCache.match(url, { ignoreSearch: true });
-    if (hit && hit.ok) return hit;
-  }
-  return null;
-}
-
 async function precacheUrl(cache, url) {
   if (REUSABLE_URLS.has(url)) {
-    const carried = await findInOldCaches(url).catch(() => null);
-    if (carried) {
-      await cache.put(url, carried.clone());
+    const dictCache = await caches.open(DICT_CACHE_NAME);
+    const hit = await dictCache.match(url, { ignoreSearch: true }).catch(() => null);
+    if (hit && hit.ok) {
+      await cache.put(url, hit.clone());
       return;
     }
+    const res = await fetch(new Request(url, { cache: 'reload' }));
+    if (!res.ok) throw new Error(`Precache failed (${res.status}) for ${url}`);
+    await dictCache.put(url, res.clone());
+    await cache.put(url, res);
+    return;
   }
   const res = await fetch(new Request(url, { cache: 'reload' }));
   if (!res.ok) throw new Error(`Precache failed (${res.status}) for ${url}`);
@@ -118,7 +116,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith('zach-scrabble-') && k !== CACHE_NAME)
+            .filter((k) => k.startsWith('zach-scrabble-') && k !== CACHE_NAME && k !== DICT_CACHE_NAME)
             .map((k) => caches.delete(k))
         )
       )
@@ -153,41 +151,44 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (!url.pathname.includes('/scrabble')) return;
+  if (!url.href.startsWith(self.registration.scope)) return;
+  if (url.pathname.endsWith('/sw.js')) return;
 
   const isNavigate = req.mode === 'navigate';
 
-  // Navigation (index.html): network-first with a fast 2.5s timeout so slow/lie-fi connections
-  // render the cached app shell quickly instead of staring at a blank screen.
+  // Navigation (index.html): cache-first from the active versioned CACHE_NAME so HTML, CSS,
+  // and all unversioned ES sub-modules always come from one atomic release (preventing mixed-version
+  // "Franken-app" module link crashes during upgrades). SW updates drive atomic version transitions.
   if (isNavigate) {
-    const netReq = req.cache === 'only-if-cached' && req.mode !== 'same-origin'
-      ? req
-      : new Request(req, { cache: 'no-cache' });
     event.respondWith(
-      fetchWithTimeout(netReq, NAV_TIMEOUT_MS)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(async () => {
-          const cached = await matchFromCache(req, true);
-          if (cached) return cached;
-          return new Response('Offline', { status: 503, statusText: 'Offline' });
-        })
+      matchFromCache('./index.html', true).then((cached) => {
+        if (cached) return cached;
+        const netReq = req.cache === 'only-if-cached' && req.mode !== 'same-origin'
+          ? req
+          : new Request(req, { cache: 'no-cache' });
+        return fetchWithTimeout(netReq, NAV_TIMEOUT_MS)
+          .then((res) => {
+            if (res && res.ok && !res.redirected) {
+              const copy = res.clone();
+              caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy)).catch(() => {});
+              return res;
+            }
+            return new Response('Offline', { status: 503, statusText: 'Offline' });
+          })
+          .catch(() => new Response('Offline', { status: 503, statusText: 'Offline' }));
+      })
     );
     return;
   }
 
   // Versioned app shell assets (JS modules, CSS, dictionaries, puzzles, icons):
-  // Cache-first from the active versioned CACHE_NAME so startup is instant (0 network waterfall)
-  // on poor connections — unless the page explicitly asked for a newer ?v= than this SW holds.
+  // Cache-first from the active versioned CACHE_NAME so startup is instant (0 network waterfall).
   const reqVer = url.searchParams.get('v');
   if (reqVer && reqVer !== CACHE_VERSION) {
     event.respondWith(
-      fetch(req).catch(() => matchFromCache(req, false).then((c) => c || new Response('Offline', { status: 503 })))
+      fetch(req)
+        .then((res) => (res && res.ok ? res : matchFromCache(req, false).then((c) => c || res)))
+        .catch(() => matchFromCache(req, false).then((c) => c || new Response('Offline', { status: 503 })))
     );
     return;
   }
@@ -195,7 +196,7 @@ self.addEventListener('fetch', (event) => {
     matchFromCache(req, false).then((cached) => {
       if (cached) return cached;
       return fetch(req).then((res) => {
-        if (res && res.ok) {
+        if (res && res.ok && !res.redirected) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
         }
@@ -219,7 +220,10 @@ self.addEventListener('push', (event) => {
   let data = { title: 'Scrabble', body: 'Your turn', url: './' };
   if (event.data) {
     try {
-      data = { ...data, ...event.data.json() };
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = { ...data, ...parsed };
+      }
     } catch {
       const txt = event.data.text();
       if (txt) data.body = txt;
@@ -240,12 +244,12 @@ self.addEventListener('push', (event) => {
     data: { url: targetUrl, roomId, kind },
   };
 
-  event.waitUntil(Promise.all([
+  event.waitUntil(Promise.allSettled([
     self.registration.showNotification(title, options),
-    kind === 'turn' && roomId ? markTurn(roomId) : null,
+    kind === 'turn' && roomId ? markTurn(roomId) : Promise.resolve(),
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
-        if (client.url.includes('/scrabble')) {
+        if (client.url.startsWith(self.registration.scope)) {
           client.postMessage({ type: 'push', kind, roomId, title, body, url: targetUrl });
         }
       }
@@ -272,6 +276,7 @@ async function markTurn(roomId) {
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
     };
     req.onerror = () => resolve([`room:${roomId}`]);
+    req.onblocked = () => resolve([`room:${roomId}`]);
     req.onsuccess = () => {
       const db = req.result;
       try {
@@ -297,9 +302,6 @@ async function markTurn(roomId) {
   try {
     if (self.navigator.setAppBadge) await self.navigator.setAppBadge(games.length);
   } catch { /* unsupported */ }
-  // Let an open lobby refresh its list
-  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  for (const client of clients) client.postMessage({ type: 'turn', roomId });
 }
 
 self.addEventListener('notificationclick', (event) => {
@@ -309,8 +311,11 @@ self.addEventListener('notificationclick', (event) => {
   const kind = event.notification.data?.kind || null;
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
-      const scrabbleClients = clients.filter((c) => c.url.includes('/scrabble') && 'focus' in c);
+    self.clients.matchAll({ type: 'window', includeUncontrolled: false }).then(async (controlled) => {
+      const all = controlled.length
+        ? controlled
+        : await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const scrabbleClients = all.filter((c) => c.url.startsWith(self.registration.scope) && 'focus' in c);
       const client =
         scrabbleClients.find((c) => c.focused) ||
         scrabbleClients.find((c) => c.visibilityState === 'visible') ||
@@ -319,6 +324,9 @@ self.addEventListener('notificationclick', (event) => {
       if (client) {
         const focused = await client.focus().catch(() => client);
         const target = focused || client;
+        if (!controlled.includes(client) && 'navigate' in target) {
+          await target.navigate(targetUrl).catch(() => {});
+        }
         // Post directly to the open app so hash-only switches, same-room rematch clicks,
         // and iOS standalone PWAs (where client.navigate often fails or skips hashchange) all work.
         target.postMessage({ type: 'open', url: targetUrl, roomId, kind });

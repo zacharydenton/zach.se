@@ -142,12 +142,20 @@ class ScrabbleApp {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       const hadController = Boolean(navigator.serviceWorker.controller);
       let reloaded = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (hadController && !reloaded) {
-          reloaded = true;
-          window.location.reload();
+      const reloadWhenSafe = () => {
+        if (!hadController || reloaded) return;
+        const inCall = this.call && this.call.state !== 'idle';
+        const inLan = this.localKind === 'lan-host' || this.localKind === 'lan-guest';
+        const hasPending = (this.boardUI?.getPendingPlacements?.().length || 0) > 0;
+        if (inCall || inLan || hasPending) {
+          this._pendingSwReload = true;
+          this.showToast('Update ready — reloads when game pauses');
+          return;
         }
-      });
+        reloaded = true;
+        window.location.reload();
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', reloadWhenSafe);
       navigator.serviceWorker.register('sw.js').catch(() => {});
     }
   }
@@ -377,11 +385,14 @@ class ScrabbleApp {
       state: this.canonicalState?.gameId === this.view?.gameId ? this.canonicalState : this.view,
     }));
     this.replayShareBtn.addEventListener('click', () => this._shareReplay());
-    document.getElementById('replay-close-btn').addEventListener('click', () => {
-      this._closeReplay();
-      if (getReplayFromLocation()) history.replaceState(null, '', window.location.pathname + window.location.search);
+    document.getElementById('replay-close-btn').addEventListener('click', () => this._closeReplay());
+    this.replayModal.addEventListener('click', (e) => {
+      if (e.target === this.replayModal) this._closeReplay();
     });
-    this.infoBagCount.addEventListener('click', () => this._openTracker());
+    this.infoBagCount.addEventListener('click', () => {
+      this.menuModal.classList.add('hidden');
+      this._openTracker();
+    });
     document.getElementById('tracker-close-btn').addEventListener('click', () => this.trackerModal.classList.add('hidden'));
     document.getElementById('review-btn').addEventListener('click', () => this._openReview());
     document.getElementById('review-close-btn').addEventListener('click', () => this._closeReview());
@@ -529,7 +540,10 @@ class ScrabbleApp {
         mode: this.lobbyUI?.selectedMode || 'auto',
       });
     });
-    this.gameoverCloseBtn.addEventListener('click', () => this.gameoverModal.classList.add('hidden'));
+    this.gameoverCloseBtn.addEventListener('click', () => {
+      this.gameoverDismissedForGameId = this.view?.gameId || null;
+      this.gameoverModal.classList.add('hidden');
+    });
     this.gameoverLobbyBtn.addEventListener('click', () => {
       this.gameoverModal.classList.add('hidden');
       this._leaveRoom(false);
@@ -537,7 +551,9 @@ class ScrabbleApp {
   }
 
   _renderSoundIcon() {
-    this.muteToggleBtn.classList.toggle('active-icon', !this.sound.muted);
+    const on = !this.sound.muted;
+    this.muteToggleBtn.classList.toggle('active-icon', on);
+    this.muteToggleBtn.setAttribute('aria-pressed', String(on));
   }
 
   // ==================== WORD DEFINITION INSPECTION ====================
@@ -560,6 +576,7 @@ class ScrabbleApp {
         }
         this._refreshRemoteGames({ force: true });
       },
+      onLexiconChange: () => this._renderStudyCard(),
       onToast: (msg) => this.showToast(msg),
     });
     this.lobbyUI.hydrateSavedName();
@@ -793,6 +810,7 @@ class ScrabbleApp {
   _handleHashNavigation({ fromNotification = false, kind = null } = {}) {
     const replayLink = getReplayFromLocation();
     if (replayLink) {
+      this._closeAllModals();
       this._openReplay(replayLink);
       return;
     }
@@ -802,6 +820,7 @@ class ScrabbleApp {
       // Already in this room: fetch fresh state (e.g. a rematch started while backgrounded)
       // and surface the Game Over / Rematch modal if they tapped a rematch notification.
       if (fromNotification) {
+        this.gameoverDismissedForGameId = null;
         this._closeAllModals();
         this._refreshCurrentRoom({ openGameOverOnFinished: true });
         if (kind === 'rematch' && this.view?.status === 'finished') {
@@ -822,6 +841,11 @@ class ScrabbleApp {
   }
 
   _closeAllModals() {
+    this._replayReqId = (this._replayReqId || 0) + 1;
+    this._reviewReqId = (this._reviewReqId || 0) + 1;
+    this._studyReqId = (this._studyReqId || 0) + 1;
+    this._hiscoresReqId = (this._hiscoresReqId || 0) + 1;
+    this.defRequestId = (this.defRequestId || 0) + 1;
     if (this.blankCallbacks) {
       const cbs = this.blankCallbacks;
       this._closeBlankModal();
@@ -834,7 +858,11 @@ class ScrabbleApp {
       this.replay.timer = null;
     }
     this.replay = null;
+    this.review = null;
     this.studySession = null;
+    this.backToGameover = false;
+    this.backToHistory = false;
+    this.boardUI?.setInspectedCells([]);
     for (const modal of [
       this.swapModal,
       this.menuModal,
@@ -875,8 +903,11 @@ class ScrabbleApp {
       this._closeReview();
       return;
     }
+    if (this.defModal && !this.defModal.classList.contains('hidden')) {
+      this._closeDefModal();
+      return;
+    }
     const closable = [
-      this.defModal,
       this.trackerModal,
       this.swapModal,
       this.puzzleModal,
@@ -891,6 +922,7 @@ class ScrabbleApp {
     ];
     for (const modal of closable) {
       if (modal && !modal.classList.contains('hidden')) {
+        if (modal === this.gameoverModal) this.gameoverDismissedForGameId = this.view?.gameId || null;
         modal.classList.add('hidden');
         return;
       }
@@ -899,12 +931,20 @@ class ScrabbleApp {
 
   // Common reset before entering any game mode
   _enterMode(localKind, role) {
+    this._dailyReqId = (this._dailyReqId || 0) + 1;
+    if (!localKind && !role && this._pendingSwReload) {
+      this._pendingSwReload = false;
+      window.location.reload();
+      return;
+    }
     this.call?.endCall(true);
     this._destroyRoom();
     this._closeLan();
     this._clearAiTimer();
     this._hidePassShield();
     this._closeAllModals();
+    this._cancelScoreAnimation(this.hudP0Score);
+    this._cancelScoreAnimation(this.hudP1Score);
     this.boardUI?.clearPending();
     this.boardUI?.setInspectedCells([]);
     this.boardUI?.resetZoom(false);
@@ -914,6 +954,7 @@ class ScrabbleApp {
     this.roomId = null;
     this.hintState = null;
     this.puzzle = null;
+    this.gameoverDismissedForGameId = null;
     this.lastRenderedSeq = 0;
     this.lastRenderedGameId = null;
     this.displayedScores = [0, 0];
@@ -962,8 +1003,11 @@ class ScrabbleApp {
   _applyLocalAction(type, payload, { playerIndex = this.myIndex, silent = false } = {}) {
     // A LAN guest has no canonical state: the host applies the action and sends back a new view
     if (this.localKind === 'lan-guest') {
-      if (!this.lanSession?.send('LAN_ACTION', { type, payload })) this.showToast('LAN disconnected');
-      else if (type === 'ACTION_PLAY') this.sound.play('submit');
+      if (!this.lanSession?.send('LAN_ACTION', { type, payload })) {
+        this.showToast('LAN disconnected');
+      } else if (type === 'ACTION_PLAY') {
+        this.btnPlay.disabled = true;
+      }
       return null;
     }
     if (!this.canonicalState) return null;
@@ -1018,6 +1062,25 @@ class ScrabbleApp {
     const pending = this.boardUI.getPendingPlacements();
     if (pending.length === 0) return;
     if (this.localKind === 'puzzle') {
+      if (!this._dictionary().isLoaded()) {
+        this.btnPlay.disabled = true;
+        this.btnPlay.classList.add('btn-busy');
+        this.showToast('Loading word list…');
+        try {
+          await getDictionary(lexiconOf(this.view));
+        } catch {
+          this.showToast('Could not load word list');
+          return;
+        } finally {
+          this.btnPlay.classList.remove('btn-busy');
+          this._updateMovePill(this.boardUI.getPendingPlacements());
+        }
+        if (this.localKind !== 'puzzle') return;
+        const stillPending = this.boardUI.getPendingPlacements();
+        if (stillPending.length === 0) return;
+        this._submitPuzzle(stillPending);
+        return;
+      }
       this._submitPuzzle(pending);
       return;
     }
@@ -1069,7 +1132,19 @@ class ScrabbleApp {
     this.gameScreen.classList.remove('hidden');
   }
 
+  _cancelScoreAnimation(el) {
+    if (!el || !this._scoreAnims) return;
+    const prev = this._scoreAnims.get(el);
+    if (!prev) return;
+    if (prev.rafId) cancelAnimationFrame(prev.rafId);
+    if (prev.timerId) clearTimeout(prev.timerId);
+    el.classList.remove('score-bump');
+    this._scoreAnims.delete(el);
+  }
+
   _animateScoreCounter(el, fromVal, toVal) {
+    if (!this._scoreAnims) this._scoreAnims = new WeakMap();
+    this._cancelScoreAnimation(el);
     if (fromVal === toVal) {
       el.textContent = String(toVal);
       return;
@@ -1077,18 +1152,25 @@ class ScrabbleApp {
     el.classList.add('score-bump');
     const start = performance.now();
     const duration = 380;
+    const state = { rafId: null, timerId: null };
+    this._scoreAnims.set(el, state);
     const step = (now) => {
+      if (this._scoreAnims.get(el) !== state) return;
       const t = Math.min(1, (now - start) / duration);
       const eased = 1 - Math.pow(1 - t, 3);
       el.textContent = String(Math.round(fromVal + (toVal - fromVal) * eased));
       if (t < 1) {
-        requestAnimationFrame(step);
+        state.rafId = requestAnimationFrame(step);
       } else {
+        state.rafId = null;
         el.textContent = String(toVal);
-        setTimeout(() => el.classList.remove('score-bump'), 140);
+        state.timerId = setTimeout(() => {
+          el.classList.remove('score-bump');
+          if (this._scoreAnims.get(el) === state) this._scoreAnims.delete(el);
+        }, 140);
       }
     };
-    requestAnimationFrame(step);
+    state.rafId = requestAnimationFrame(step);
   }
 
   _renderView(view) {
@@ -1100,15 +1182,21 @@ class ScrabbleApp {
     const isNewTurnForMe =
       isFreshUpdate &&
       view.status === 'playing' &&
-      view.turn === view.myIndex;
+      view.turn === view.myIndex &&
+      this.localKind !== 'passplay' &&
+      view.lastMove?.playerIndex !== view.myIndex;
     this.lastRenderedSeq = view.seq;
     this.lastRenderedGameId = view.gameId;
 
     if (isNewGame) {
+      this.gameoverDismissedForGameId = null;
+      this._closeDefModal();
+      this._closeBlankModal();
+      this.swapModal?.classList.add('hidden');
       this.boardUI.clearPending();
       this.displayedScores = [0, 0];
     } else if (view.lastMove?.playerIndex === view.myIndex && view.lastMove?.type === 'play') {
-      this.boardUI.pending = [];
+      this.boardUI.clearPending();
     }
 
     this.hudP0Name.textContent = view.players[0].name;
@@ -1120,6 +1208,8 @@ class ScrabbleApp {
       this._animateScoreCounter(this.hudP0Score, this.displayedScores[0], s0);
       this._animateScoreCounter(this.hudP1Score, this.displayedScores[1], s1);
     } else {
+      this._cancelScoreAnimation(this.hudP0Score);
+      this._cancelScoreAnimation(this.hudP1Score);
       this.hudP0Score.textContent = String(s0);
       this.hudP1Score.textContent = String(s1);
     }
@@ -1159,7 +1249,12 @@ class ScrabbleApp {
 
     if (view.status === 'finished') {
       this._archiveFinished(view);
-      this._showGameOverModal(view);
+      const reviewOrReplayOpen =
+        (this.reviewModal && !this.reviewModal.classList.contains('hidden')) ||
+        (this.replayModal && !this.replayModal.classList.contains('hidden'));
+      if (this.gameoverDismissedForGameId !== view.gameId && !reviewOrReplayOpen) {
+        this._showGameOverModal(view);
+      }
     } else {
       this.gameoverModal.classList.add('hidden');
     }

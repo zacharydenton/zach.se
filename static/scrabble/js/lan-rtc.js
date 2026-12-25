@@ -309,11 +309,15 @@ export class LanRtcSession {
     this.pc = pc;
 
     pc.oniceconnectionstatechange = () => {
-      if (this.pc !== pc) return;
-      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
-        if (!this.closed && this.dc?.readyState !== 'open') {
+      if (this.pc !== pc || this.closed) return;
+      if (pc.iceConnectionState === 'failed') {
+        if (this.opened) {
+          this.onClose?.();
+        } else {
           this.onError?.('LAN connection failed (ensure both devices are on the same Wi-Fi or hotspot)');
         }
+      } else if (pc.iceConnectionState === 'disconnected' && !this.opened) {
+        this.onError?.('LAN connection failed (ensure both devices are on the same Wi-Fi or hotspot)');
       }
     };
     return pc;
@@ -321,9 +325,13 @@ export class LanRtcSession {
 
   _bindDataChannel(dc) {
     this.dc = dc;
-    dc.onopen = () => {
-      if (!this.closed) this.onOpen?.();
+    this.opened = false;
+    const fireOpen = () => {
+      if (this.closed || this.opened || this.dc !== dc) return;
+      this.opened = true;
+      this.onOpen?.();
     };
+    dc.onopen = fireOpen;
     dc.onmessage = (evt) => {
       if (this.closed) return;
       try {
@@ -337,6 +345,9 @@ export class LanRtcSession {
     dc.onerror = () => {
       if (!this.closed) this.onError?.('LAN data channel error');
     };
+    if (dc.readyState === 'open') {
+      queueMicrotask(fireOpen);
+    }
   }
 
   async createOfferCode({ name, mode = 'auto' }) {
@@ -514,7 +525,7 @@ export class QrCameraScanner {
     this.running = true;
 
     const scanFrame = async () => {
-      if (!this.running) return;
+      if (!this.running || gen !== this.gen) return;
       try {
         const vw = this.videoEl.videoWidth;
         const vh = this.videoEl.videoHeight;
@@ -522,6 +533,7 @@ export class QrCameraScanner {
           let codeText = null;
           if (this.detector) {
             const found = await this.detector.detect(this.videoEl);
+            if (!this.running || gen !== this.gen) return;
             if (found?.length > 0 && found[0].rawValue) {
               codeText = found[0].rawValue;
             }
@@ -548,7 +560,7 @@ export class QrCameraScanner {
         }
       } catch { /* ignore transient frame errors */ }
 
-      if (this.running) {
+      if (this.running && gen === this.gen) {
         this.timer = setTimeout(scanFrame, 130);
       }
     };

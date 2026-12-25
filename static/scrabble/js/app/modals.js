@@ -10,12 +10,23 @@ import { h } from './util.js';
 
 const HISCORES_CACHE_KEY = 'zach_scrabble_hiscores_cache_v1';
 
+function isValidCachedHiscores(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const playersOk = parsed.players === undefined || (
+    Array.isArray(parsed.players) &&
+    parsed.players.every((p) => p && typeof p.name === 'string')
+  );
+  const wordsOk = parsed.topWords === undefined || Array.isArray(parsed.topWords);
+  const gamesOk = parsed.topGames === undefined || Array.isArray(parsed.topGames);
+  return playersOk && wordsOk && gamesOk;
+}
+
 function readCachedHiscores() {
   try {
     const raw = localStorage.getItem(HISCORES_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    return isValidCachedHiscores(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -313,7 +324,13 @@ export class Modals {
     }
     this.hiscoresModal.classList.remove('hidden');
     if (this.hiscoresData) {
-      this._renderHiscoresBody();
+      try {
+        this._renderHiscoresBody();
+      } catch {
+        this.hiscoresData = null;
+        try { localStorage.removeItem(HISCORES_CACHE_KEY); } catch { /* ignore */ }
+        this.hiscoresBody.replaceChildren(...skeletonRows(5));
+      }
     } else {
       this.hiscoresBody.replaceChildren(...skeletonRows(5));
     }
@@ -360,10 +377,11 @@ export class Modals {
         this.hiscoresBody.innerHTML = '<span class="def-muted">No completed matches yet.</span>';
         return;
       }
-      const reachable = new Set((this.pushPlayers || []).map((n) => n.toLowerCase()));
+      const reachable = new Set((this.pushPlayers || []).filter((n) => typeof n === 'string').map((n) => n.toLowerCase()));
       const myLower = this._getCurrentPlayerName().toLowerCase();
 
       list.forEach((p, idx) => {
+        if (!p || typeof p.name !== 'string') return;
         const row = document.createElement('div');
         row.className = 'hiscore-row' + (idx < 3 ? ' top-rank' : '');
         const record = `${p.wins}W–${p.losses}L${p.draws ? `–${p.draws}T` : ''}`;

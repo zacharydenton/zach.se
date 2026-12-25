@@ -56,12 +56,12 @@ export class Insights {
   }
 
   _updateHintButton() {
-    const show = this._hintsAllowed() && this.view.turn === this.view.myIndex;
+    const show = this._hintsAllowed() && this.view.turn === this.view.myIndex && !this.view.pendingEndGame;
     this.hintBtn.classList.toggle('hidden', !show);
   }
 
   async _useHint() {
-    if (!this._hintsAllowed() || this.view.turn !== this.view.myIndex) return;
+    if (!this._hintsAllowed() || this.view.turn !== this.view.myIndex || this.view.pendingEndGame) return;
     const key = `${this.view.gameId}:${this.view.seq}:${this.view.myIndex}`;
     if (this.hintState?.key !== key) {
       this.hintState = { key, step: 0, best: null };
@@ -223,11 +223,13 @@ export class Insights {
   // ---------- Post-game review ----------
   async _openReview(gameId = this.view?.gameId, prefetchedEntry = null) {
     if (!gameId) return;
+    const reqId = (this._reviewReqId = (this._reviewReqId || 0) + 1);
     let entry = prefetchedEntry
       || (Array.isArray(this._archivedGamesCache) ? this._archivedGamesCache.find((e) => e?.gameId === gameId) : null)
       || null;
     if (!entry && this.canonicalState?.gameId !== gameId && this.view?.gameId !== gameId) {
       entry = await getArchivedGame(gameId).catch(() => null);
+      if (this._reviewReqId !== reqId) return;
     }
     const state = entry?.state || (this.canonicalState?.gameId === gameId ? this.canonicalState : this.view);
     if (!state || state.gameId !== gameId) return;
@@ -237,7 +239,8 @@ export class Insights {
     }
     const myIndex = entry?.myIndex ?? this.view?.myIndex ?? 0;
     const hintsUsed = Math.max(entry?.hintsUsed || 0, this.hintsUsed.get(gameId) || 0);
-    this.review = { gameId, state, turns: entry?.review || null, player: myIndex, myIndex, hintsUsed, selected: null, show: 'played' };
+    const boards = boardsFromHistory(state.history);
+    this.review = { reqId, gameId, state, boards, turns: entry?.review || null, player: myIndex, myIndex, hintsUsed, selected: null, show: 'played' };
     if (!this.reviewBoard) {
       this.reviewBoard = createMiniBoard(this.reviewBoardWrap);
       this.reviewLegend.addEventListener('click', (e) => {
@@ -258,7 +261,7 @@ export class Insights {
       // Check IndexedDB once for a saved review if we opened directly from the active game-over modal
       if (!entry) {
         const stored = await getArchivedGame(gameId).catch(() => null);
-        if (this.review?.gameId !== gameId) return;
+        if (this._reviewReqId !== reqId || this.review?.reqId !== reqId) return;
         if (stored?.review?.length) {
           this.review.turns = stored.review;
           this.review.hintsUsed = Math.max(stored.hintsUsed || 0, this.review.hintsUsed);
@@ -271,13 +274,14 @@ export class Insights {
         ...Array.from({ length: 4 }, () => h('div', 'skeleton-row', h('span', 'skeleton-line w-60'), h('span', 'skeleton-line w-25')))
       );
       this.reviewSummary.replaceChildren(h('span', 'muted', 'Analysing moves…'));
-      this.reviewBoard.render(boardsFromHistory(state.history).final);
+      this.reviewBoard.render(boards.final);
       try {
         const turns = await reviewHistory(state.history, lexiconOf(state), (done, total) => {
+          if (this._reviewReqId !== reqId) return;
           const bar = this.reviewList.querySelector('.review-progress-bar');
           if (bar) bar.style.width = `${Math.round((done / total) * 100)}%`;
         });
-        if (this.review?.gameId !== gameId) return;
+        if (this._reviewReqId !== reqId || this.review?.reqId !== reqId) return;
         this.review.turns = turns;
         if (Array.isArray(this._archivedGamesCache)) {
           const cached = this._archivedGamesCache.find((e) => e?.gameId === gameId);
@@ -285,6 +289,7 @@ export class Insights {
         }
         updateArchivedGame(gameId, { review: turns }).catch(() => {});
       } catch {
+        if (this._reviewReqId !== reqId) return;
         this.reviewSummary.replaceChildren(h('span', 'muted', 'Could not analyse this game'));
         return;
       }
@@ -293,6 +298,7 @@ export class Insights {
   }
 
   _closeReview() {
+    this._reviewReqId = (this._reviewReqId || 0) + 1;
     this.reviewModal.classList.add('hidden');
     this.review = null;
     this._returnToGameover();
@@ -358,7 +364,7 @@ export class Insights {
     this.reviewList.replaceChildren(...(rows.length ? rows : [h('div', 'muted', 'No turns to review')]));
 
     const sel = turns.find((t) => t.index === this.review.selected);
-    const { before, final } = boardsFromHistory(state.history);
+    const { before, final } = this.review.boards || boardsFromHistory(state.history);
     if (sel) {
       const showBest = this.review.show === 'best' && sel.best;
       const move = showBest ? sel.best : sel.played;

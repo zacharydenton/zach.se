@@ -57,13 +57,16 @@ export class PuzzleMode {
   }
 
   async _openDaily() {
+    const reqId = (this._dailyReqId = (this._dailyReqId || 0) + 1);
     let data;
     try {
       data = await loadPuzzles();
     } catch {
+      if (this._dailyReqId !== reqId) return;
       this.showToast('Puzzle unavailable offline until the app has loaded once online');
       return;
     }
+    if (this._dailyReqId !== reqId || this.roomId || this.localKind) return;
     const date = localDateKey();
     const puzzle = findPuzzle(data, date);
     if (!puzzle) {
@@ -110,6 +113,8 @@ export class PuzzleMode {
     const placements = pending.map((p) => ({ row: p.row, col: p.col, tile: p.tile }));
     const res = scorePuzzleMove(this.puzzle.board, placements, this._dictionary());
     if (!res.ok) {
+      this.boardUI?.shakePending();
+      this.sound.play('error');
       this.showToast(res.error);
       return;
     }
@@ -117,7 +122,7 @@ export class PuzzleMode {
     this.boardUI.clearPending();
     this.view.players[0].score = result.best;
     this.hudP0Score.textContent = String(result.best);
-    this.sound.play('submit');
+    this.sound.play(res.isBingo ? 'bingo' : 'submit');
     this._showPuzzleResult(res);
   }
 
@@ -188,7 +193,7 @@ export class PuzzleMode {
       list.append(row);
     });
     wrap.append(boardWrap, list);
-    show(0);
+    if (Array.isArray(data.top) && data.top.length > 0) show(0);
     return wrap;
   }
 

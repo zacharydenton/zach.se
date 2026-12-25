@@ -38,17 +38,56 @@ function openDb() {
   return dbPromise;
 }
 
+async function withTx(storeName, mode, executor) {
+  const execOnce = async () => {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(storeName, mode);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      let result;
+      const setResult = (v) => { result = v; };
+      try {
+        executor(tx.objectStore(storeName), setResult);
+      } catch (err) {
+        try { tx.abort(); } catch { /* ignore */ }
+        reject(err);
+        return;
+      }
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+    });
+  };
+  try {
+    return await execOnce();
+  } catch (err) {
+    // Safari/WebKit can silently close an idle connection without firing onclose first
+    if (err?.name === 'InvalidStateError') {
+      dbPromise = null;
+      return execOnce();
+    }
+    throw err;
+  }
+}
+
 function run(storeName, mode, fn) {
-  return openDb().then((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, mode);
-    const store = tx.objectStore(storeName);
-    let result;
+  return withTx(storeName, mode, (store, setResult) => {
     const req = fn(store);
-    if (req) req.onsuccess = () => { result = req.result; };
-    tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  }));
+    if (req) req.onsuccess = () => setResult(req.result);
+  });
+}
+
+function definedFields(obj) {
+  const clean = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== undefined) clean[k] = v;
+  }
+  return clean;
 }
 
 /**
@@ -57,24 +96,20 @@ function run(storeName, mode, fn) {
  */
 export async function archiveGame(entry) {
   if (!entry?.gameId || !entry.state) return;
-  await openDb().then((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction('games', 'readwrite');
-    const store = tx.objectStore('games');
+  const cleanEntry = definedFields(entry);
+  await withTx('games', 'readwrite', (store) => {
     const getReq = store.get(entry.gameId);
     getReq.onsuccess = () => {
       const prev = getReq.result || null;
       const record = {
         ...prev,
-        ...entry,
+        ...cleanEntry,
         finishedAt: prev?.finishedAt || entry.finishedAt || Date.now(),
         hintsUsed: Math.max(prev?.hintsUsed || 0, entry.hintsUsed || 0),
       };
       store.put(record);
     };
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  }));
+  });
   await pruneArchive();
 }
 
@@ -84,10 +119,10 @@ export function getArchivedGame(gameId) {
 
 /** Newest first. */
 export function listArchivedGames(limit = MAX_GAMES) {
-  return openDb().then((db) => new Promise((resolve, reject) => {
+  return withTx('games', 'readonly', (store, setResult) => {
     const out = [];
-    const tx = db.transaction('games', 'readonly');
-    const req = tx.objectStore('games').index('finishedAt').openCursor(null, 'prev');
+    setResult(out);
+    const req = store.index('finishedAt').openCursor(null, 'prev');
     req.onsuccess = () => {
       const cursor = req.result;
       if (cursor && out.length < limit) {
@@ -95,35 +130,26 @@ export function listArchivedGames(limit = MAX_GAMES) {
         cursor.continue();
       }
     };
-    tx.oncomplete = () => resolve(out);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  }));
+  });
 }
 
 /** Merge extra fields (e.g. a computed review) into an archived game atomically. */
 export async function updateArchivedGame(gameId, patch) {
-  await openDb().then((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction('games', 'readwrite');
-    const store = tx.objectStore('games');
+  const cleanPatch = definedFields(patch);
+  await withTx('games', 'readwrite', (store) => {
     const getReq = store.get(gameId);
     getReq.onsuccess = () => {
       const prev = getReq.result;
       if (!prev) return;
-      store.put({ ...prev, ...patch });
+      store.put({ ...prev, ...cleanPatch });
     };
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  }));
+  });
 }
 
 async function pruneArchive() {
   const count = await run('games', 'readonly', (store) => store.count());
   if (count <= MAX_GAMES) return;
-  await openDb().then((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction('games', 'readwrite');
-    const store = tx.objectStore('games');
+  await withTx('games', 'readwrite', (store) => {
     const req = store.index('finishedAt').openKeyCursor(null, 'prev');
     let seen = 0;
     req.onsuccess = () => {
@@ -133,10 +159,7 @@ async function pruneArchive() {
       if (seen > MAX_GAMES) store.delete(cursor.primaryKey);
       cursor.continue();
     };
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  }));
+  });
 }
 
 export function kvGet(key) {
