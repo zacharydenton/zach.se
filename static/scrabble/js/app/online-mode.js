@@ -1109,6 +1109,8 @@ export class OnlineMode {
       },
     };
     this.syncRetryDelay = 1500;
+    // Persist before flushing so an offline rematch survives the app being closed (like _queueOnlineAction)
+    this._saveMatch();
     this._renderSyncChip();
     this._flushOutbox(true);
   }

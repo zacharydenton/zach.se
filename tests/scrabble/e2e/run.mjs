@@ -20,6 +20,19 @@ const errors = [];
 async function ctx() {
   const c = await browser.newContext();
   if (WORKER !== 'prod') await c.addInitScript((w) => localStorage.setItem('scrabble_worker_origin', w), WORKER);
+  // Online rooms (v57+) only give each client its own redacted view; local games keep the full state.
+  // __st() returns the full state when this client has it, else a state-shaped object built from the view.
+  await c.addInitScript(() => {
+    window.__st = () => {
+      const a = window.__scrabbleApp;
+      if (!a) return null;
+      if (a.canonicalState) return a.canonicalState;
+      const v = a.view;
+      if (!v) return null;
+      const players = v.players.map((pl, i) => ({ ...pl, rack: i === v.myIndex ? v.myRack : (pl.rack || []) }));
+      return { ...v, players, bag: new Array(v.bagCount || 0).fill(null) };
+    };
+  });
   const p = await c.newPage();
   p.on('pageerror', (e) => errors.push(String(e)));
   p.on('dialog', (d) => { errors.push('DIALOG ' + d.message()); d.dismiss(); });
@@ -40,14 +53,14 @@ const playTurn = (p) => p.evaluate(async () => {
   const { chooseAiAction } = await import('./js/ai.js');
   const { getDictionary } = await import('./js/dictionary.js');
   const { lexiconOf } = await import('./js/lexicons.js');
-  const st = a.canonicalState;
+  const st = window.__st();
   const dict = await getDictionary(lexiconOf(st));
   const act = chooseAiAction(st, st.turn, dict, 'medium');
   const res = act.type === 'play'
     ? a._applyLocalAction('ACTION_PLAY', { placements: act.placements })
     : a._applyLocalAction('ACTION_PASS', {});
   if (!res?.ok) throw new Error(`move rejected: ${res?.error}`);
-  return { ok: res.ok, type: act.type, seq: a.canonicalState.seq };
+  return { ok: res.ok, type: act.type, seq: window.__st().seq };
 });
 const seq = (p) => app(p, () => window.__scrabbleApp.view?.seq ?? -1);
 
@@ -64,10 +77,10 @@ try {
   await waitDict(G.p);
   await G.p.fill('#guest-name-input', 'Bob');
   await G.p.click('#confirm-join-btn');
-  await H.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.guestJoined === true, null, { timeout: 10000 });
-  ok('A2 guest joined, host sees it', true, await app(H.p, () => window.__scrabbleApp.canonicalState.players[1].name));
+  await H.p.waitForFunction(() => window.__st()?.guestJoined === true, null, { timeout: 10000 });
+  ok('A2 guest joined, host sees it', true, await app(H.p, () => window.__st().players[1].name));
   for (let i = 0; i < 3; i++) {
-    const turn = await app(H.p, () => window.__scrabbleApp.canonicalState.turn);
+    const turn = await app(H.p, () => window.__st().turn);
     const mover = turn === 0 ? H.p : G.p, other = turn === 0 ? G.p : H.p;
     const r = await playTurn(mover);
     await other.waitForFunction((s) => window.__scrabbleApp.view?.seq === s, r.seq, { timeout: 10000 });
@@ -76,7 +89,7 @@ try {
   ok('A3 three moves synced both ways', (await seq(H.p)) === (await seq(G.p)), `seq=${await seq(H.p)}`);
 
   // ---------- B. Offline move, reconnect, delivered ----------
-  let turn = await app(H.p, () => window.__scrabbleApp.canonicalState.turn);
+  let turn = await app(H.p, () => window.__st().turn);
   let mover = turn === 0 ? H : G, other = turn === 0 ? G : H;
   await mover.c.setOffline(true);
   await mover.p.waitForTimeout(500);
@@ -90,18 +103,17 @@ try {
 
   // ---------- C. Finish via 6 passes, offline rematch survives reconnect ----------
   for (let i = 0; i < 6; i++) {
-    const t = await app(H.p, () => window.__scrabbleApp.canonicalState.turn);
+    const t = await app(H.p, () => window.__st().turn);
     const m = t === 0 ? H.p : G.p, o = t === 0 ? G.p : H.p;
     await m.waitForFunction(() => !window.__scrabbleApp.outbox, null, { timeout: 10000 });
-    const s = await app(m, () => { window.__scrabbleApp._applyLocalAction('ACTION_PASS', {}); return window.__scrabbleApp.canonicalState.seq; });
+    const s = await app(m, () => { window.__scrabbleApp._applyLocalAction('ACTION_PASS', {}); return window.__st().seq; });
     await o.waitForFunction((x) => window.__scrabbleApp.view?.seq === x, s, { timeout: 10000 });
   }
-  ok('C1 game finished', (await app(H.p, () => window.__scrabbleApp.canonicalState.status)) === 'finished');
+  ok('C1 game finished', (await app(H.p, () => window.__st().status)) === 'finished');
   await H.p.waitForFunction(() => !window.__scrabbleApp.outbox, null, { timeout: 10000 });
-  const oldGame = await app(H.p, () => window.__scrabbleApp.canonicalState.gameId);
+  const oldGame = await app(H.p, () => window.__st().gameId);
   await H.c.setOffline(true); await H.p.waitForTimeout(500);
   await app(H.p, () => window.__scrabbleApp._startRematch());
-  const newGame = await app(H.p, () => window.__scrabbleApp.canonicalState.gameId);
   // reload while offline to prove the queued rematch is persisted, then come back online
   const swControlled = await H.p.evaluate(() => Boolean(navigator.serviceWorker?.controller));
   if (swControlled) {
@@ -115,6 +127,9 @@ try {
     await H.p.reload();
     await H.p.waitForFunction(() => window.__scrabbleApp);
   }
+  // The server deals rematches (v57+), so the new game id only exists once the queued action reaches it
+  await H.p.waitForFunction((g) => window.__scrabbleApp.view?.gameId && window.__scrabbleApp.view.gameId !== g, oldGame, { timeout: 20000 });
+  const newGame = await app(H.p, () => window.__scrabbleApp.view.gameId);
   await G.p.waitForFunction((g) => window.__scrabbleApp.view?.gameId === g, newGame, { timeout: 20000 });
   ok('C2 offline rematch survived reload + reconnect', newGame !== oldGame);
 
@@ -142,7 +157,7 @@ try {
   await playTurn(X.p);
   const shield2 = await X.p.isVisible('#pass-shield');
   const next = await X.p.textContent('#pass-shield-next');
-  const idx = await app(X.p, () => [window.__scrabbleApp.myIndex, window.__scrabbleApp.canonicalState.turn]);
+  const idx = await app(X.p, () => [window.__scrabbleApp.myIndex, window.__st().turn]);
   ok('E1 pass & play shield + handoff', shield1 && shield2 && first !== next && idx[0] === idx[1], `${first} -> ${next}`);
 
   // ---------- F. LAN pairing via paste codes ----------
@@ -162,7 +177,7 @@ try {
   ok('F2 LAN guest never sees host rack/bag', guestHasNoState);
   await waitDict(L1.p);
   for (let i = 0; i < 2; i++) {
-    const t = await app(L1.p, () => window.__scrabbleApp.canonicalState.turn);
+    const t = await app(L1.p, () => window.__st().turn);
     const before = await seq(L2.p);
     if (t === 0) await playTurn(L1.p);
     else await L2.p.evaluate(() => window.__scrabbleApp._applyLocalAction('ACTION_PASS', {}));
@@ -180,17 +195,17 @@ try {
   await waitDict(A.p);
   ok('G1 app + dictionary load offline from SW cache', true);
   await A.p.click('#ai-open-btn'); await A.p.click('.btn-ai[data-ai="hard"]');
-  await A.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
-  const t0 = await app(A.p, () => window.__scrabbleApp.canonicalState.turn);
+  await A.p.waitForFunction(() => window.__st());
+  const t0 = await app(A.p, () => window.__st().turn);
   if (t0 === 0) await playTurn(A.p);
-  await A.p.waitForFunction(() => window.__scrabbleApp.canonicalState.turn === 0 && window.__scrabbleApp.canonicalState.seq > 1, null, { timeout: 10000 });
+  await A.p.waitForFunction(() => window.__st().turn === 0 && window.__st().seq > 1, null, { timeout: 10000 });
   ok('G2 AI hard moves offline', true);
 
   // ---------- H. Tile tracker, hint, post-game review (AI game) ----------
   const R = await ctx();
   await waitDict(R.p);
   await R.p.click('#ai-open-btn'); await R.p.click('.btn-ai[data-ai="easy"]');
-  await R.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  await R.p.waitForFunction(() => window.__st());
   await R.p.waitForFunction(() => window.__scrabbleApp.view?.turn === window.__scrabbleApp.view?.myIndex, null, { timeout: 15000 });
   const bar = await app(R.p, () => ({
     state: document.getElementById('action-bar').dataset.state,
@@ -219,12 +234,12 @@ try {
   ok('H3b tracker replaces the menu (one sheet at a time)', !(await R.p.isVisible('#menu-modal')));
   // Play a few turns, then pass out the game
   // Play the game out (my moves via the medium AI picker)
-  for (let i = 0; i < 80 && (await app(R.p, () => window.__scrabbleApp.canonicalState.status)) === 'playing'; i++) {
+  for (let i = 0; i < 80 && (await app(R.p, () => window.__st().status)) === 'playing'; i++) {
     await R.p.waitForFunction(() => {
-      const st = window.__scrabbleApp.canonicalState;
+      const st = window.__st();
       return st.status !== 'playing' || (st.turn === 0 && !st.pendingEndGame);
     }, null, { timeout: 20000 });
-    if ((await app(R.p, () => window.__scrabbleApp.canonicalState.status)) !== 'playing') break;
+    if ((await app(R.p, () => window.__st().status)) !== 'playing') break;
     await playTurn(R.p);
   }
   await R.p.waitForSelector('#gameover-modal:not(.hidden)', { timeout: 15000 });
@@ -250,8 +265,8 @@ try {
   // ---------- I. Word lists: NWL by default, Collins on request (remembered) ----------
   const W1 = await ctx();
   await W1.p.click('#ai-open-btn'); await W1.p.click('.btn-ai[data-ai="easy"]');
-  await W1.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
-  const lex1 = await app(W1.p, () => window.__scrabbleApp.canonicalState.lexicon);
+  await W1.p.waitForFunction(() => window.__st());
+  const lex1 = await app(W1.p, () => window.__st().lexicon);
   await W1.p.click('#menu-btn');
   const chip = await W1.p.textContent('#info-lexicon');
   await W1.p.click('#menu-close-btn');
@@ -263,8 +278,8 @@ try {
   await W1.p.reload(); await W1.p.waitForFunction(() => window.__scrabbleApp);
   const remembered = await W1.p.getAttribute('.seg-btn[data-lexicon="collins"]', 'aria-checked');
   await W1.p.click('#ai-open-btn'); await W1.p.click('.btn-ai[data-ai="easy"]');
-  await W1.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
-  const lex2 = await app(W1.p, () => window.__scrabbleApp.canonicalState.lexicon);
+  await W1.p.waitForFunction(() => window.__st());
+  const lex2 = await app(W1.p, () => window.__st().lexicon);
   ok('I1 NWL default, Collins switch remembered', lex1 === 'nwl' && chip === 'NWL' && remembered === 'true' && lex2 === 'collins', `${lex1}/${chip} -> ${lex2}`);
 
   // ---------- J. Daily puzzle: offline, best move, stars, streak; saved games untouched ----------
@@ -273,7 +288,7 @@ try {
   await D.p.reload(); await D.p.waitForFunction(() => navigator.serviceWorker.controller);
   await D.p.waitForTimeout(1500);
   await D.p.click('#ai-open-btn'); await D.p.click('.btn-ai[data-ai="easy"]');
-  await D.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  await D.p.waitForFunction(() => window.__st());
   await D.c.setOffline(true);
   await D.p.reload(); await D.p.waitForFunction(() => window.__scrabbleApp);
   await D.p.waitForSelector('#daily-btn:not(.hidden)', { timeout: 10000 });
@@ -308,13 +323,13 @@ try {
   const M = await ctx();
   await waitDict(M.p);
   await M.p.click('#ai-open-btn'); await M.p.click('.btn-ai[data-ai="matched"]');
-  await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
+  await M.p.waitForFunction(() => window.__st());
   for (let i = 0; i < 3; i++) {
-    await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState.turn === 0, null, { timeout: 15000 });
+    await M.p.waitForFunction(() => window.__st().turn === 0, null, { timeout: 15000 });
     await playTurn(M.p);
   }
-  await M.p.waitForFunction(() => window.__scrabbleApp.canonicalState.turn === 0, null, { timeout: 15000 });
-  const aiTurns = await app(M.p, () => window.__scrabbleApp.canonicalState.history.filter((h) => h.playerIndex === 1).length);
+  await M.p.waitForFunction(() => window.__st().turn === 0, null, { timeout: 15000 });
+  const aiTurns = await app(M.p, () => window.__st().history.filter((h) => h.playerIndex === 1).length);
   const label = await M.p.textContent('#hud-p1-name');
   ok('K1 matched AI game plays', aiTurns >= 3 && label === 'AI · Match', `${aiTurns} AI turns, ${label}`);
 
@@ -330,16 +345,16 @@ try {
     await waitDict(RG.p);
     await RG.p.fill('#guest-name-input', 'Bob');
     await RG.p.click('#confirm-join-btn');
-    await RH.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.guestJoined === true, null, { timeout: 10000 });
+    await RH.p.waitForFunction(() => window.__st()?.guestJoined === true, null, { timeout: 10000 });
     const step = async (fn) => {
-      const t = await app(RH.p, () => window.__scrabbleApp.canonicalState.turn);
+      const t = await app(RH.p, () => window.__st().turn);
       const m = t === 0 ? RH.p : RG.p, o = t === 0 ? RG.p : RH.p;
       await m.waitForFunction(() => !window.__scrabbleApp.outbox, null, { timeout: 10000 });
       const r = await fn(m);
       await o.waitForFunction((x) => window.__scrabbleApp.view?.seq === x, r.seq ?? r, { timeout: 10000 });
     };
     for (let i = 0; i < 3; i++) await step(playTurn);
-    for (let i = 0; i < 6; i++) await step((m) => app(m, () => { window.__scrabbleApp._applyLocalAction('ACTION_PASS', {}); return window.__scrabbleApp.canonicalState.seq; }));
+    for (let i = 0; i < 6; i++) await step((m) => app(m, () => { window.__scrabbleApp._applyLocalAction('ACTION_PASS', {}); return window.__st().seq; }));
     await RH.p.waitForSelector('#gameover-modal:not(.hidden)', { timeout: 10000 });
     await RH.p.waitForFunction(() => !window.__scrabbleApp.outbox, null, { timeout: 10000 });
     await RH.p.click('#replay-btn');
@@ -368,7 +383,7 @@ try {
     const V = await openReplay(`#replay=${replayId}`);
     const caption = await V.p.textContent('#replay-caption');
     if (process.env.SHOTS) await V.p.screenshot({ path: `${process.env.SHOTS}/replay.png` });
-    const total = await app(RH.p, () => window.__scrabbleApp.canonicalState.history.length);
+    const total = await app(RH.p, () => window.__st().history.length);
     ok('L1 replay from game over + shared link on another device', shareVisible && total >= 9 && caption.startsWith(`${total}/${total} · `) && /(wins|draw)$/.test(caption), caption);
     const legacy = await openReplay(`#replay=${rid}/${gid}`);
     const legacyCaption = await legacy.p.textContent('#replay-caption');
@@ -381,11 +396,11 @@ try {
     const S = await ctx();
     await waitDict(S.p);
     await S.p.click('#ai-open-btn'); await S.p.click('.btn-ai[data-ai="easy"]');
-    await S.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.turn === 0, null, { timeout: 15000 });
+    await S.p.waitForFunction(() => window.__st()?.turn === 0, null, { timeout: 15000 });
     // Try a phony across the centre: the dictionary rejects it and it is logged for study
     const phony = await S.p.evaluate(() => {
       const a = window.__scrabbleApp;
-      const rack = a.canonicalState.players[0].rack.filter((t) => !t.isBlank);
+      const rack = window.__st().players[0].rack.filter((t) => !t.isBlank);
       const res = a._applyLocalAction('ACTION_PLAY', { placements: rack.slice(0, 5).map((t, i) => ({ row: 7, col: 5 + i, tileId: t.id })) });
       return res.ok ? null : (res.invalidWords || [])[0];
     });
@@ -430,7 +445,7 @@ try {
       await waitDict(Q.p);
       await Q.p.fill('#guest-name-input', 'Quinn');
       await Q.p.click('#confirm-join-btn');
-      await P.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.guestJoined === true, null, { timeout: 10000 });
+      await P.p.waitForFunction(() => window.__st()?.guestJoined === true, null, { timeout: 10000 });
       await Q.p.waitForFunction(() => window.__scrabbleApp.view && !window.__scrabbleApp.outbox, null, { timeout: 10000 });
       await toLobby(P); await toLobby(Q);
       return id;
@@ -458,7 +473,12 @@ try {
     const queued = await app(mover.p, (id) => JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games[`room:${id}`].outbox?.actions.length, r1);
     await mover.c.setOffline(false);
     await mover.p.waitForFunction((id) => !JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games[`room:${id}`].outbox, r1, { timeout: 15000 });
-    const serverSeq = await (await fetch(`${WORKER === 'prod' ? 'https://zach-scrabble-push.rapid-paper-2f00.workers.dev' : WORKER}/room/${r1}/state`)).json().then((d) => d.gameState.seq);
+    // Seat-bound rooms (v57+) only answer a seat holder: ask as the mover, with their stored seat token
+    const seat = await app(mover.p, (id) => {
+      const idx = window.__scrabbleApp.myIndex;
+      return { idx, token: JSON.parse(localStorage.getItem('zach_scrabble_seat_tokens_v1') || '{}')[`${id}:${idx}`] || '' };
+    }, r1);
+    const serverSeq = await (await fetch(`${WORKER === 'prod' ? 'https://zach-scrabble-push.rapid-paper-2f00.workers.dev' : WORKER}/room/${r1}/state?player=${seat.idx}`, { headers: { 'X-Seat-Token': seat.token } })).json().then((d) => (d.playerView || d.gameState).seq);
     ok('N2 offline move queued, then sent from the lobby', queued === 1 && serverSeq === played.seq, `queued=${queued} server=${serverSeq} local=${played.seq}`);
 
     await refresh(waiter);
@@ -488,12 +508,12 @@ try {
     await waitDict(Q.p);
     await Q.p.fill('#guest-name-input', 'Uma');
     await Q.p.click('#confirm-join-btn');
-    await P.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.guestJoined === true, null, { timeout: 10000 });
-    const turn = await app(P.p, () => window.__scrabbleApp.canonicalState.turn);
+    await P.p.waitForFunction(() => window.__st()?.guestJoined === true, null, { timeout: 10000 });
+    const turn = await app(P.p, () => window.__st().turn);
     const first = turn === 0 ? P : Q, second = turn === 0 ? Q : P;
     await first.p.waitForFunction(() => window.__scrabbleApp.deadlineAt, null, { timeout: 10000 });
     const d1 = await app(first.p, () => ({ left: window.__scrabbleApp.deadlineAt - Date.now(), chip: document.getElementById('timer-chip').textContent,
-      chipShown: !document.getElementById('timer-chip').classList.contains('hidden'), limit: window.__scrabbleApp.canonicalState.turnLimitHours }));
+      chipShown: !document.getElementById('timer-chip').classList.contains('hidden'), limit: window.__st().turnLimitHours }));
     const otherChip = await app(second.p, () => !document.getElementById('timer-chip').classList.contains('hidden'));
     ok('O1 timed room: deadline from server, chip only for the player to move', d1.limit === 24 && d1.left > 15000 && d1.left <= 24000 && d1.chipShown && !otherChip, JSON.stringify(d1));
     // A move restarts the clock for the other player
@@ -501,9 +521,9 @@ try {
     await second.p.waitForFunction((x) => window.__scrabbleApp.view?.seq === x && window.__scrabbleApp.deadlineAt, r.seq, { timeout: 10000 });
     const left2 = await app(second.p, () => window.__scrabbleApp.deadlineAt - Date.now());
     // Then nobody moves: the second player forfeits at the deadline, even if ahead
-    await P.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.status === 'finished', null, { timeout: 40000 });
-    await Q.p.waitForFunction(() => window.__scrabbleApp.canonicalState?.status === 'finished', null, { timeout: 10000 });
-    const end = await app(P.p, () => window.__scrabbleApp.canonicalState.endSummary);
+    await P.p.waitForFunction(() => window.__st()?.status === 'finished', null, { timeout: 40000 });
+    await Q.p.waitForFunction(() => window.__st()?.status === 'finished', null, { timeout: 10000 });
+    const end = await app(P.p, () => window.__st().endSummary);
     const secondIdx = second === P ? 0 : 1;
     await first.p.waitForSelector('#gameover-modal:not(.hidden)');
     const line = await first.p.textContent('#gameover-modal');

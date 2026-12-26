@@ -2177,22 +2177,26 @@ button:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: var(--rack-gap);
   height: 60px;
   padding: 5px 6px;
   border-radius: 12px;
   background: var(--rack-bg);
   border: 1px solid var(--rack-border);
   touch-action: none;
+  /* Tiles size against the rack's width (cqw), always as if 7 were present, so they stay
+     square and never change size when one is dragged out */
+  container-type: inline-size;
+  --rack-gap: 5px;
+  --rack-tile-max: 48px;
 }
 
 .rack-tile {
   position: relative;
-  flex: 1 1 44px;
-  height: 100%;
-  max-height: 48px;
-  max-width: 46px;
-  min-width: 0;
+  --rack-tile: min(var(--rack-tile-max), calc((100cqw - 6 * var(--rack-gap)) / 7));
+  flex: 0 0 auto;
+  width: var(--rack-tile);
+  height: var(--rack-tile);
   border-radius: 7px;
   background: var(--tile-bg);
   border: 1px solid var(--tile-border);
@@ -2201,7 +2205,8 @@ button:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
+  /* letter and points scale with the tile so small phones don't overlap them */
+  font-size: calc(var(--rack-tile) * 0.44);
   font-weight: 700;
   letter-spacing: -0.02em;
   cursor: grab;
@@ -2213,8 +2218,7 @@ button:focus-visible {
 @media (max-width: 440px) {
   .dock-row { gap: 5px; }
   .dock-icon-btn { width: 38px; height: 48px; }
-  .tile-rack { gap: 4px; height: 56px; padding: 5px 4px; }
-  .rack-tile { font-size: 18px; max-height: 44px; }
+  .tile-rack { --rack-gap: 4px; --rack-tile-max: 44px; height: 56px; padding: 5px 4px; }
 }
 
 .rack-tile.pressed {
@@ -2252,10 +2256,10 @@ button:focus-visible {
 
 .rack-tile .rack-pts {
   position: absolute;
-  bottom: 4px;
-  right: 4.5px;
+  bottom: calc(var(--rack-tile) * 0.08);
+  right: calc(var(--rack-tile) * 0.09);
   font-family: var(--font-sans);
-  font-size: 9px;
+  font-size: max(7.5px, calc(var(--rack-tile) * 0.2));
   font-weight: 700;
   line-height: 1;
   color: var(--tile-pts);
@@ -3439,11 +3443,6 @@ button.bag-chip::after { content: ' ›'; }
 
 .action-group[data-group="waiting"] .action-btn {
   flex: 0 0 auto;
-}
-
-/* The ⋯ in the dock is gone, so the rack gets its space: slightly larger tiles */
-.rack-tile {
-  max-width: 50px;
 }
 
 /* My own bingo: the chip offers a share card */
