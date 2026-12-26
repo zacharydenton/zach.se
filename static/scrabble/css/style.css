@@ -3455,7 +3455,7 @@ button.bag-chip::after { content: ' ›'; }
   vertical-align: middle;
 }
 
-/* ==================== LANDSCAPE: CENTERED FULL-HEIGHT BOARD WITH LEFT & RIGHT BARS ==================== */
+/* ==================== LANDSCAPE: MAX-SIZE CENTERED BOARD + THIN SIDE BARS ==================== */
 @media (orientation: landscape) and (min-aspect-ratio: 4/3) {
   .status-bar-bg {
     display: none;
@@ -3463,33 +3463,34 @@ button.bag-chip::after { content: ' ›'; }
 
   .game-screen {
     display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    grid-template-columns: clamp(76px, 12vw, 112px) 1fr clamp(76px, 12vw, 112px);
     grid-template-rows: 1fr;
     align-items: stretch;
-    padding: max(4px, var(--safe-top)) max(8px, env(safe-area-inset-right, 0px)) max(4px, var(--safe-bottom)) max(8px, env(safe-area-inset-left, 0px));
+    padding: max(2px, var(--safe-top)) max(4px, env(safe-area-inset-right, 0px)) max(2px, var(--safe-bottom)) max(4px, env(safe-area-inset-left, 0px));
   }
 
   .board-stage {
     grid-column: 2;
     grid-row: 1;
-    width: min(calc(100dvh - 8px - var(--safe-top) - var(--safe-bottom)), 66vw);
+    width: 100%;
     height: 100%;
-    padding: 0;
+    padding: 2px;
     min-width: 0;
+    min-height: 0;
   }
 
   .board-viewport {
     max-width: none;
   }
 
-  /* Left bar: scores, clocks, sync/timer & menu */
+  /* Thin left rail: menu + compact stacked score cards */
   .game-hud {
     position: static;
     grid-column: 1;
     grid-row: 1;
     height: 100%;
     min-width: 0;
-    padding: 8px 10px 8px 4px;
+    padding: 4px;
     border: none;
     display: flex;
     flex-direction: column;
@@ -3501,43 +3502,60 @@ button.bag-chip::after { content: ' ›'; }
   #hud-p0 {
     order: 1;
     justify-self: stretch;
-    width: 100%;
   }
 
   #hud-p1 {
     order: 2;
     justify-self: stretch;
-    justify-content: flex-start;
-    flex-direction: row-reverse;
-    width: 100%;
   }
 
   .game-hud .player-pill {
-    padding: 6px 9px;
-    gap: 6px;
+    width: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    border-radius: 10px;
+    padding: 6px 4px;
+    gap: 2px;
   }
 
-  .game-hud .player-name {
-    flex: 1;
-    text-align: left;
+  .game-hud .player-pill .turn-dot { order: 0; }
+  .game-hud .player-pill .presence-dot { order: 0; }
+  .game-hud .player-pill .player-name {
+    order: 1;
+    width: 100%;
+    font-size: 12px;
+    text-align: center;
+  }
+  .game-hud .player-pill .player-score {
+    order: 2;
+    font-size: 19px;
+    line-height: 1.1;
+  }
+  .game-hud .player-pill .player-clock {
+    order: 3;
+    font-size: 11px;
+    padding: 1px 5px;
   }
 
   .hud-actions {
     order: 0;
-    justify-content: flex-start;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
     gap: 4px;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
   }
 
-  /* Right bar: vertical wooden rack + shuffle button */
+  /* Thin right rail: vertical wooden rack + shuffle button */
   .controls-dock {
     grid-column: 3;
     grid-row: 1;
     height: 100%;
     min-width: 0;
     border: none;
-    padding: 6px 4px 6px 10px;
+    padding: 4px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3545,13 +3563,13 @@ button.bag-chip::after { content: ' ›'; }
   }
 
   .dock-row {
-    --v-tile: min(46px, max(28px, calc((100cqh - 92px) / 7)));
+    --v-tile: min(46px, max(28px, calc((100cqh - 86px) / 7)));
     flex-direction: column-reverse;
     align-items: center;
     justify-content: center;
     width: auto;
     max-width: none;
-    gap: 8px;
+    gap: 6px;
     margin: 0;
   }
 
@@ -3563,9 +3581,9 @@ button.bag-chip::after { content: ' ›'; }
     justify-content: center;
     align-items: center;
     gap: var(--rack-gap);
-    width: calc(var(--v-tile) + 12px);
-    height: calc(var(--v-tile) * 7 + 18px + 12px);
-    padding: 5px;
+    width: calc(var(--v-tile) + 10px);
+    height: calc(var(--v-tile) * 7 + 18px + 10px);
+    padding: 4px;
   }
 
   .rack-tile {
@@ -3575,23 +3593,21 @@ button.bag-chip::after { content: ' ›'; }
   }
 
   .rack-tile.selected {
-    transform: translateX(-6px);
+    transform: translateX(-5px);
   }
 
   .dock-icon-btn {
-    width: calc(var(--v-tile) + 12px);
-    height: 36px;
+    width: calc(var(--v-tile) + 10px);
+    height: 34px;
   }
 
-  /* Left-handed mode swaps sidebars while keeping the board centered */
+  /* Left-handed mode swaps thin rails while keeping the board centered */
   :root[data-hand="left"] .game-hud {
     grid-column: 3;
-    padding: 8px 4px 8px 10px;
   }
 
   :root[data-hand="left"] .controls-dock {
     grid-column: 1;
-    padding: 6px 10px 6px 4px;
   }
 
   :root[data-hand="left"] .dock-row {
@@ -3599,7 +3615,7 @@ button.bag-chip::after { content: ' ›'; }
   }
 
   :root[data-hand="left"] .rack-tile.selected {
-    transform: translateX(6px);
+    transform: translateX(5px);
   }
 
   .lobby-screen {
