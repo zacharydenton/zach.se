@@ -976,7 +976,6 @@ test('v55 mobile UX: board drop-to-swap, tap-to-type auto-zoom, and ascending so
   ui.lastTap = { time: 0, x: 0, y: 0 };
   ui.momentumRaf = null;
   ui.animTimer = null;
-  ui._autoZoomedForCursor = false;
   ui.viewportEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: 360 }) };
   ui.gridEl = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 360, bottom: 360, width: 360, height: 360 }) };
   ui.rackEl = { getBoundingClientRect: () => ({ left: 0, top: 420, right: 360, bottom: 480 }) };
@@ -1000,13 +999,12 @@ test('v55 mobile UX: board drop-to-swap, tap-to-type auto-zoom, and ascending so
   assert.equal(ui._pendingAt(7, 7).tile.id, 2);
   assert.deepEqual(sounds[0], ['place', 2]);
 
-  // Tap empty cell (5,5) at 1x -> auto-zooms to 1.65x for tap-to-type, clearPending resets back to 1x
+  // Tap empty cell (5,5) at 1x -> sets typing cursor without auto-zooming
   ui._handleBoardCellTap(5, 5, 132, 132);
-  assert.equal(ui.scale, 1.65);
-  assert.equal(ui._autoZoomedForCursor, true);
-  ui.clearPending();
   assert.equal(ui.scale, 1);
-  assert.equal(ui._autoZoomedForCursor, false);
+  assert.deepEqual(ui.cursor, { row: 5, col: 5, dir: 'H' });
+  ui.clearPending();
+  assert.equal(ui.cursor, null);
 
   // 3. SoundFX ascending pitch across steps 1..7 + react sound
   const freqs = [];

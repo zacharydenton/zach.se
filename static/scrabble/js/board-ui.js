@@ -137,7 +137,6 @@ export class BoardUI {
     this.hoverPreview = null; // { row, col, el }
     this._loupeCells = [];
     this._loupeKey = null;
-    this._autoZoomedForCursor = false;
 
     this.cellEls = [];
     this._buildGrid();
@@ -345,19 +344,17 @@ export class BoardUI {
   resetZoom(animate = true) {
     this._stopMomentum();
     this._resetGestureState();
-    this._autoZoomedForCursor = false;
     this.scale = 1;
     this._clampTransform();
     this._applyTransform(animate);
   }
 
   /**
-   * Toggle cleanly between 1x full-board view and 2x zoomed view centered on the active region.
+   * Toggle cleanly between 1x full-board view and zoomed view centered on the active region.
    */
   toggleZoom() {
     this._stopMomentum();
     this._resetGestureState();
-    this._autoZoomedForCursor = false;
     if (this.scale >= 1.35) {
       this.resetZoom(true);
       return;
@@ -457,9 +454,6 @@ export class BoardUI {
     this.pending = [];
     this.selectedRackTileId = null;
     this.cursor = null;
-    if (this._autoZoomedForCursor) {
-      this.resetZoom(true);
-    }
     this.renderBoard();
     this.renderRack();
     this.onPendingChange?.(this.pending);
@@ -887,7 +881,6 @@ export class BoardUI {
 
     // Pinch-zoom start
     if (this.pointers.size === 2) {
-      this._autoZoomedForCursor = false;
       this._cancelDrag();
       const [p1, p2] = [...this.pointers.values()];
       this.pinchStart = {
@@ -1206,7 +1199,6 @@ export class BoardUI {
         this.pan.moved = true;
       }
       if (this.pan.moved && this.scale > 1.02) {
-        this._autoZoomedForCursor = false;
         e.preventDefault();
         const now = performance.now();
         const dt = Math.max(8, now - this.pan.lastTime);
@@ -1572,7 +1564,6 @@ export class BoardUI {
 
     if (isDoubleTap) {
       this.lastTap.time = 0;
-      this._autoZoomedForCursor = false;
       if (this.cursor) {
         this.cursor = null;
         this.renderBoard();
@@ -1587,28 +1578,13 @@ export class BoardUI {
 
     if (!this._isOccupied(row, col)) {
       if (this.cursor && this.cursor.row === row && this.cursor.col === col) {
-        if (this.cursor.dir === 'H') {
-          this.cursor = { row, col, dir: 'V' };
-        } else {
-          this.cursor = null;
-          if (this._autoZoomedForCursor && this.pending.length === 0) {
-            this.resetZoom(true);
-          }
-        }
+        this.cursor = this.cursor.dir === 'H' ? { row, col, dir: 'V' } : null;
       } else {
         this.cursor = { row, col, dir: 'H' };
-        // Gentle tap-to-type auto-zoom on narrow screens when zoomed out at 1x
-        if (this.scale < 1.25 && this.boardSize < 460) {
-          this._zoomAt(1.65, clientX, clientY, true);
-          this._autoZoomedForCursor = true;
-        }
       }
       this.renderBoard();
     } else {
       this.cursor = null;
-      if (this._autoZoomedForCursor && this.pending.length === 0) {
-        this.resetZoom(true);
-      }
       this.renderBoard();
     }
   }
