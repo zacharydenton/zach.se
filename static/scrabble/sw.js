@@ -1,6 +1,6 @@
 // Service Worker for Offline Play (App Shell + SOWPODS Dictionary Cache) & Web Push (RFC 8030 / 8291)
 
-const CACHE_VERSION = '65';
+const CACHE_VERSION = '66';
 const DICT_VERSION = '1';
 const CACHE_NAME = `zach-scrabble-v${CACHE_VERSION}`;
 const DICT_CACHE_NAME = `zach-scrabble-dict-${DICT_VERSION}`;

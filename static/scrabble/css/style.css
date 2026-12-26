@@ -662,7 +662,7 @@ input, button { font-family: inherit; }
 .lobby-top-actions {
   position: fixed;
   top: calc(14px + var(--safe-top));
-  right: 14px;
+  right: max(14px, env(safe-area-inset-right, 0px));
   display: inline-flex;
   gap: 6px;
   z-index: 110;
@@ -1652,6 +1652,7 @@ button:focus-visible {
   overflow: hidden;
   box-shadow: 0 0 0 1px var(--border);
   aspect-ratio: 1 / 1;
+  container-type: inline-size;
 }
 
 .cell {
@@ -1684,13 +1685,13 @@ button:focus-visible {
 }
 
 .cell-label {
-  font-size: clamp(6.5px, 1.65vw, 9.5px);
+  font-size: calc(100cqw / 15 * 0.3);
   line-height: 1;
   letter-spacing: -0.01em;
   pointer-events: none;
 }
 
-.cell.prem-CENTER .cell-label { font-size: clamp(10px, 2.7vw, 15px); }
+.cell.prem-CENTER .cell-label { font-size: calc(100cqw / 15 * 0.48); }
 
 /* Live snapped drop target inside cell */
 .cell.drop-target {
@@ -1711,7 +1712,7 @@ button:focus-visible {
   justify-content: center;
   font-family: var(--font-sans);
   font-weight: 700;
-  font-size: clamp(11px, 3.3vw, 22px);
+  font-size: calc(100cqw / 15 * 0.56);
   line-height: 1;
   pointer-events: none;
   z-index: 6;
@@ -1727,7 +1728,7 @@ button:focus-visible {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent);
   color: var(--accent);
-  font-size: clamp(11px, 3vw, 16px);
+  font-size: calc(100cqw / 15 * 0.46);
   font-weight: 800;
   pointer-events: none;
   z-index: 2;
@@ -1745,7 +1746,7 @@ button:focus-visible {
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  font-size: clamp(11px, 3.25vw, 21px);
+  font-size: calc(100cqw / 15 * 0.56);
   letter-spacing: -0.02em;
   line-height: 1;
   z-index: 4;
@@ -1860,10 +1861,10 @@ button:focus-visible {
 
 .tile-pts {
   position: absolute;
-  bottom: 2px;
-  right: 2.5px;
+  bottom: 6%;
+  right: 8%;
   font-family: var(--font-sans);
-  font-size: clamp(5.5px, 1.3vw, 8px);
+  font-size: calc(100cqw / 15 * 0.23);
   font-weight: 700;
   line-height: 1;
   color: var(--tile-pts);
@@ -3452,4 +3453,124 @@ button.bag-chip::after { content: ' ›'; }
   font-size: 11px;
   font-weight: 650;
   vertical-align: middle;
+}
+
+/* ==================== PHONE LANDSCAPE: FULL-HEIGHT BOARD + SIDE CONTROLS ==================== */
+@media (orientation: landscape) and (max-height: 580px) {
+  .status-bar-bg {
+    display: none;
+  }
+
+  .game-screen {
+    display: grid;
+    grid-template-columns: 1fr clamp(260px, 44vw, 390px);
+    grid-template-rows: auto 1fr;
+    padding: var(--safe-top) max(8px, env(safe-area-inset-right, 0px)) var(--safe-bottom) max(8px, env(safe-area-inset-left, 0px));
+  }
+
+  .board-stage {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    padding: 4px;
+  }
+
+  .board-viewport {
+    max-width: none;
+  }
+
+  .game-hud {
+    position: static;
+    grid-column: 2;
+    grid-row: 1;
+    height: auto;
+    padding: 8px 8px 6px;
+    border-left: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    gap: 4px 6px;
+    align-items: center;
+  }
+
+  #hud-p0 {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: stretch;
+  }
+
+  #hud-p1 {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: stretch;
+    justify-content: flex-start;
+    flex-direction: row-reverse;
+  }
+
+  .game-hud .player-name {
+    margin-right: auto;
+  }
+
+  .hud-actions {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .controls-dock {
+    grid-column: 2;
+    grid-row: 2;
+    border-top: none;
+    border-left: 1px solid var(--border);
+    padding: 10px 8px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  .dock-row {
+    max-width: 100%;
+    gap: 5px;
+  }
+
+  .dock-icon-btn {
+    width: 36px;
+    height: 46px;
+  }
+
+  .tile-rack {
+    --rack-gap: 3px;
+    --rack-tile-max: 44px;
+    height: 54px;
+    padding: 4px;
+  }
+
+  :root[data-hand="left"] .game-screen {
+    grid-template-columns: clamp(260px, 44vw, 390px) 1fr;
+  }
+
+  :root[data-hand="left"] .board-stage {
+    grid-column: 2;
+  }
+
+  :root[data-hand="left"] .game-hud,
+  :root[data-hand="left"] .controls-dock {
+    grid-column: 1;
+    border-left: none;
+    border-right: 1px solid var(--border);
+  }
+
+  .lobby-screen {
+    padding: 12px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px));
+  }
+
+  .lobby-card {
+    gap: 12px;
+    max-width: 360px;
+  }
+
+  .modal-sheet {
+    max-height: 90dvh;
+  }
 }

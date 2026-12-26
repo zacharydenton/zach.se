@@ -1103,10 +1103,15 @@ export class BoardUI {
       this.ghostEl.classList.toggle('over-valid', isValidCell);
       this.ghostEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) scale(${scale})`;
 
-      // Live rack reordering while dragging horizontally inside rack area
+      // Live rack reordering while dragging horizontally inside rack area (portrait or landscape)
       if (d.source === 'rack' && !cell) {
         const rackRect = this.rackEl.getBoundingClientRect();
-        if (d.curY >= rackRect.top - 24 && d.curY <= rackRect.bottom + 32) {
+        if (
+          d.curX >= rackRect.left - 24 &&
+          d.curX <= rackRect.right + 24 &&
+          d.curY >= rackRect.top - 24 &&
+          d.curY <= rackRect.bottom + 32
+        ) {
           this._liveReorderRack(d.tile.id, d.curX);
         }
       }
@@ -1374,7 +1379,11 @@ export class BoardUI {
   _finishTileDrop(drag, targetCell, clientX, clientY) {
     this._hideLoupe();
     const rackRect = this.rackEl.getBoundingClientRect();
-    const droppedOnRack = clientY >= rackRect.top - 28;
+    const droppedOnRack =
+      clientX >= rackRect.left - 28 &&
+      clientX <= rackRect.right + 28 &&
+      clientY >= rackRect.top - 28 &&
+      clientY <= rackRect.bottom + 36;
 
     // 0. A placed tile flicked downward goes back to the rack, wherever it is released
     const flicked = drag.source === 'board' &&
