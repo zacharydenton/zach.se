@@ -21,7 +21,6 @@ const ZOOM_2X = 2.0;
 const SNAP_TO_1X = 1.15;
 const EDGE_PAN_ZONE = 34;
 const EDGE_PAN_MAX_SPEED = 6.5;
-const BOARD_TOP_GAP = 2; // px between the HUD and the board at 1x
 const SNAP_PULL = 0.35; // how far the dragged tile is drawn toward the square it will land on
 const FLICK_VY = 0.9; // px/ms downward release speed that sends a placed tile back to the rack
 
@@ -303,8 +302,7 @@ export class BoardUI {
     }
 
     if (scaled + marginTop + marginBottom <= vh) {
-      // Pin the board to the top of the stage at 1x so the free band sits below it, near the thumb
-      this.ty = Math.min((vh - scaled) / 2, BOARD_TOP_GAP);
+      this.ty = (vh - scaled) / 2;
     } else {
       const minTy = vh - scaled - marginBottom;
       const maxTy = marginTop;
