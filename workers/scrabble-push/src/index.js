@@ -52,6 +52,7 @@ import {
   REPLAY_TTL_MS,
   newReplayId,
   replayCopy,
+  hasClientDealtGame,
 } from './room-logic.js';
 
 const GLOBAL_HISCORES_DO_NAME = '__GLOBAL_HISCORES__';
@@ -627,6 +628,10 @@ export class ScrabbleRoom extends DurableObject {
       actions.length > MAX_ACTIONS_PER_SYNC
     ) {
       return { status: 400, data: { error: 'Invalid move request' } };
+    }
+    // Only the server deals: a client-built bag would let its sender see or stack every draw
+    if (hasClientDealtGame(actions)) {
+      return { status: 400, data: { error: 'New games must be dealt by the server' } };
     }
 
     const presentedToken = typeof seatToken === 'string' && seatToken

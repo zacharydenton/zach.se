@@ -22,6 +22,7 @@ import {
   updateRoomSeries,
   recordGlobalHiscores,
   extractHiscoreEvent,
+  hasClientDealtGame,
 } from '../../workers/scrabble-push/src/room-logic.js';
 import { execFileSync } from 'node:child_process';
 
@@ -1196,4 +1197,34 @@ test('v57 pillars: inline AI parity + leave equity, wood SFX + sortRack, blitz c
   assert.equal(optPass.view.turn, 1 - activeSeat);
   assert.equal(optPass.view.seq, activeView.seq + 1);
   assert.equal(validatePlayerView(optPass.view), true);
+});
+
+test('server only accepts server-dealt games, so neither player can stack a rematch bag', () => {
+  // The engine itself accepts any fresh game with a valid tile set, whatever the bag order...
+  const g = createGame({ roomId: 'ABCD' });
+  const t = g.turn;
+  const passes = Array.from({ length: 6 }, (_, i) => ({ type: 'PASS', playerIndex: i % 2 ? 1 - t : t }));
+  const finished = applyActions(g, passes, {}).state;
+  assert.equal(finished.status, 'finished');
+  const stacked = createGame({ roomId: 'ABCD', startingPlayer: 1 });
+  const all = [...stacked.players[0].rack, ...stacked.players[1].rack, ...stacked.bag];
+  const rank = (x) => (x.isBlank ? 0 : x.letter === 'S' ? 1 : 2);
+  all.sort((a, b) => rank(a) - rank(b));
+  stacked.players[1].rack = all.slice(0, 7);
+  stacked.players[0].rack = all.slice(7, 14);
+  stacked.bag = all.slice(14);
+  const rematch = { type: 'NEW_GAME', state: stacked, prevGameId: finished.gameId };
+  const res = applyActions(finished, [rematch], { roomId: 'ABCD', byPlayer: 1 });
+  assert.equal(res.ok, true);
+  assert.equal(res.state.players[1].rack.filter((x) => x.isBlank).length, 2);
+
+  // ...so the worker must refuse every NEW_GAME the client dealt, at creation and at rematch.
+  assert.equal(hasClientDealtGame([rematch]), true);
+  assert.equal(hasClientDealtGame([{ type: 'NEW_GAME', state: stacked }]), true);
+  assert.equal(hasClientDealtGame([{ type: 'NEW_GAME', serverDeal: 'yes', state: stacked }]), true);
+  assert.equal(hasClientDealtGame([{ type: 'PASS', playerIndex: 0 }, rematch]), true);
+  assert.equal(hasClientDealtGame([{ type: 'NEW_GAME', serverDeal: true, prevGameId: finished.gameId }]), false);
+  assert.equal(hasClientDealtGame([{ type: 'NEW_GAME', serverDeal: true, hostName: 'A', mode: 'auto' }]), false);
+  assert.equal(hasClientDealtGame([{ type: 'PLAY', playerIndex: 0, placements: [] }, { type: 'PASS', playerIndex: 1 }]), false);
+  assert.equal(hasClientDealtGame(null), false);
 });

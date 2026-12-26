@@ -642,8 +642,26 @@ export class OnlineMode {
         };
         this._flushOutbox(false);
       } else if (this.role === 'host' && this.canonicalState && isFreshGame(this.canonicalState)) {
-        // Room expired or was never created: recreate it from our unplayed local game
-        this._queueOnlineAction({ type: 'NEW_GAME', state: this.canonicalState }, null, this.canonicalState, null);
+        // Room expired or was never created: recreate it with the same settings. The server deals a fresh
+        // bag (it rejects client-dealt games), so the unplayed local racks are replaced.
+        const g = this.canonicalState;
+        this._pendingHostCreateAction = {
+          type: 'NEW_GAME',
+          serverDeal: true,
+          hostName: g.players[0].name,
+          mode: g.mode,
+          lexicon: g.lexicon,
+          turnLimitHours: g.turnLimitHours || 0,
+          blitzMinutes: g.blitzMinutes || 0,
+        };
+        this.outbox = {
+          baseGameId: null,
+          baseSeq: 0,
+          actions: [this._pendingHostCreateAction],
+          targets: [{ gameId: null, seq: 1 }],
+          notify: null,
+        };
+        this._flushOutbox(false);
       }
       return;
     }

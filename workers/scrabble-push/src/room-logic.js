@@ -83,6 +83,15 @@ export function sanitizeActionsForBroadcast(actions) {
   return out;
 }
 
+/**
+ * True when an action batch starts a game whose bag the client dealt itself. Only the server deals
+ * (NEW_GAME with serverDeal): a client that builds its own bag knows its opponent's rack and every
+ * future draw, and could stack the bag in its own favor.
+ */
+export function hasClientDealtGame(actions) {
+  return Array.isArray(actions) && actions.some((a) => a?.type === 'NEW_GAME' && a.serverDeal !== true);
+}
+
 export function isAllowedOrigin(origin, allowedOriginsCsv = 'https://zach.se') {
   if (!origin || typeof origin !== 'string') return false;
   const allowed = String(allowedOriginsCsv || 'https://zach.se')
