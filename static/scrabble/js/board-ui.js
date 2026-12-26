@@ -444,6 +444,7 @@ export class BoardUI {
 
     this.renderBoard();
     this.renderRack();
+    if (freshIds.size > 0) this.onTileSound?.('draw');
     this._freshRackIds = null;
     this.onPendingChange?.(this.pending);
   }
@@ -472,8 +473,34 @@ export class BoardUI {
     }
     this.myRack = copy;
     this.selectedRackTileId = null;
-    this.renderRack(true);
+    this.renderRack({ flip: true });
     this.onRackReorder?.(this.myRack);
+  }
+
+  /**
+   * Sort rack tiles, cycling between Vowels | Consonants ('vc') and A–Z ('az') with blanks last.
+   * Returns the applied sort mode ('vc' | 'az').
+   */
+  sortRack(forceMode = null) {
+    const mode = forceMode || (this._rackSortMode === 'vc' ? 'az' : 'vc');
+    this._rackSortMode = mode;
+    const isVowel = (ch) => ch === 'A' || ch === 'E' || ch === 'I' || ch === 'O' || ch === 'U';
+    const copy = this.myRack.slice().sort((a, b) => {
+      if (a.isBlank !== b.isBlank) return a.isBlank ? 1 : -1;
+      if (a.isBlank && b.isBlank) return a.id - b.id;
+      if (mode === 'vc') {
+        const av = isVowel(a.letter) ? 0 : 1;
+        const bv = isVowel(b.letter) ? 0 : 1;
+        if (av !== bv) return av - bv;
+      }
+      if (a.letter !== b.letter) return a.letter < b.letter ? -1 : 1;
+      return a.id - b.id;
+    });
+    this.myRack = copy;
+    this.selectedRackTileId = null;
+    this.renderRack({ flip: true });
+    this.onRackReorder?.(this.myRack);
+    return mode;
   }
 
   setInspectedCells(cells = []) {
@@ -628,11 +655,24 @@ export class BoardUI {
     }
   }
 
-  renderRack(animatePop = false) {
+  renderRack(opts = false) {
+    const animatePop = opts === true;
+    const animateFlip = Boolean(opts && typeof opts === 'object' && opts.flip);
     const pendingIds = new Set(this.pending.map((p) => p.tile.id));
     const available = this.myRack.filter((t) => !pendingIds.has(t.id));
     const draggingRackId =
       this.drag?.active && this.drag.source === 'rack' ? this.drag.tile.id : null;
+
+    // FLIP First: snapshot existing tile horizontal positions before DOM rebuild
+    const prevLefts = animateFlip ? new Map() : null;
+    if (prevLefts) {
+      for (const el of this.rackEl.querySelectorAll('.rack-tile')) {
+        const id = Number(el.dataset.tileId);
+        if (Number.isFinite(id) && typeof el.getBoundingClientRect === 'function') {
+          prevLefts.set(id, el.getBoundingClientRect().left);
+        }
+      }
+    }
 
     this.rackEl.innerHTML = '';
     if (available.length === 0) return;
@@ -640,6 +680,7 @@ export class BoardUI {
     const freshIds = this._freshRackIds;
     let freshIdx = 0;
     const frag = document.createDocumentFragment();
+    const created = [];
     for (const tile of available) {
       const isFresh = Boolean(freshIds && freshIds.has(tile.id));
       const el = document.createElement('div');
@@ -660,8 +701,38 @@ export class BoardUI {
       el.setAttribute('aria-label', tile.isBlank ? 'Blank tile, 0 points' : `Letter ${tile.letter}, ${tile.points} points`);
       setTileFace(el, tile.isBlank ? '?' : tile.letter, tile.isBlank ? '' : tile.points, 'rack-pts');
       frag.appendChild(el);
+      created.push({ id: tile.id, el });
     }
     this.rackEl.appendChild(frag);
+
+    // FLIP Last -> Invert -> Play: smooth wooden glide across the rack
+    if (prevLefts && prevLefts.size > 0) {
+      const moving = [];
+      for (const { id, el } of created) {
+        if (id === draggingRackId) continue;
+        const oldLeft = prevLefts.get(id);
+        if (oldLeft === undefined || typeof el.getBoundingClientRect !== 'function') continue;
+        const dx = oldLeft - el.getBoundingClientRect().left;
+        if (Math.abs(dx) < 1) continue;
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(${dx}px, 0, 0)`;
+        moving.push(el);
+      }
+      if (moving.length > 0 && typeof requestAnimationFrame === 'function') {
+        void this.rackEl.offsetWidth;
+        requestAnimationFrame(() => {
+          for (const el of moving) {
+            el.style.transition = 'transform 185ms cubic-bezier(0.22, 1, 0.36, 1)';
+            el.style.transform = '';
+          }
+          setTimeout(() => {
+            for (const el of moving) {
+              el.style.transition = '';
+            }
+          }, 210);
+        });
+      }
+    }
   }
 
   _bindEvents() {
@@ -795,7 +866,7 @@ export class BoardUI {
 
   _onBoardPointerDown(e) {
     if (e.button && e.button !== 0) return;
-    if (e.target.closest('button, .move-pill, .challenge-pill, .incoming-call-pill, .call-pip, .zoom-toggle-btn')) {
+    if (e.target.closest('button, .move-pill, .challenge-pill, .incoming-call-pill, .call-pip, .zoom-toggle-btn, .next-turn-pill')) {
       return;
     }
     this._stopMomentum();
@@ -1407,7 +1478,7 @@ export class BoardUI {
     visibleTiles.splice(targetIdx, 0, moved);
     const placedTiles = this.myRack.filter((t) => pendingIds.has(t.id));
     this.myRack = [...visibleTiles, ...placedTiles];
-    this.renderRack();
+    this.renderRack({ flip: true });
     this.onRackReorder?.(this.myRack);
   }
 

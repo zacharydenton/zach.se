@@ -3429,7 +3429,98 @@ button.bag-chip::after { content: ' ›'; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .action-bar .action-group {
+  .action-bar .action-group,
+  .next-turn-pill,
+  .player-clock.critical {
     animation: none !important;
   }
+}
+
+/* ==================== v56: BLITZ CLOCKS, NEXT-TURN JUMP, STRATEGIC REVIEW ==================== */
+.segmented.seg-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.player-clock {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  line-height: 1.15;
+  flex-shrink: 0;
+}
+
+.player-clock.active {
+  background: var(--card);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.player-clock.low {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.player-clock.critical {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger-border);
+  animation: blitzPulse 750ms ease-in-out infinite;
+}
+
+@keyframes blitzPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+
+.next-turn-pill {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 116px);
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 6px 18px var(--accent-shadow);
+  cursor: pointer;
+  z-index: 19;
+  zoom: var(--type-scale, 1);
+  animation: nextTurnIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.next-turn-pill:active {
+  transform: translateX(-50%) scale(0.96);
+}
+
+@keyframes nextTurnIn {
+  from { opacity: 0; transform: translate(-50%, 8px) scale(0.95); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+.review-strat {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 650;
+  vertical-align: middle;
 }

@@ -115,6 +115,25 @@ export function reviewGame(history, dictionary, { onProgress, timeBudgetMs = 300
     const rack = rackFromLetters(entry.rackBefore);
     const ranked = rankMoves(before[i], rack, dictionary, { timeBudgetMs });
     const best = ranked[0] || null;
+    let bestEq = best;
+    for (const m of ranked) {
+      if ((m.equity ?? m.score) > (bestEq?.equity ?? bestEq?.score ?? -Infinity)) bestEq = m;
+    }
+    const strategic = bestEq && best && bestEq !== best && (bestEq.equity - (best.equity ?? best.score)) >= 4
+      ? {
+          word: bestEq.word,
+          score: bestEq.score,
+          leave: bestEq.leave ?? 0,
+          equity: bestEq.equity ?? bestEq.score,
+          isBingo: Boolean(bestEq.isBingo),
+          placements: bestEq.placements.map((p) => ({
+            row: p.row,
+            col: p.col,
+            letter: p.assignedLetter || rack.find((t) => t.id === p.tileId)?.letter,
+            isBlank: Boolean(rack.find((t) => t.id === p.tileId)?.isBlank),
+          })),
+        }
+      : null;
     const hasBingo = ranked.some((m) => m.isBingo);
     const wasReverted = entry.type === 'play' && reverted.has(i);
     const played = entry.type === 'play' && !wasReverted ? entry.score : 0;
@@ -138,6 +157,8 @@ export function reviewGame(history, dictionary, { onProgress, timeBudgetMs = 300
         ? {
             word: best.word,
             score: best.score,
+            leave: best.leave ?? 0,
+            equity: best.equity ?? best.score,
             isBingo: Boolean(best.isBingo),
             placements: best.placements.map((p) => ({
               row: p.row,
@@ -147,6 +168,7 @@ export function reviewGame(history, dictionary, { onProgress, timeBudgetMs = 300
             })),
           }
         : null,
+      strategic,
       lost: Math.max(0, (best?.score || 0) - played),
     });
     onProgress?.(n + 1, turns.length);

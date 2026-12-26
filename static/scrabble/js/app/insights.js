@@ -360,10 +360,13 @@ export class Insights {
     const rows = mine.map((t) => {
       const playedText = t.played ? `${t.played.words.join(' ')} ${t.played.score}` : t.type === 'swap' ? 'Swap' : 'Pass';
       const bestText = t.best ? `${t.best.word} ${t.best.score}` : '—';
+      const stratBadge = t.strategic
+        ? h('span', 'review-strat', `eq: ${t.strategic.word} (${t.strategic.score}${t.strategic.leave >= 0 ? `+${Math.round(t.strategic.leave)}` : Math.round(t.strategic.leave)})`)
+        : null;
       const row = h('button', 'review-row' + (t.lost === 0 ? ' perfect' : '') + (this.review.selected === t.index ? ' selected' : ''),
         h('span', 'review-rack', t.rack.replace(/_/g, '?')),
         h('span', 'review-played', playedText, t.played?.isBingo ? h('span', 'review-bingo', '★') : null),
-        h('span', 'review-best', t.lost === 0 ? '✓ best' : bestText, t.best?.isBingo && !t.played?.isBingo ? h('span', 'review-bingo missed', '★') : null),
+        h('span', 'review-best', t.lost === 0 ? '✓ best' : bestText, t.best?.isBingo && !t.played?.isBingo ? h('span', 'review-bingo missed', '★') : null, stratBadge),
         h('span', 'review-lost', t.lost ? `−${t.lost}` : ''));
       row.type = 'button';
       row.addEventListener('click', () => {

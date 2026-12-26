@@ -7,10 +7,11 @@ import { BoardUI } from './board-ui.js';
 import { LobbyUI } from './lobby-ui.js';
 import { MediaCallManager } from './call.js';
 import { LanLobby } from './lan-lobby.js';
-import { applyAction } from './replay.js';
-import { validateGameState } from './state-schema.js';
+import { applyAction, applyOptimisticOnlineAction } from './replay.js';
+import { applyTimeout } from './game.js';
+import { validateGameState, validatePlayerView } from './state-schema.js';
 import { mixin } from './app/util.js';
-import { gameKey, loadGames, saveGame, removeGame, LOCAL_ROLES } from './games-store.js';
+import { gameKey, loadGames, saveGame, removeGame, sortGames, myIndexOf, LOCAL_ROLES } from './games-store.js';
 import { SoundFX } from './app/sound.js';
 import { MIN_BAG_FOR_SWAP } from './constants.js';
 import { archiveGame } from './archive.js';
@@ -236,6 +237,10 @@ class ScrabbleApp {
     this.hudP1Name = document.getElementById('hud-p1-name');
     this.hudP0Score = document.getElementById('hud-p0-score');
     this.hudP1Score = document.getElementById('hud-p1-score');
+    this.hudP0Clock = document.getElementById('hud-p0-clock');
+    this.hudP1Clock = document.getElementById('hud-p1-clock');
+    this.blitzClock = null;
+    this._blitzTickTimer = null;
     this.callBtn = document.getElementById('call-btn');
     this.callBtnLabel = document.getElementById('call-btn-label');
     this.menuBtn = document.getElementById('menu-btn');
@@ -256,6 +261,9 @@ class ScrabbleApp {
     this.lastMoveReactions = document.getElementById('last-move-reactions');
     this.lastMoveReactBtns = [...document.querySelectorAll('#last-move-reactions .react-btn')];
     this.lastMoveShare = document.getElementById('last-move-share');
+    this.nextTurnPill = document.getElementById('next-turn-pill');
+    this._nextTurnKey = null;
+    this._nextTurnTimer = null;
 
     // Call UI
     this.incomingCallPill = document.getElementById('incoming-call-pill');
@@ -503,9 +511,43 @@ class ScrabbleApp {
       });
     }
 
+    this.nextTurnPill?.addEventListener('click', () => {
+      const key = this._nextTurnKey;
+      this._hideNextTurnPill();
+      if (key) this._resumeSavedMatch(key);
+    });
+
+    // Shuffle button: quick tap shuffles; long-press (~420ms) cycles Vowels|Consonants <-> A–Z sort
+    let shuffleHoldTimer = null;
+    let shuffleDidLongPress = false;
+    const clearShuffleHold = () => {
+      if (shuffleHoldTimer) {
+        clearTimeout(shuffleHoldTimer);
+        shuffleHoldTimer = null;
+      }
+    };
+    this.btnShuffle.addEventListener('pointerdown', (e) => {
+      if (e.button && e.button !== 0) return;
+      shuffleDidLongPress = false;
+      clearShuffleHold();
+      shuffleHoldTimer = setTimeout(() => {
+        shuffleHoldTimer = null;
+        shuffleDidLongPress = true;
+        const mode = this.boardUI.sortRack();
+        this.sound.play('shuffle');
+        this.showToast(mode === 'vc' ? 'Sorted: Vowels · Consonants' : 'Sorted: A–Z');
+      }, 420);
+    });
+    this.btnShuffle.addEventListener('pointerup', clearShuffleHold);
+    this.btnShuffle.addEventListener('pointercancel', clearShuffleHold);
+    this.btnShuffle.addEventListener('pointerleave', clearShuffleHold);
     this.btnShuffle.addEventListener('click', () => {
+      if (shuffleDidLongPress) {
+        shuffleDidLongPress = false;
+        return;
+      }
       this.boardUI.shuffleRack();
-      this.sound.play('select');
+      this.sound.play('shuffle');
     });
 
     this.btnRecall.addEventListener('click', () => {
@@ -1062,6 +1104,8 @@ class ScrabbleApp {
     this._clearAiTimer();
     this._hidePassShield();
     this._hideLastMoveChip();
+    this._hideNextTurnPill();
+    this._setBlitzClock(null);
     this._closeAllModals();
     this._cancelScoreAnimation(this.hudP0Score);
     this._cancelScoreAnimation(this.hudP1Score);
@@ -1130,6 +1174,50 @@ class ScrabbleApp {
       }
       return null;
     }
+    // Online rooms in v56+ hold a per-seat redacted view (no hidden bag/opponent rack):
+    // apply optimistic local UI instantly (0ms) and let the server commit & deal replacement tiles.
+    if (!this.isLocalGame && !this.canonicalState) {
+      if (!this.view) return null;
+      const ACTION_TYPES = {
+        ACTION_PLAY: 'PLAY',
+        ACTION_SWAP: 'SWAP',
+        ACTION_PASS: 'PASS',
+        ACTION_CHALLENGE: 'CHALLENGE',
+        ACTION_ACCEPT_END: 'ACCEPT_END',
+      };
+      if (!ACTION_TYPES[type]) return { ok: false, error: 'Unknown action' };
+      const action = { type: ACTION_TYPES[type], playerIndex };
+      if (type === 'ACTION_PLAY') action.placements = Array.isArray(payload?.placements) ? payload.placements : [];
+      if (type === 'ACTION_SWAP') action.tileIds = Array.isArray(payload?.tileIds) ? payload.tileIds : [];
+
+      const prevView = this.view;
+      const res = applyOptimisticOnlineAction(prevView, action, { dictionary: this._dictionary() });
+      if (!res.ok && res.invalidWords?.length && playerIndex === this.myIndex) {
+        logRejectedWords(res.invalidWords);
+      }
+      if (!res.ok) {
+        if (!silent) {
+          if (type === 'ACTION_PLAY') {
+            this.boardUI?.shakePending();
+            this.sound.play('error');
+          }
+          this.showToast(res.error);
+        }
+        return res;
+      }
+      if (!silent) {
+        this.boardUI.clearPending();
+        if (type === 'ACTION_PLAY') {
+          this.sound.play(res.view?.lastMove?.isBingo ? 'bingo' : 'submit');
+        }
+      }
+      this._queueOnlineAction(action, prevView, res.view, this._buildNotifyPayload(res.view));
+      this._presentOnlineState();
+      if (!silent && (res.view.status === 'finished' || res.view.turn !== this.myIndex)) {
+        this._maybeShowNextTurnPill();
+      }
+      return { ok: true, state: res.view, moveResult: res.moveResult };
+    }
     if (!this.canonicalState) return null;
 
     const ACTION_TYPES = {
@@ -1144,7 +1232,19 @@ class ScrabbleApp {
     if (type === 'ACTION_PLAY') action.placements = Array.isArray(payload?.placements) ? payload.placements : [];
     if (type === 'ACTION_SWAP') action.tileIds = Array.isArray(payload?.tileIds) ? payload.tileIds : [];
 
-    const prev = this.canonicalState;
+    let prev = this.canonicalState;
+    if (this.isLocalGame && prev.blitzMinutes > 0 && Array.isArray(prev.clocksMs)) {
+      prev = this._deductLocalBlitz(prev, playerIndex);
+      if (prev.clocksMs[playerIndex] <= 0) {
+        const flagged = applyTimeout(prev, playerIndex);
+        if (flagged.ok) {
+          this.boardUI.clearPending();
+          this._commitLocalState(flagged.state);
+          this.showToast("Time's up!");
+          return flagged;
+        }
+      }
+    }
     const res = applyAction(prev, action, { dictionary: this._dictionary() });
     // Only my own phonies become study cards (not a Pass & Play partner's or a LAN guest's)
     if (!res.ok && res.invalidWords?.length && playerIndex === this.myIndex && this.localKind !== 'passplay') {
@@ -1173,6 +1273,9 @@ class ScrabbleApp {
     } else {
       this._queueOnlineAction(action, prev, res.state, this._buildNotifyPayload(res.state));
       this._presentOnlineState();
+    }
+    if (!silent && !this.isLocalGame && (res.state.status === 'finished' || res.state.turn !== this.myIndex)) {
+      this._maybeShowNextTurnPill();
     }
     return res;
   }
@@ -1206,11 +1309,12 @@ class ScrabbleApp {
     }
 
     // If the word list is still decompressing on a cold start, wait cleanly and auto-submit
-    const needsDict = this.canonicalState && this.canonicalState.mode !== 'challenge';
+    const activeState = this.canonicalState || this.view;
+    const needsDict = activeState && activeState.mode !== 'challenge';
     if (needsDict && !this._dictionary().isLoaded()) {
-      const seqBefore = this.canonicalState.seq;
-      const gameIdBefore = this.canonicalState.gameId;
-      const lex = lexiconOf(this.canonicalState);
+      const seqBefore = activeState.seq;
+      const gameIdBefore = activeState.gameId;
+      const lex = lexiconOf(activeState);
       this.btnPlay.disabled = true;
       this.btnPlay.classList.add('btn-busy');
       this.showToast('Loading word list…');
@@ -1223,7 +1327,8 @@ class ScrabbleApp {
         this.btnPlay.classList.remove('btn-busy');
         this._updateMovePill(this.boardUI.getPendingPlacements());
       }
-      if (!this._isMyTurn() || this.canonicalState?.gameId !== gameIdBefore || this.canonicalState?.seq !== seqBefore) return;
+      const nowState = this.canonicalState || this.view;
+      if (!this._isMyTurn() || nowState?.gameId !== gameIdBefore || nowState?.seq !== seqBefore) return;
       const stillPending = this.boardUI.getPendingPlacements();
       if (stillPending.length === 0) return;
       const placements = stillPending.map((p) => ({
@@ -1296,6 +1401,7 @@ class ScrabbleApp {
   _renderView(view) {
     if (!view) return;
     this._renderTimerChip();
+    this._renderBlitzClocks();
 
     const isNewGame = Boolean(this.lastRenderedGameId && view.gameId !== this.lastRenderedGameId);
     const isFreshUpdate = isNewGame || (view.seq > this.lastRenderedSeq && this.lastRenderedSeq > 0);
@@ -1430,7 +1536,10 @@ class ScrabbleApp {
 
   _updateMovePill(pending) {
     this._syncPlacingActivity?.(pending.length);
-    if (pending.length > 0) this._hideLastMoveChip();
+    if (pending.length > 0) {
+      this._hideLastMoveChip();
+      this._hideNextTurnPill();
+    }
     this._renderActionBar(pending);
   }
 
@@ -1554,6 +1663,159 @@ class ScrabbleApp {
     this.lastMoveChip?.classList.add('hidden');
   }
 
+  _maybeShowNextTurnPill() {
+    if (!this.nextTurnPill || this.localKind === 'passplay' || this.localKind === 'puzzle') return;
+    if (!this.incomingCallPill?.classList.contains('hidden')) return;
+    const curKey = this._currentGameKey();
+    const waiting = sortGames(this._savedGames()).filter((g) => g.myTurn && g.key !== curKey);
+    if (waiting.length === 0) {
+      this._hideNextTurnPill();
+      return;
+    }
+    const next = waiting[0];
+    const s = next.entry.state;
+    const me = myIndexOf(next.entry);
+    const opp =
+      next.entry.role === 'ai'
+        ? 'AI'
+        : next.entry.role === 'passplay'
+          ? 'Pass & Play'
+          : s?.players?.[1 - me]?.name || next.entry.roomId || 'next game';
+    this._nextTurnKey = next.key;
+    const suffix = waiting.length > 1 ? ` (+${waiting.length - 1})` : '';
+    this.nextTurnPill.textContent = `Your turn vs ${opp}${suffix} →`;
+    this.nextTurnPill.classList.remove('hidden');
+    clearTimeout(this._nextTurnTimer);
+    this._nextTurnTimer = setTimeout(() => this._hideNextTurnPill(), 8500);
+  }
+
+  _hideNextTurnPill() {
+    clearTimeout(this._nextTurnTimer);
+    this._nextTurnTimer = null;
+    this._nextTurnKey = null;
+    this.nextTurnPill?.classList.add('hidden');
+  }
+
+  // ==================== LIVE BLITZ CHESS CLOCKS ====================
+
+  _formatBlitzMs(ms) {
+    const clamped = Math.max(0, Math.round(ms));
+    if (clamped < 10000) {
+      return `${(clamped / 1000).toFixed(1)}`;
+    }
+    const totalSec = Math.ceil(clamped / 1000);
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  _setBlitzClock(bc) {
+    if (!bc || !Array.isArray(bc.clocksMs) || bc.clocksMs.length !== 2) {
+      this.blitzClock = null;
+      this._stopBlitzTick();
+      this._renderBlitzClocks();
+      return;
+    }
+    const skewMs = Number.isFinite(bc.serverNow) ? Date.now() - bc.serverNow : 0;
+    this.blitzClock = {
+      clocksMs: [Math.max(0, Number(bc.clocksMs[0]) || 0), Math.max(0, Number(bc.clocksMs[1]) || 0)],
+      startedAt: Number(bc.startedAt) + skewMs,
+      turn: bc.turn === 1 ? 1 : 0,
+    };
+    this._startBlitzTick();
+    this._renderBlitzClocks();
+  }
+
+  _syncLocalBlitzClock() {
+    const s = this.canonicalState;
+    const shieldUp = Boolean(this.passShield && !this.passShield.classList.contains('hidden'));
+    if (!this.isLocalGame || !s || s.status !== 'playing' || !(s.blitzMinutes > 0) || !Array.isArray(s.clocksMs) || shieldUp) {
+      if (this.isLocalGame) this._setBlitzClock(null);
+      return;
+    }
+    this.blitzClock = {
+      clocksMs: s.clocksMs.slice(0, 2),
+      startedAt: Date.now(),
+      turn: s.turn,
+    };
+    this._startBlitzTick();
+    this._renderBlitzClocks();
+  }
+
+  _deductLocalBlitz(state, playerIndex) {
+    if (!state || !(state.blitzMinutes > 0) || !Array.isArray(state.clocksMs)) return state;
+    const bc = this.blitzClock;
+    if (!bc || bc.turn !== playerIndex) return state;
+    const elapsed = Math.max(0, Date.now() - bc.startedAt);
+    const clocksMs = state.clocksMs.slice(0, 2);
+    clocksMs[playerIndex] = Math.max(0, Math.round(clocksMs[playerIndex] - elapsed));
+    return { ...state, clocksMs };
+  }
+
+  _startBlitzTick() {
+    if (this._blitzTickTimer) return;
+    this._blitzTickTimer = setInterval(() => this._onBlitzTick(), 200);
+  }
+
+  _stopBlitzTick() {
+    if (this._blitzTickTimer) {
+      clearInterval(this._blitzTickTimer);
+      this._blitzTickTimer = null;
+    }
+  }
+
+  _onBlitzTick() {
+    const view = this.view;
+    if (!view || view.status !== 'playing' || !(view.blitzMinutes > 0) || !this.blitzClock) {
+      this._stopBlitzTick();
+      this._renderBlitzClocks();
+      return;
+    }
+    const rem = this._renderBlitzClocks();
+    if (this.isLocalGame && this.canonicalState && rem && rem[this.blitzClock.turn] <= 0) {
+      const loser = this.blitzClock.turn;
+      const zeroed = {
+        ...this.canonicalState,
+        clocksMs: this.canonicalState.clocksMs.map((ms, i) => (i === loser ? 0 : ms)),
+      };
+      this._stopBlitzTick();
+      const res = applyTimeout(zeroed, loser);
+      if (res.ok) {
+        this.boardUI.clearPending();
+        this._commitLocalState(res.state);
+        this.showToast(`${zeroed.players[loser].name} ran out of time!`);
+      }
+    }
+  }
+
+  _renderBlitzClocks() {
+    const els = [this.hudP0Clock, this.hudP1Clock];
+    const view = this.view;
+    const show = Boolean(view && view.blitzMinutes > 0 && Array.isArray(view.clocksMs) && view.clocksMs.length === 2);
+    if (!show) {
+      for (const el of els) el?.classList.add('hidden');
+      return null;
+    }
+    const base = this.blitzClock ? this.blitzClock.clocksMs : view.clocksMs;
+    const rem = [base[0], base[1]];
+    const running = Boolean(view.status === 'playing' && view.guestJoined !== false && this.blitzClock);
+    if (running) {
+      const elapsed = Math.max(0, Date.now() - this.blitzClock.startedAt);
+      rem[this.blitzClock.turn] = Math.max(0, rem[this.blitzClock.turn] - elapsed);
+    }
+    for (let i = 0; i < 2; i++) {
+      const el = els[i];
+      if (!el) continue;
+      el.classList.remove('hidden');
+      el.textContent = this._formatBlitzMs(rem[i]);
+      const active = running && this.blitzClock.turn === i;
+      el.classList.toggle('active', active);
+      el.classList.toggle('low', rem[i] > 0 && rem[i] <= 60000 && rem[i] > 15000);
+      el.classList.toggle('critical', rem[i] <= 15000);
+    }
+    return rem;
+  }
+
   _sendReaction(emoji) {
     if (!emoji || this.isLocalGame || !this.room) return;
     this.room.send('REACTION', { emoji });
@@ -1591,11 +1853,12 @@ class ScrabbleApp {
 
   _saveMatch() {
     // LAN guests hold only a view (the host owns the game); nothing to resume without the host
-    if (!this.role || this.role === 'lan-guest' || !this.canonicalState) return;
+    const toSave = this.canonicalState || (!this.isLocalGame ? this.view : null);
+    if (!this.role || this.role === 'lan-guest' || !toSave) return;
     if (!this.roomId && !this.isLocalGame) return;
     try {
-      const p0 = this.canonicalState.players[0];
-      const p1 = this.canonicalState.players[1];
+      const p0 = toSave.players[0];
+      const p1 = toSave.players[1];
       const label = { ai: 'AI', passplay: 'Pass & Play', 'lan-host': 'LAN' }[this.role] || this.roomId;
       const summary = `${p0.name} ${p0.score}–${p1.score} ${p1.name} · ${label}`;
       saveGame({
@@ -1605,7 +1868,7 @@ class ScrabbleApp {
         name: this.myName,
         summary,
         savedAt: Date.now(),
-        state: this.canonicalState,
+        state: toSave,
         outbox: this.isLocalGame ? null : this.outbox,
         series: this.isLocalGame ? this.roomSeries : null,
         deadlineAt: this.isLocalGame ? null : this.deadlineAt ?? null,
@@ -1621,8 +1884,15 @@ class ScrabbleApp {
       LOCAL_ROLES.includes(parsed.role) ||
       ((parsed.role === 'host' || parsed.role === 'guest') && typeof parsed.roomId === 'string');
     if (!roleOk) return null;
-    if (parsed.state !== null && parsed.state !== undefined && !validateGameState(parsed.state)) return null;
-    if (LOCAL_ROLES.includes(parsed.role) && !parsed.state) return null;
+    if (
+      parsed.state !== null &&
+      parsed.state !== undefined &&
+      !validateGameState(parsed.state) &&
+      !validatePlayerView(parsed.state)
+    ) {
+      return null;
+    }
+    if (LOCAL_ROLES.includes(parsed.role) && (!parsed.state || !validateGameState(parsed.state))) return null;
     if (typeof parsed.name !== 'string') parsed.name = '';
     if (typeof parsed.summary !== 'string') parsed.summary = '';
     if (!Number.isFinite(parsed.savedAt)) parsed.savedAt = 0;

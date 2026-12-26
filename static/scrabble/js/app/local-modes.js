@@ -40,6 +40,7 @@ export class LocalModes {
           guestName: aiCfg.name,
           mode: this.mode,
           lexicon: this.lobbyUI.selectedLexicon,
+          blitzMinutes: this.lobbyUI.selectedBlitzMinutes || 0,
         }),
         { guestJoined: true }
       );
@@ -67,9 +68,17 @@ export class LocalModes {
 
     const state =
       resumeState ||
-      Object.assign(createGame({ roomId: 'PASS', hostName: n0, guestName: n1, mode: this.mode, lexicon: this.lobbyUI.selectedLexicon }), {
-        guestJoined: true,
-      });
+      Object.assign(
+        createGame({
+          roomId: 'PASS',
+          hostName: n0,
+          guestName: n1,
+          mode: this.mode,
+          lexicon: this.lobbyUI.selectedLexicon,
+          blitzMinutes: this.lobbyUI.selectedBlitzMinutes || 0,
+        }),
+        { guestJoined: true }
+      );
     // Whoever's turn it is holds the device; the shield hides their rack until they're ready
     this.myIndex = state.turn;
     this._commitLocalState(state, { forceShield: state.status === 'playing' });
@@ -123,6 +132,7 @@ export class LocalModes {
     this._saveMatch();
     this._showGameScreen();
     this._renderView(this.view);
+    this._syncLocalBlitzClock();
 
     if (this.localKind === 'ai') this._maybeScheduleAiTurn();
     if (this.localKind === 'lan-host') this._sendLanView();
@@ -192,23 +202,24 @@ export class LocalModes {
         await this.matchTargetPromise;
         if (!this.isAiGame || this.canonicalState !== state) return;
       }
-      const aiName = state.players[1]?.name || 'AI';
-      const act = chooseAiAction(state, 1, dict, this.aiDifficulty, Math.random, {
+      const aiState = this._deductLocalBlitz?.(state, 1) || state;
+      const aiName = aiState.players[1]?.name || 'AI';
+      const act = chooseAiAction(aiState, 1, dict, this.aiDifficulty, Math.random, {
         targetPerTurn: this.matchTarget ?? DEFAULT_TARGET_PER_TURN,
       });
       let res;
       if (act.type === 'play') {
-        res = applyPlay(state, 1, act.placements, dict);
+        res = applyPlay(aiState, 1, act.placements, dict);
       } else if (act.type === 'swap') {
-        res = applySwap(state, 1, act.tileIds);
+        res = applySwap(aiState, 1, act.tileIds);
         if (res?.ok) this.showToast(`${aiName} swapped ${act.tileIds.length}`);
       } else {
-        res = applyPass(state, 1);
+        res = applyPass(aiState, 1);
         if (res?.ok) this.showToast(`${aiName} passed`);
       }
 
       if (!res?.ok) {
-        res = applyPass(state, 1);
+        res = applyPass(aiState, 1);
       }
       if (res?.ok) {
         this._commitLocalState(res.state);
@@ -240,5 +251,6 @@ export class LocalModes {
 
   _hidePassShield() {
     this.passShield?.classList.add('hidden');
+    this._syncLocalBlitzClock?.();
   }
 }

@@ -3,12 +3,17 @@
 // same pure engine and keeps its own result. Only brand-new games are accepted as whole states.
 
 import { lexiconOf } from './lexicons.js';
+import { RACK_SIZE, MIN_BAG_FOR_SWAP } from './constants.js';
+import { validateAndScoreMove, findInvalidWords } from './rules.js';
 import {
+  BLITZ_MINUTES,
   applyPlay,
   applySwap,
   applyPass,
   applyChallenge,
   acceptPendingEndGame,
+  compactPlacements,
+  rackLetters,
 } from './game.js';
 import { validateGameState, isFreshGame } from './state-schema.js';
 
@@ -51,13 +56,15 @@ export function applyAction(state, action, ctx = {}) {
       if (action.prevGameId !== state.gameId) return fail('Rematch is for a different game');
       if (fresh.gameId === state.gameId) return fail('Rematch must start a new game');
     }
+    const blitz = BLITZ_MINUTES.includes(fresh.blitzMinutes) ? fresh.blitzMinutes : 0;
     const cleanTile = (t) => ({ id: t.id, letter: t.letter, points: t.points, isBlank: t.isBlank });
     const next = {
       gameId: fresh.gameId,
       roomId: fresh.roomId,
       mode: fresh.mode,
       lexicon: lexiconOf(fresh),
-      turnLimitHours: fresh.turnLimitHours ?? 0,
+      turnLimitHours: blitz > 0 ? 0 : (fresh.turnLimitHours ?? 0),
+      ...(blitz > 0 ? { blitzMinutes: blitz, clocksMs: [blitz * 60000, blitz * 60000] } : {}),
       seq: 1,
       status: 'playing',
       turn: fresh.turn,
@@ -132,4 +139,166 @@ export function applyActions(state, actions, ctx = {}) {
   }
   if (!validateGameState(cur)) return { ok: false, error: 'Replay produced an invalid state', index: -1 };
   return { ok: true, state: cur, steps };
+}
+
+/**
+ * Optimistically apply a player's own action onto a redacted `playerView` (which has no hidden bag
+ * or opponent rack) for 0ms instant UI response while waiting for the server's authoritative ACK.
+ * Replacement tiles drawn from the server bag arrive in the ACK ~40ms later.
+ */
+export function applyOptimisticOnlineAction(view, action, { dictionary = null } = {}) {
+  if (!view || !action || typeof action !== 'object') return fail('Invalid action');
+  if (view.status !== 'playing') return fail('Game is already over.');
+  const idx = action.playerIndex;
+  if (idx !== view.myIndex) return fail('Action does not match player seat');
+
+  if (action.type === 'PLAY') {
+    if (view.pendingEndGame) return fail('Accept or challenge the final move first.');
+    if (view.turn !== idx) return fail('It is not your turn.');
+    const raw = action.placements;
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > RACK_SIZE) {
+      return fail('Place between 1 and 7 tiles.');
+    }
+    const rackById = new Map(view.myRack.map((t) => [t.id, t]));
+    const usedIds = new Set();
+    const placements = [];
+    for (const p of raw) {
+      if (!p || typeof p !== 'object') return fail('Invalid tile placement.');
+      const tileId = p.tileId ?? p.tile?.id;
+      const rackTile = rackById.get(tileId);
+      if (!rackTile) return fail('Tile is not in your rack.');
+      if (usedIds.has(tileId)) return fail('Duplicate tile in move.');
+      usedIds.add(tileId);
+      const placedTile = { ...rackTile };
+      if (placedTile.isBlank) {
+        placedTile.assignedLetter = String(p.assignedLetter ?? p.tile?.assignedLetter ?? '').toUpperCase();
+      }
+      placements.push({ row: p.row, col: p.col, tile: placedTile });
+    }
+    const moveResult = validateAndScoreMove(view.board, placements);
+    if (!moveResult.valid) return fail(moveResult.error);
+    if (view.mode === 'auto') {
+      if (!dictionary || !dictionary.isLoaded()) {
+        return fail('Dictionary is still loading. Try again in a moment.');
+      }
+      const invalidWords = findInvalidWords(moveResult.words, dictionary);
+      if (invalidWords.length > 0) {
+        return { ok: false, error: `Not in dictionary: ${invalidWords.join(', ')}`, invalidWords };
+      }
+    }
+
+    const next = structuredClone(view);
+    for (const { row, col, tile } of placements) next.board[row][col] = tile;
+    const rackBefore = rackLetters(view.myRack);
+    next.myRack = next.myRack.filter((t) => !usedIds.has(t.id));
+    next.players[idx].score += moveResult.totalScore;
+    next.players[idx].rackCount = next.myRack.length;
+    next.bagCount = Math.max(0, (next.bagCount ?? 0) - Math.min(usedIds.size, next.bagCount ?? 0));
+    const words = moveResult.words.map((w) => w.word);
+    next.lastMove = {
+      type: 'play',
+      playerIndex: idx,
+      playerName: next.players[idx].name,
+      placements: placements.map(({ row, col, tile }) => ({ row, col, tile })),
+      words,
+      score: moveResult.totalScore,
+      isBingo: moveResult.isBingo,
+      challengeable: next.mode === 'challenge',
+    };
+    next.history.push({
+      seq: next.seq,
+      type: 'play',
+      playerIndex: idx,
+      playerName: next.players[idx].name,
+      words,
+      score: moveResult.totalScore,
+      isBingo: moveResult.isBingo,
+      placements: compactPlacements(placements),
+      rackBefore,
+    });
+    next.seq += 1;
+    next.turn = 1 - idx;
+    return { ok: true, view: next, moveResult };
+  }
+
+  if (action.type === 'SWAP') {
+    if (view.pendingEndGame) return fail('Accept or challenge the final move first.');
+    if (view.turn !== idx) return fail('It is not your turn.');
+    if ((view.bagCount ?? 0) < MIN_BAG_FOR_SWAP) {
+      return fail(`Cannot swap when fewer than ${MIN_BAG_FOR_SWAP} tiles remain in the bag.`);
+    }
+    const tileIds = action.tileIds;
+    if (!Array.isArray(tileIds) || tileIds.length < 1 || tileIds.length > RACK_SIZE) {
+      return fail('Select between 1 and 7 tiles to swap.');
+    }
+    const unique = new Set(tileIds);
+    if (unique.size !== tileIds.length) return fail('Duplicate tiles in swap request.');
+    const kept = view.myRack.filter((t) => !unique.has(t.id));
+    if (view.myRack.length - kept.length !== unique.size) return fail('Selected tile not in rack.');
+    const next = structuredClone(view);
+    next.myRack = kept;
+    next.players[idx].rackCount = kept.length;
+    next.lastMove = {
+      type: 'swap',
+      playerIndex: idx,
+      playerName: next.players[idx].name,
+      count: unique.size,
+      challengeable: false,
+    };
+    next.history.push({
+      seq: next.seq,
+      type: 'swap',
+      playerIndex: idx,
+      playerName: next.players[idx].name,
+      count: unique.size,
+      rackBefore: rackLetters(view.myRack),
+    });
+    next.seq += 1;
+    next.turn = 1 - idx;
+    return { ok: true, view: next };
+  }
+
+  if (action.type === 'PASS') {
+    if (view.turn !== idx) return fail('It is not your turn.');
+    const next = structuredClone(view);
+    if (!view.pendingEndGame) {
+      next.lastMove = { type: 'pass', playerIndex: idx, playerName: next.players[idx].name, challengeable: false };
+      next.history.push({
+        seq: next.seq,
+        type: 'pass',
+        playerIndex: idx,
+        playerName: next.players[idx].name,
+        rackBefore: rackLetters(view.myRack),
+      });
+      next.turn = 1 - idx;
+    } else {
+      next.pendingEndGame = false;
+    }
+    next.seq += 1;
+    return { ok: true, view: next };
+  }
+
+  if (action.type === 'CHALLENGE') {
+    if (view.mode !== 'challenge') return fail('Challenges are only enabled in Challenge Mode.');
+    if (view.turn !== idx) return fail('You can only challenge on your turn.');
+    if (!view.lastMove || !view.lastMove.challengeable || view.lastMove.type !== 'play') {
+      return fail('There is no move to challenge.');
+    }
+    const next = structuredClone(view);
+    next.lastMove.challengeable = false;
+    next.seq += 1;
+    return { ok: true, view: next };
+  }
+
+  if (action.type === 'ACCEPT_END') {
+    if (!view.pendingEndGame) return fail('No pending game end to accept.');
+    if (view.turn !== idx) return fail('Only the opponent can accept or challenge.');
+    const next = structuredClone(view);
+    next.pendingEndGame = false;
+    if (next.lastMove) next.lastMove.challengeable = false;
+    next.seq += 1;
+    return { ok: true, view: next };
+  }
+
+  return fail('Unknown action');
 }

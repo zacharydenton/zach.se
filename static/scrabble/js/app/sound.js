@@ -13,6 +13,7 @@ const HAPTICS = {
   error: { vibrate: [18, 28, 18], ticks: 3, gap: 45 },
   turn: { vibrate: [10, 40, 10], ticks: 2, gap: 140 },
   react: { vibrate: 8, ticks: 1 },
+  shuffle: { vibrate: [6, 16, 6], ticks: 1 },
 };
 
 const isIos = typeof navigator !== 'undefined' &&
@@ -37,6 +38,7 @@ function iosTick() {
 export class SoundFX {
   constructor() {
     this.ctx = null;
+    this._woodNoiseBuf = null;
     try {
       this.muted = localStorage.getItem(MUTE_KEY) === '1';
     } catch {
@@ -110,6 +112,41 @@ export class SoundFX {
     this._playTone(ctx, kind, step);
   }
 
+  _getWoodNoiseBuffer(ctx) {
+    if (this._woodNoiseBuf && this._woodNoiseBuf.sampleRate === ctx.sampleRate) {
+      return this._woodNoiseBuf;
+    }
+    if (typeof ctx.createBuffer !== 'function') return null;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * 0.024));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.pow(1 - i / len, 2.6);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    this._woodNoiseBuf = buf;
+    return buf;
+  }
+
+  _playWoodClick(ctx, when, freq = 1850, gainVal = 0.09, dur = 0.018, q = 2.2) {
+    const buf = this._getWoodNoiseBuffer(ctx);
+    if (!buf || typeof ctx.createBufferSource !== 'function' || typeof ctx.createBiquadFilter !== 'function') return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(freq, when);
+    bp.Q.setValueAtTime(q, when);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gainVal, when);
+    g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(ctx.destination);
+    src.start(when);
+    src.stop(when + dur + 0.004);
+  }
+
   _playTone(ctx, kind, step = 1) {
     const now = ctx.currentTime;
     if (kind === 'place' || kind === 'select') {
@@ -123,12 +160,28 @@ export class SoundFX {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(startFreq, now);
       osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.042);
-      gain.gain.setValueAtTime(kind === 'place' ? 0.095 : 0.065, now);
+      gain.gain.setValueAtTime(kind === 'place' ? 0.085 : 0.055, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.046);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 0.05);
+      // Real wooden tile clack transient layered onto the warm pitch body
+      this._playWoodClick(ctx, now, kind === 'place' ? 1680 + idx * 95 : 2100, kind === 'place' ? 0.11 : 0.06, 0.016, 2.2);
+    } else if (kind === 'shuffle') {
+      // Staggered 3-tap soft wooden tile rattle
+      const taps = [
+        { dt: 0.0, f: 1650, g: 0.08 },
+        { dt: 0.038, f: 2050, g: 0.075 },
+        { dt: 0.082, f: 1820, g: 0.09 },
+      ];
+      for (const t of taps) {
+        this._playWoodClick(ctx, now + t.dt, t.f, t.g, 0.018, 2.4);
+      }
+    } else if (kind === 'draw') {
+      // Soft wooden tile slide from the bag
+      this._playWoodClick(ctx, now, 1280, 0.055, 0.022, 1.3);
+      this._playWoodClick(ctx, now + 0.045, 1460, 0.045, 0.02, 1.5);
     } else if (kind === 'react') {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();

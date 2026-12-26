@@ -83,6 +83,7 @@ export function compactPlacements(placements) {
 }
 
 export const TURN_LIMITS = [0, 24, 72];
+export const BLITZ_MINUTES = [0, 3, 5, 10];
 
 export function createGame({
   roomId = '',
@@ -92,6 +93,7 @@ export function createGame({
   lexicon = DEFAULT_LEXICON, // 'nwl' | 'collins' (a missing field on old states means Collins)
   startingPlayer = null,
   turnLimitHours = 0, // online move timer: 0 (off), 24 or 72; enforced by the server
+  blitzMinutes = 0, // live chess clock per player: 0 (off), 3, 5, or 10 minutes
   rng = secureRandom,
 } = {}) {
   const bag = shuffle(createTileBag(), rng);
@@ -100,13 +102,15 @@ export function createGame({
   const firstTurn = startingPlayer === 0 || startingPlayer === 1
     ? startingPlayer
     : (rng() < 0.5 ? 0 : 1);
+  const blitz = BLITZ_MINUTES.includes(blitzMinutes) ? blitzMinutes : 0;
 
   return {
     gameId: `${Date.now().toString(36)}-${Math.floor(rng() * 1e6).toString(36)}`,
     roomId,
     mode: mode === 'challenge' ? 'challenge' : 'auto',
     lexicon: isLexicon(lexicon) ? lexicon : DEFAULT_LEXICON,
-    turnLimitHours: TURN_LIMITS.includes(turnLimitHours) ? turnLimitHours : 0,
+    turnLimitHours: blitz > 0 ? 0 : (TURN_LIMITS.includes(turnLimitHours) ? turnLimitHours : 0),
+    ...(blitz > 0 ? { blitzMinutes: blitz, clocksMs: [blitz * 60000, blitz * 60000] } : {}),
     seq: 1,
     board: createEmptyBoard(),
     bag,
@@ -576,6 +580,13 @@ export function serializeForPlayer(state, playerIndex) {
     mode: state.mode,
     lexicon: state.lexicon,
     turnLimitHours: state.turnLimitHours || 0,
+    ...(state.blitzMinutes > 0
+      ? {
+          blitzMinutes: state.blitzMinutes,
+          clocksMs: Array.isArray(state.clocksMs) ? state.clocksMs.slice(0, 2) : [state.blitzMinutes * 60000, state.blitzMinutes * 60000],
+        }
+      : {}),
+    ...(state.guestJoined !== undefined ? { guestJoined: state.guestJoined } : {}),
     seq: state.seq,
     board: state.board,
     bagCount: state.bag.length,

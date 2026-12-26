@@ -5,7 +5,7 @@ import { sortGames, myIndexOf, isMyTurn, saveGame, removeGame } from '../games-s
 import { AI_DIFFICULTIES } from '../ai.js';
 import { sendRoomActions, fetchRoomState } from '../cloud-room.js';
 import { lexiconOf, lexiconLabel } from '../lexicons.js';
-import { validateGameState } from '../state-schema.js';
+import { validateGameState, validatePlayerView } from '../state-schema.js';
 import { kvSet } from '../archive.js';
 import { h } from './util.js';
 
@@ -136,7 +136,13 @@ export class GamesList {
     } else if (lm?.type === 'pass') {
       lastPlay = 'Passed';
     }
-    const bits = [score, lastPlay, s ? lexiconLabel(lexiconOf(s)) : null, entry.savedAt ? timeAgo(entry.savedAt) : null];
+    const bits = [
+      score,
+      lastPlay,
+      s?.blitzMinutes > 0 ? `⚡ ${s.blitzMinutes}m` : null,
+      s ? lexiconLabel(lexiconOf(s)) : null,
+      entry.savedAt ? timeAgo(entry.savedAt) : null,
+    ];
     // The move timer runs for whoever is on turn; say whose clock it is
     if (entry.deadlineAt && s?.status === 'playing') {
       bits.push(myTurn ? timeLeft(entry.deadlineAt) : `they have ${timeLeft(entry.deadlineAt).replace(' left', '')}`);
@@ -284,7 +290,9 @@ export class GamesList {
         notify: entry.outbox.notify || null,
       });
       if (!stillIdleAndSaved()) return false;
-      const server = validateGameState(res.gameState) ? res.gameState : null;
+      const server = validatePlayerView(res.playerView)
+        ? res.playerView
+        : (validateGameState(res.gameState) ? res.gameState : null);
       // A conflict where the server already has our final position means an earlier send got through
       const delivered = res.ok || (server && server.gameId === entry.state.gameId && server.seq >= entry.state.seq);
       if (!delivered) return false; // real conflicts are resolved when the game is opened
@@ -296,7 +304,10 @@ export class GamesList {
     if (entry.outbox?.actions?.length) return false;
     // 2. Pick up the opponent's moves (and the move timer); skip 30 KB payload when unchanged
     const local = entry.state;
-    const data = await fetchRoomState(entry.roomId, local ? { gameId: local.gameId, seq: local.seq } : {});
+    const data = await fetchRoomState(entry.roomId, {
+      ...(local ? { gameId: local.gameId, seq: local.seq } : {}),
+      playerIndex: me,
+    });
     if (!data || !stillIdleAndSaved()) return false;
     const deadlineAt = Number.isFinite(data?.deadlineAt) ? data.deadlineAt : null;
     if (data.unchanged) {
@@ -306,8 +317,9 @@ export class GamesList {
       }
       return false;
     }
-    const remote = data?.gameState;
-    if (!remote || !validateGameState(remote)) return false;
+    const rawRemote = data?.playerView ?? data?.gameState;
+    const remote = validatePlayerView(rawRemote) || validateGameState(rawRemote) ? rawRemote : null;
+    if (!remote) return false;
     const newer = !local || remote.gameId !== local.gameId || remote.seq > local.seq;
     if (!newer && deadlineAt === entry.deadlineAt) return false;
     saveGame({ ...entry, state: newer ? remote : local, deadlineAt, savedAt: newer ? Date.now() : entry.savedAt });

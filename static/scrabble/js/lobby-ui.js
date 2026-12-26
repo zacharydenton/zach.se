@@ -7,6 +7,7 @@ import { renderQrSvg } from './qr.js';
 import { copyText } from './app/util.js';
 
 const TURN_LIMIT_KEY = 'zach_scrabble_turn_limit';
+const BLITZ_KEY = 'zach_scrabble_blitz_minutes';
 const AI_LEVEL_KEY = 'zach_scrabble_ai_level';
 const MODE_KEY = 'zach_scrabble_mode';
 const THEME_KEY = 'zach_scrabble_theme';
@@ -67,6 +68,15 @@ function readTurnLimit() {
   }
 }
 
+function readBlitzMinutes() {
+  try {
+    const v = Number(localStorage.getItem(BLITZ_KEY));
+    return v === 3 || v === 5 || v === 10 ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export class LobbyUI {
   constructor({
     onCreateRoom,
@@ -108,7 +118,9 @@ export class LobbyUI {
     this.lexiconButtons = [...document.querySelectorAll('.seg-btn[data-lexicon]')];
     this.selectedLexicon = getPreferredLexicon();
     this.timerButtons = [...document.querySelectorAll('.seg-btn[data-timer]')];
-    this.selectedTurnLimit = readTurnLimit();
+    this.blitzButtons = [...document.querySelectorAll('.seg-btn[data-blitz]')];
+    this.selectedBlitzMinutes = readBlitzMinutes();
+    this.selectedTurnLimit = this.selectedBlitzMinutes > 0 ? 0 : readTurnLimit();
     this.themeButtons = [...document.querySelectorAll('.seg-btn[data-theme-choice]')];
     this.selectedTheme = readTheme();
     this.colorModeButtons = [...document.querySelectorAll('.seg-btn[data-color-mode]')];
@@ -150,6 +162,11 @@ export class LobbyUI {
   _renderTimerButtons() {
     for (const b of this.timerButtons) {
       const active = Number(b.dataset.timer) === this.selectedTurnLimit;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-checked', String(active));
+    }
+    for (const b of this.blitzButtons) {
+      const active = Number(b.dataset.blitz) === this.selectedBlitzMinutes;
       b.classList.toggle('active', active);
       b.setAttribute('aria-checked', String(active));
     }
@@ -211,7 +228,23 @@ export class LobbyUI {
     for (const btn of this.timerButtons) {
       btn.addEventListener('click', () => {
         this.selectedTurnLimit = Number(btn.dataset.timer);
+        if (this.selectedTurnLimit > 0) {
+          this.selectedBlitzMinutes = 0;
+          try { localStorage.setItem(BLITZ_KEY, '0'); } catch { /* ignore */ }
+        }
         try { localStorage.setItem(TURN_LIMIT_KEY, String(this.selectedTurnLimit)); } catch { /* ignore */ }
+        this._renderTimerButtons();
+      });
+    }
+    for (const btn of this.blitzButtons) {
+      btn.addEventListener('click', () => {
+        const v = Number(btn.dataset.blitz);
+        this.selectedBlitzMinutes = v === 3 || v === 5 || v === 10 ? v : 0;
+        if (this.selectedBlitzMinutes > 0) {
+          this.selectedTurnLimit = 0;
+          try { localStorage.setItem(TURN_LIMIT_KEY, '0'); } catch { /* ignore */ }
+        }
+        try { localStorage.setItem(BLITZ_KEY, String(this.selectedBlitzMinutes)); } catch { /* ignore */ }
         this._renderTimerButtons();
       });
     }

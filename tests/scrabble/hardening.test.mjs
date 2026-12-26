@@ -642,37 +642,40 @@ test('low-latency moves: WS MOVE fast-path, HTTP compact fallback, and CORS pref
       onActionSync: (d) => actionsReceived.push(d),
     });
     room.start();
-    const ws = sockets[0];
-    assert.match(ws.url, /v=2&gameId=g1&seq=2/, 'WS connect includes proto v2 and local version for unchanged ROOM_INIT');
-    ws.readyState = 1;
-    ws.onopen();
+    try {
+      const ws = sockets[0];
+      assert.match(ws.url, /v=3&gameId=g1&seq=2/, 'WS connect includes proto v3 and local version for unchanged ROOM_INIT');
+      ws.readyState = 1;
+      ws.onopen();
 
-    // 2. Fast-path: sendActions goes over the open WS with 0 HTTP fetches
-    const p = room.sendActions({
-      baseGameId: 'g1', baseSeq: 2, actions: [{ type: 'PASS', playerIndex: 0 }], finalGameId: 'g1', finalSeq: 3,
-    });
-    const sentMove = JSON.parse(ws.sent[0]);
-    assert.equal(sentMove.type, 'MOVE');
-    ws.onmessage({ data: JSON.stringify({ type: 'MOVE_ACK', id: sentMove.id, status: 200, ok: true, gameId: 'g1', seq: 3 }) });
-    const ack = await p;
-    assert.equal(ack.ok, true);
-    assert.equal(ack.seq, 3);
-    assert.equal(fetchCalls, 0, 'open WS move requires zero HTTP round trips');
+      // 2. Fast-path: sendActions goes over the open WS with 0 HTTP fetches
+      const p = room.sendActions({
+        baseGameId: 'g1', baseSeq: 2, actions: [{ type: 'PASS', playerIndex: 0 }], finalGameId: 'g1', finalSeq: 3,
+      });
+      const sentMove = JSON.parse(ws.sent[0]);
+      assert.equal(sentMove.type, 'MOVE');
+      ws.onmessage({ data: JSON.stringify({ type: 'MOVE_ACK', id: sentMove.id, status: 200, ok: true, gameId: 'g1', seq: 3 }) });
+      const ack = await p;
+      assert.equal(ack.ok, true);
+      assert.equal(ack.seq, 3);
+      assert.equal(fetchCalls, 0, 'open WS move requires zero HTTP round trips');
 
-    // 3. ACTION_SYNC delta delivered to callback
-    ws.onmessage({ data: JSON.stringify({ type: 'ACTION_SYNC', baseGameId: 'g1', baseSeq: 3, actions: [{ type: 'PASS', playerIndex: 1 }], finalGameId: 'g1', finalSeq: 4, byPlayer: 1 }) });
-    assert.equal(actionsReceived.length, 1);
-    assert.equal(actionsReceived[0].finalSeq, 4);
+      // 3. ACTION_SYNC delta delivered to callback
+      ws.onmessage({ data: JSON.stringify({ type: 'ACTION_SYNC', baseGameId: 'g1', baseSeq: 3, actions: [{ type: 'PASS', playerIndex: 1 }], finalGameId: 'g1', finalSeq: 4, byPlayer: 1 }) });
+      assert.equal(actionsReceived.length, 1);
+      assert.equal(actionsReceived[0].finalSeq, 4);
 
-    // 4. If WS drops mid-move, sendActions falls back seamlessly to compact HTTP POST
-    const p2 = room.sendActions({
-      baseGameId: 'g1', baseSeq: 2, actions: [{ type: 'PASS', playerIndex: 0 }], finalGameId: 'g1', finalSeq: 3,
-    });
-    ws.onclose();
-    const ack2 = await p2;
-    assert.equal(ack2.ok, true);
-    assert.equal(fetchCalls, 1, 'dropped WS falls back cleanly to compact HTTP POST');
-    room.destroy();
+      // 4. If WS drops mid-move, sendActions falls back seamlessly to compact HTTP POST
+      const p2 = room.sendActions({
+        baseGameId: 'g1', baseSeq: 2, actions: [{ type: 'PASS', playerIndex: 0 }], finalGameId: 'g1', finalSeq: 3,
+      });
+      ws.onclose();
+      const ack2 = await p2;
+      assert.equal(ack2.ok, true);
+      assert.equal(fetchCalls, 1, 'dropped WS falls back cleanly to compact HTTP POST');
+    } finally {
+      room.destroy();
+    }
   } finally {
     globalThis.fetch = origFetch;
     if (origWS === undefined) delete globalThis.WebSocket;
@@ -1037,4 +1040,165 @@ test('v55 mobile UX: REACTION allowlist, board drop-to-swap, tap-to-type auto-zo
     assert.ok(freqs[i] > freqs[i - 1], `step ${i + 1} pitch rises (${freqs[i - 1]} -> ${freqs[i]})`);
   }
   sfx.play('react');
+});
+
+test('v57 pillars: inline AI parity + leave equity, wood SFX + sortRack, blitz clocks, seat auth & redaction', async () => {
+  const { generateAllLegalMoves, evaluateLeave } = await import('../../static/scrabble/js/ai.js');
+  const { validateAndScoreMove } = await import('../../static/scrabble/js/rules.js');
+  const { applyPlay, serializeForPlayer, seededRng } = await import('../../static/scrabble/js/game.js');
+  const { validatePlayerView } = await import('../../static/scrabble/js/state-schema.js');
+  const { applyOptimisticOnlineAction } = await import('../../static/scrabble/js/replay.js');
+  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
+  const { SoundFX } = await import('../../static/scrabble/js/app/sound.js');
+  const {
+    corsHeaders,
+    generateSeatToken,
+    verifySeatToken,
+    sha256Hex,
+    blitzActive,
+    startBlitzClock,
+    advanceBlitzClock,
+    blitzDeadlineAt,
+    nextAlarmAt,
+  } = await import('../../workers/scrabble-push/src/room-logic.js');
+
+  // 1. Pillar 1: Inline AI move scoring matches validateAndScoreMove 100% + evaluateLeave sanity
+  const rng = seededRng('v57-parity');
+  let st = Object.assign(createGame({ roomId: 'PARI-TY57', rng }), { guestJoined: true });
+  let checked = 0;
+  for (let ply = 0; ply < 8 && st.status === 'playing'; ply++) {
+    const rack = st.players[st.turn].rack;
+    const byId = new Map(rack.map((t) => [t.id, t]));
+    const moves = generateAllLegalMoves(st.board, rack, dict, { timeBudgetMs: 500, bagLength: st.bag.length });
+    assert.ok(moves.length > 0);
+    for (const m of moves.slice(0, 25)) {
+      const full = m.placements.map((p) => {
+        const base = byId.get(p.tileId);
+        return { row: p.row, col: p.col, tile: base.isBlank ? { ...base, assignedLetter: p.assignedLetter } : base };
+      });
+      const v = validateAndScoreMove(st.board, full, { dictionary: dict, checkWords: true });
+      assert.equal(v.valid, true);
+      assert.equal(m.score, v.totalScore);
+      assert.equal(typeof m.equity, 'number');
+      checked++;
+    }
+    st = applyPlay(st, st.turn, moves[0].placements, dict).state;
+  }
+  assert.ok(checked >= 50);
+  // Blank & S leaves strongly positive; Q-without-U negative; endgame going-out bonus positive
+  assert.ok(evaluateLeave([{ letter: '_', isBlank: true, points: 0 }], 40) > 20);
+  assert.ok(evaluateLeave([{ letter: 'S', isBlank: false, points: 1 }], 40) > 5);
+  assert.ok(evaluateLeave([{ letter: 'Q', isBlank: false, points: 10 }], 40) < -4);
+  assert.ok(
+    evaluateLeave([{ letter: 'Q', isBlank: false, points: 10 }, { letter: 'U', isBlank: false, points: 1 }], 40) >
+    evaluateLeave([{ letter: 'Q', isBlank: false, points: 10 }], 40)
+  );
+  assert.equal(evaluateLeave([], 0), 14);
+  assert.ok(evaluateLeave([{ letter: 'Z', isBlank: false, points: 10 }], 0) < -10);
+
+  // 2. Pillar 3: BoardUI.sortRack (vc & az, blanks last) + SoundFX wood clacks ('shuffle', 'draw')
+  const ui = Object.create(BoardUI.prototype);
+  ui.myRack = [
+    { id: 1, letter: 'Z', points: 10, isBlank: false },
+    { id: 2, letter: '_', points: 0, isBlank: true },
+    { id: 3, letter: 'O', points: 1, isBlank: false },
+    { id: 4, letter: 'B', points: 3, isBlank: false },
+    { id: 5, letter: 'A', points: 1, isBlank: false },
+  ];
+  ui.selectedRackTileId = null;
+  let flipRequested = false;
+  ui.renderRack = (opts) => { flipRequested = Boolean(opts?.flip); };
+  ui.onRackReorder = () => {};
+  assert.equal(ui.sortRack(), 'vc');
+  assert.equal(flipRequested, true);
+  assert.deepEqual(ui.myRack.map((t) => t.letter), ['A', 'O', 'B', 'Z', '_']);
+  assert.equal(ui.sortRack(), 'az');
+  assert.deepEqual(ui.myRack.map((t) => t.letter), ['A', 'B', 'O', 'Z', '_']);
+
+  let noiseClicks = 0;
+  const fakeAudio = {
+    state: 'running',
+    sampleRate: 44100,
+    currentTime: 0,
+    destination: {},
+    createBuffer: (_ch, len, sr) => ({ sampleRate: sr, getChannelData: () => new Float32Array(len) }),
+    createBufferSource: () => ({
+      buffer: null,
+      connect: () => {},
+      start: () => { noiseClicks++; },
+      stop: () => {},
+    }),
+    createBiquadFilter: () => ({
+      type: '',
+      frequency: { setValueAtTime: () => {} },
+      Q: { setValueAtTime: () => {} },
+      connect: () => {},
+    }),
+    createOscillator: () => ({
+      type: '',
+      frequency: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+      connect: () => {},
+      start: () => {},
+      stop: () => {},
+    }),
+    createGain: () => ({
+      gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+      connect: () => {},
+    }),
+  };
+  const sfx = new SoundFX();
+  sfx.muted = false;
+  sfx.ctx = fakeAudio;
+  sfx.play('place', 2);
+  sfx.play('shuffle');
+  sfx.play('draw');
+  assert.equal(noiseClicks, 6, 'place(1) + shuffle(3) + draw(2) synthesize 6 wooden noise transients');
+
+  // 3. Pillar 4: Live Blitz Chess Clocks schema + deduction + flag-fall alarm
+  const blitz = Object.assign(createGame({ roomId: 'BLIT-Z005', blitzMinutes: 5, turnLimitHours: 24, rng: seededRng('bl') }), {
+    guestJoined: true,
+  });
+  assert.equal(blitz.blitzMinutes, 5);
+  assert.equal(blitz.turnLimitHours, 0, 'blitz clock disables async turn timer');
+  assert.deepEqual(blitz.clocksMs, [300000, 300000]);
+  assert.equal(validateGameState(blitz), true);
+  assert.equal(validatePlayerView(serializeForPlayer(blitz, 0)), true);
+  assert.equal(validateGameState({ ...blitz, blitzMinutes: 7 }), false);
+  assert.equal(validateGameState({ ...blitz, clocksMs: [-1, 100] }), false);
+
+  assert.equal(blitzActive(blitz), true);
+  const bc = startBlitzClock(blitz, 10000);
+  const adv1 = advanceBlitzClock(blitz, bc, 25000);
+  assert.equal(adv1.expired, false);
+  assert.equal(adv1.clocksMs[blitz.turn], 285000);
+  assert.equal(adv1.clocksMs[1 - blitz.turn], 300000);
+  const advExp = advanceBlitzClock(blitz, bc, 310000);
+  assert.equal(advExp.expired, true);
+  assert.equal(advExp.timedOutIndex, blitz.turn);
+  const bDead = blitzDeadlineAt(blitz, bc);
+  assert.equal(bDead, 310000);
+  assert.equal(nextAlarmAt(null, 999999, bDead), 310000);
+
+  // 4. Pillar 5: Seat auth tokens, CORS X-Seat-Token, redaction & optimistic online actions
+  const cors = corsHeaders('https://zach.se', 'https://zach.se');
+  assert.match(cors['Access-Control-Allow-Headers'], /X-Seat-Token/);
+  const tok = generateSeatToken();
+  const hash = await sha256Hex(tok);
+  assert.equal(await verifySeatToken(tok, hash), true);
+  assert.equal(await verifySeatToken('0'.repeat(48), hash), false);
+  assert.equal(await verifySeatToken('not-hex!', hash), false);
+
+  const pv0 = serializeForPlayer(blitz, 0);
+  assert.equal('bag' in pv0, false, 'playerView never leaks bag');
+  assert.equal(pv0.players[1].rack, undefined, 'playerView never leaks opponent rack');
+  assert.equal(validatePlayerView(pv0), true);
+
+  // Optimistic PASS on redacted playerView without canonicalState/bag
+  const activeSeat = blitz.turn;
+  const activeView = serializeForPlayer(blitz, activeSeat);
+  const optPass = applyOptimisticOnlineAction(activeView, { type: 'PASS', playerIndex: activeSeat }, { dictionary: dict });
+  assert.equal(optPass.ok, true);
+  assert.equal(optPass.view.turn, 1 - activeSeat);
+  assert.equal(optPass.view.seq, activeView.seq + 1);
+  assert.equal(validatePlayerView(optPass.view), true);
 });

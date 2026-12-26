@@ -114,6 +114,11 @@ export function validateGameState(state) {
   if (state.pendingEndReason !== undefined && state.pendingEndReason !== 'went_out' && state.pendingEndReason !== 'scoreless_turns') return false;
   if (state.guestJoined !== undefined && typeof state.guestJoined !== 'boolean') return false;
   if (state.turnLimitHours !== undefined && ![0, 24, 72].includes(state.turnLimitHours)) return false;
+  if (state.blitzMinutes !== undefined && ![0, 3, 5, 10].includes(state.blitzMinutes)) return false;
+  if (state.clocksMs !== undefined) {
+    if (!Array.isArray(state.clocksMs) || state.clocksMs.length !== 2) return false;
+    if (!state.clocksMs.every((n) => isInt(n) && n >= 0 && n <= 3600000)) return false;
+  }
 
   const seen = new Set();
   const letterCounts = Object.create(null);
@@ -182,6 +187,12 @@ export function validatePlayerView(view) {
   if (view.mode !== 'auto' && view.mode !== 'challenge') return false;
   if (view.lexicon !== undefined && !isLexicon(view.lexicon)) return false;
   if (view.turnLimitHours !== undefined && ![0, 24, 72].includes(view.turnLimitHours)) return false;
+  if (view.blitzMinutes !== undefined && ![0, 3, 5, 10].includes(view.blitzMinutes)) return false;
+  if (view.clocksMs !== undefined) {
+    if (!Array.isArray(view.clocksMs) || view.clocksMs.length !== 2) return false;
+    if (!view.clocksMs.every((n) => isInt(n) && n >= 0 && n <= 3600000)) return false;
+  }
+  if (view.guestJoined !== undefined && typeof view.guestJoined !== 'boolean') return false;
   if (!isInt(view.seq) || view.seq < 1 || !isInt(view.bagCount) || view.bagCount < 0 || view.bagCount > TOTAL_TILES) {
     return false;
   }

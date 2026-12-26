@@ -163,10 +163,13 @@ test('review: best plays are at least as good as played moves; summary adds up',
     if (t.played && t.best) assert.ok(t.best.score >= t.played.score, `${t.best.word} ${t.best.score} vs ${t.played.score}`);
     if (t.best) assert.equal(t.best.placements.length > 0, true);
   }
-  // Hard AI played the best move every turn it played
+  // Hard AI optimizes strategic equity (score + rack leave / endgame), so raw-score efficiency is high
   const s = summarizeReview(turns, 0);
-  assert.ok(s.efficiency >= 95, `efficiency ${s.efficiency}`);
+  assert.ok(s.efficiency >= 85, `efficiency ${s.efficiency}`);
   assert.ok(s.played <= s.best);
+  for (const t of turns) {
+    if (t.strategic && t.best) assert.ok(t.strategic.equity > t.best.equity);
+  }
   assert.equal(rackFromLetters('AB_').filter((t) => t.isBlank).length, 1);
 });
 

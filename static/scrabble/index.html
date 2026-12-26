@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='clay'||t==='slate')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;if(localStorage.getItem('zach_scrabble_hand')==='left')document.documentElement.dataset.hand='left';var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='clay'?'#181513':t==='slate'?'#151618':'#171614'):(t==='clay'?'#faf7f2':t==='slate'?'#f7f7f4':'#faf8f4');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=56">
+  <link rel="stylesheet" href="css/style.css?v=57">
 </head>
 <body>
   <!-- Solid fixed strip at the top edge: iOS 26 hides its scroll-edge top gradient only when a
@@ -206,9 +206,11 @@
           <span class="presence-dot hidden" id="hud-p0-presence" aria-hidden="true"></span>
           <span class="player-name" id="hud-p0-name">P1</span>
           <span class="player-score" id="hud-p0-score">0</span>
+          <span class="player-clock hidden" id="hud-p0-clock" role="timer"></span>
         </div>
 
         <div id="hud-p1" class="player-pill">
+          <span class="player-clock hidden" id="hud-p1-clock" role="timer"></span>
           <span class="player-score" id="hud-p1-score">0</span>
           <span class="player-name" id="hud-p1-name">P2</span>
           <span class="presence-dot hidden" id="hud-p1-presence" aria-hidden="true"></span>
@@ -292,6 +294,9 @@
             </div>
           </div>
 
+          <!-- Next-Turn Jump Pill (1-tap switch when another saved game is waiting on you) -->
+          <button id="next-turn-pill" class="next-turn-pill hidden" type="button"></button>
+
           <!-- Always-visible zoom toggle (magnifier +/-) -->
           <button id="zoom-toggle-btn" class="zoom-toggle-btn" type="button" aria-label="Zoom in" title="Zoom in">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M8 11h6"/><path d="M11 8v6"/></svg>
@@ -322,7 +327,7 @@
           </div>
         </div>
         <div class="dock-row">
-          <button id="btn-shuffle" class="dock-icon-btn" type="button" aria-label="Shuffle rack">
+          <button id="btn-shuffle" class="dock-icon-btn" type="button" aria-label="Shuffle rack (hold to sort)" title="Tap to shuffle · Hold to sort">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
           </button>
           <div id="rack" class="tile-rack" role="group" aria-label="Tile rack"></div>
@@ -539,6 +544,13 @@
           <button type="button" class="seg-btn" role="radio" data-timer="24" aria-checked="false" title="Online games: 1 day per move, or forfeit">1 day</button>
           <button type="button" class="seg-btn" role="radio" data-timer="72" aria-checked="false" title="Online games: 3 days per move, or forfeit">3 days</button>
         </div>
+        <div class="settings-label">Blitz clock (chess timer)</div>
+        <div class="segmented seg-4" role="radiogroup" aria-label="Blitz chess clock per player">
+          <button type="button" class="seg-btn active" role="radio" data-blitz="0" aria-checked="true" title="No blitz clock">Off</button>
+          <button type="button" class="seg-btn" role="radio" data-blitz="3" aria-checked="false" title="3 minutes per player">3m</button>
+          <button type="button" class="seg-btn" role="radio" data-blitz="5" aria-checked="false" title="5 minutes per player">5m</button>
+          <button type="button" class="seg-btn" role="radio" data-blitz="10" aria-checked="false" title="10 minutes per player">10m</button>
+        </div>
         <div class="settings-label">Theme</div>
         <div class="segmented seg-3" role="radiogroup" aria-label="Color theme">
           <button type="button" class="seg-btn active" role="radio" data-theme-choice="warm" aria-checked="true" title="Warm Paper & Sage">Warm</button>
@@ -712,6 +724,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=56"></script>
+  <script type="module" src="js/app.js?v=57"></script>
 </body>
 </html>

@@ -19,6 +19,65 @@ export const VAPID_PUBLIC_KEY =
   'BKKIbWStj8Okt1BlX7n1thi_VTH5oYATelOHEnpvfZhfjad8DAWM9KwT0mMYXcJtAiugdoPqz8iQTyXOsd_JL1A';
 
 const OWNER_KEY_STORAGE = 'zach_scrabble_push_owner_keys';
+const SEAT_TOKENS_STORAGE = 'zach_scrabble_seat_tokens_v1';
+const SEAT_TOKEN_RE = /^[0-9a-f]{32,96}$/;
+const memorySeatTokens = new Map();
+
+function seatTokenKey(roomId, playerIndex) {
+  const r = String(roomId || '').trim().toUpperCase();
+  const p = playerIndex === 1 ? 1 : 0;
+  return r ? `${r}:${p}` : '';
+}
+
+export function getSeatToken(roomId, playerIndex) {
+  const k = seatTokenKey(roomId, playerIndex);
+  if (!k) return '';
+  if (memorySeatTokens.has(k)) return memorySeatTokens.get(k);
+  try {
+    const all = JSON.parse(localStorage.getItem(SEAT_TOKENS_STORAGE) || '{}');
+    const tok = all && Object.prototype.hasOwnProperty.call(all, k) ? all[k] : '';
+    if (typeof tok === 'string' && SEAT_TOKEN_RE.test(tok)) {
+      memorySeatTokens.set(k, tok);
+      return tok;
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+export function storeSeatToken(roomId, playerIndex, token) {
+  const k = seatTokenKey(roomId, playerIndex);
+  if (!k || typeof token !== 'string' || !SEAT_TOKEN_RE.test(token)) return;
+  memorySeatTokens.set(k, token);
+  try {
+    const all = JSON.parse(localStorage.getItem(SEAT_TOKENS_STORAGE) || '{}');
+    const next = all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+    next[k] = token;
+    const keys = Object.keys(next);
+    if (keys.length > 80) {
+      for (const old of keys.slice(0, keys.length - 80)) delete next[old];
+    }
+    localStorage.setItem(SEAT_TOKENS_STORAGE, JSON.stringify(next));
+  } catch { /* ignore */ }
+}
+
+export function ensureSeatToken(roomId, playerIndex) {
+  const existing = getSeatToken(roomId, playerIndex);
+  if (existing) return existing;
+  const bytes = new Uint8Array(24);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const tok = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  storeSeatToken(roomId, playerIndex, tok);
+  return tok;
+}
+
+function seatHeaders(roomId, playerIndex, extra = {}) {
+  const tok = getSeatToken(roomId, playerIndex);
+  return tok ? { ...extra, 'X-Seat-Token': tok } : { ...extra };
+}
 
 const DEFAULT_FETCH_TIMEOUT_MS = 10000;
 const MOVE_FETCH_TIMEOUT_MS = 12000;
@@ -137,7 +196,7 @@ export async function enableRoomWebPush(roomId, playerIndex, { prompt = true, pl
   try {
     res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: seatHeaders(roomId, playerIndex, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         playerIndex,
         playerName,
@@ -165,7 +224,7 @@ export async function disableRoomWebPush(roomId, playerIndex, playerName = '') {
   try {
     await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/push-sub`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: seatHeaders(roomId, playerIndex, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         playerIndex,
         playerName,
@@ -235,7 +294,7 @@ export async function inviteToRoom(roomId, toName) {
   try {
     const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/invite`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: seatHeaders(roomId, 0, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ toName }),
     });
     const data = await res.json().catch(() => ({}));
@@ -249,7 +308,7 @@ export async function pingRoomOpponent(roomId, { byPlayer, kind = 'nudge' }) {
   try {
     const res = await fetchWithTimeout(`${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/ping`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: seatHeaders(roomId, byPlayer, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ byPlayer, kind }),
     });
     const data = await res.json().catch(() => ({}));
@@ -265,13 +324,19 @@ export async function fetchGlobalHiscores() {
   return res.json();
 }
 
-export async function fetchRoomState(roomId, { gameId = null, seq = 0, timeoutMs = STATE_FETCH_TIMEOUT_MS } = {}) {
-  const qs = gameId && Number.isSafeInteger(seq) && seq > 0
-    ? `?gameId=${encodeURIComponent(gameId)}&seq=${seq}`
-    : '';
+export async function fetchRoomState(roomId, { gameId = null, seq = 0, playerIndex = null, timeoutMs = STATE_FETCH_TIMEOUT_MS } = {}) {
+  const params = [];
+  if (gameId && Number.isSafeInteger(seq) && seq > 0) {
+    params.push(`gameId=${encodeURIComponent(gameId)}`, `seq=${seq}`);
+  }
+  if (playerIndex === 0 || playerIndex === 1) {
+    params.push(`player=${playerIndex}`);
+  }
+  const qs = params.length ? `?${params.join('&')}` : '';
+  const headers = playerIndex === 0 || playerIndex === 1 ? seatHeaders(roomId, playerIndex) : {};
   const res = await fetchWithTimeout(
     `${WORKER_ORIGIN}/room/${encodeURIComponent(roomId)}/state${qs}`,
-    {},
+    Object.keys(headers).length ? { headers } : {},
     timeoutMs
   );
   if (!res.ok) return null;
@@ -292,6 +357,7 @@ export class CloudRoomSession {
     onStateSync,
     onActionSync,
     onDeadline,
+    onBlitzClock,
     onSeries,
     onPresence,
     onRelay,
@@ -305,6 +371,7 @@ export class CloudRoomSession {
     this.onStateSync = onStateSync;
     this.onActionSync = onActionSync;
     this.onDeadline = onDeadline;
+    this.onBlitzClock = onBlitzClock;
     this.onSeries = onSeries;
     this.onPresence = onPresence;
     this.onRelay = onRelay;
@@ -368,9 +435,11 @@ export class CloudRoomSession {
     const verQs = ver?.gameId && Number.isSafeInteger(ver.seq) && ver.seq > 0
       ? `&gameId=${encodeURIComponent(ver.gameId)}&seq=${ver.seq}`
       : '';
+    const seatTok = getSeatToken(this.roomId, this.playerIndex);
+    const tokQs = seatTok ? `&token=${encodeURIComponent(seatTok)}` : '';
     const wsUrl =
       `${WORKER_ORIGIN.replace(/^http/, 'ws')}/room/${encodeURIComponent(this.roomId)}/ws` +
-      `?player=${this.playerIndex}&present=${initialPresent ? '1' : '0'}&v=2${verQs}`;
+      `?player=${this.playerIndex}&present=${initialPresent ? '1' : '0'}&v=3${verQs}${tokQs}`;
 
     let ws;
     try {
@@ -433,16 +502,24 @@ export class CloudRoomSession {
       if (msg.type === 'ROOM_INIT') {
         this.onSeries?.(msg.series ?? null);
         this.onPresence?.(msg.presence);
-        this.onInit?.(msg.gameState ?? null, msg.presence, { unchanged: Boolean(msg.unchanged), gameId: msg.gameId, seq: msg.seq });
+        this.onInit?.(msg.playerView ?? msg.gameState ?? null, msg.presence, {
+          unchanged: Boolean(msg.unchanged),
+          gameId: msg.gameId,
+          seq: msg.seq,
+          roomPreview: msg.roomPreview ?? null,
+        });
         this.onDeadline?.(msg.deadlineAt ?? null);
+        if ('blitzClock' in msg) this.onBlitzClock?.(msg.blitzClock ?? null);
       } else if (msg.type === 'STATE_SYNC') {
         if (msg.series) this.onSeries?.(msg.series);
-        this.onStateSync?.(msg.gameState, { force: false });
+        this.onStateSync?.(msg.playerView ?? msg.gameState ?? null, { force: false, roomPreview: msg.roomPreview ?? null });
         this.onDeadline?.(msg.deadlineAt ?? null);
+        if ('blitzClock' in msg) this.onBlitzClock?.(msg.blitzClock ?? null);
       } else if (msg.type === 'ACTION_SYNC') {
         if (msg.series) this.onSeries?.(msg.series);
         this.onActionSync?.(msg);
         this.onDeadline?.(msg.deadlineAt ?? null);
+        if ('blitzClock' in msg) this.onBlitzClock?.(msg.blitzClock ?? null);
       } else if (msg.type === 'MOVE_ACK') {
         const pending = this.pendingMoves.get(msg.id);
         if (pending) {
@@ -617,7 +694,8 @@ export class CloudRoomSession {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('ws_not_open'));
     const id = this.nextMoveId++;
-    const raw = JSON.stringify({ type: 'MOVE', id, ...payload });
+    const seatTok = getSeatToken(this.roomId, this.playerIndex);
+    const raw = JSON.stringify({ type: 'MOVE', id, ...(seatTok ? { seatToken: seatTok } : {}), ...payload });
     if (raw.length > 60 * 1024) return Promise.reject(new Error('ws_too_large'));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -647,12 +725,22 @@ export class CloudRoomSession {
       try {
         const ack = await this._sendActionsViaWs(payload);
         if (this.destroyed) throw new Error('ws_destroyed');
+        if (ack.seatToken) storeSeatToken(this.roomId, this.playerIndex, ack.seatToken);
         if (ack.status === 409) {
-          return { ok: false, stale: true, reason: ack.reason, gameState: ack.gameState || null, deadlineAt: null };
+          return {
+            ok: false,
+            stale: true,
+            reason: ack.reason,
+            gameState: ack.gameState || null,
+            playerView: ack.playerView || null,
+            roomPreview: ack.roomPreview || null,
+            deadlineAt: null,
+          };
         }
         if (ack.ok) {
           if (ack.series) this.onSeries?.(ack.series);
           if ('deadlineAt' in ack) this.onDeadline?.(ack.deadlineAt ?? null);
+          if ('blitzClock' in ack) this.onBlitzClock?.(ack.blitzClock ?? null);
           return {
             ok: true,
             stale: false,
@@ -660,7 +748,9 @@ export class CloudRoomSession {
             gameId: ack.gameId ?? null,
             seq: ack.seq ?? null,
             gameState: ack.gameState || null,
+            playerView: ack.playerView || null,
             deadlineAt: ack.deadlineAt ?? null,
+            blitzClock: ack.blitzClock ?? null,
           };
         }
         const err = new Error(ack.error || `Sync failed (${ack.status || 'ws'})`);
@@ -679,6 +769,7 @@ export class CloudRoomSession {
     if (result.ok) {
       if (result.series) this.onSeries?.(result.series);
       if (result.hasDeadline) this.onDeadline?.(result.deadlineAt);
+      if (result.hasBlitzClock) this.onBlitzClock?.(result.blitzClock);
     }
     return {
       ok: result.ok,
@@ -687,7 +778,10 @@ export class CloudRoomSession {
       gameId: result.gameId ?? null,
       seq: result.seq ?? null,
       gameState: result.gameState,
+      playerView: result.playerView || null,
+      roomPreview: result.roomPreview || null,
       deadlineAt: result.deadlineAt,
+      blitzClock: result.blitzClock ?? null,
     };
   }
 
@@ -731,7 +825,7 @@ export async function sendRoomActions(
   });
   const opts = {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: seatHeaders(roomId, playerIndex, { 'Content-Type': 'application/json' }),
     body,
   };
   // Let small moves finish uploading even if the user immediately locks their phone or closes the tab
@@ -744,8 +838,17 @@ export async function sendRoomActions(
     MOVE_FETCH_TIMEOUT_MS
   );
   const data = await res.json().catch(() => null);
+  if (data?.seatToken) storeSeatToken(roomId, playerIndex, data.seatToken);
   if (res.status === 409) {
-    return { ok: false, stale: true, reason: data?.reason, gameState: data?.gameState || null, deadlineAt: null };
+    return {
+      ok: false,
+      stale: true,
+      reason: data?.reason,
+      gameState: data?.gameState || null,
+      playerView: data?.playerView || null,
+      roomPreview: data?.roomPreview || null,
+      deadlineAt: null,
+    };
   }
   if (!res.ok) {
     const err = new Error(data?.error || `Sync failed (${res.status})`);
@@ -754,12 +857,15 @@ export async function sendRoomActions(
   }
   return {
     ok: true,
-    gameId: data?.gameId ?? data?.gameState?.gameId ?? null,
-    seq: data?.seq ?? data?.gameState?.seq ?? null,
+    gameId: data?.gameId ?? data?.playerView?.gameId ?? data?.gameState?.gameId ?? null,
+    seq: data?.seq ?? data?.playerView?.seq ?? data?.gameState?.seq ?? null,
     gameState: data?.gameState || null,
+    playerView: data?.playerView || null,
     series: data?.series || null,
     hasDeadline: Boolean(data && 'deadlineAt' in data),
     deadlineAt: data?.deadlineAt ?? null,
+    hasBlitzClock: Boolean(data && 'blitzClock' in data),
+    blitzClock: data?.blitzClock ?? null,
   };
 }
 

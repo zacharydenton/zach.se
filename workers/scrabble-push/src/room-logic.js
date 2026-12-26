@@ -113,7 +113,7 @@ function constantTimeEqual(a, b) {
 export function corsHeaders(origin, allowedOriginsCsv = 'https://zach.se') {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Seat-Token',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -656,6 +656,19 @@ export function generateOwnerKey() {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Per-seat authentication tokens (v56+): bound on room creation (seat 0) and join (seat 1).
+export const SEAT_TOKEN_RE = /^[0-9a-f]{32,96}$/;
+
+export function generateSeatToken() {
+  return generateOwnerKey();
+}
+
+export async function verifySeatToken(token, expectedHash) {
+  if (typeof token !== 'string' || !SEAT_TOKEN_RE.test(token)) return false;
+  if (typeof expectedHash !== 'string' || expectedHash.length !== 64) return false;
+  return constantTimeEqual(await sha256Hex(token), expectedHash);
+}
+
 /**
  * Register `name` -> `subscription` in the directory, enforcing ownership.
  * A name may be (re)bound when it is new, when the same push endpoint re-registers, or when the caller
@@ -766,11 +779,12 @@ export function turnDeadline(state, clock, hourMs = HOUR_MS) {
   return { deadlineAt, reminderAt: clock.reminded ? null : reminderAt };
 }
 
-/** When the room's alarm should next fire: the earliest of reminder, deadline and expiry. */
-export function nextAlarmAt(deadline, expiresAt) {
+/** When the room's alarm should next fire: the earliest of reminder, deadline, blitz flag, and expiry. */
+export function nextAlarmAt(deadline, expiresAt, blitzAt = null) {
   const times = [expiresAt];
   if (deadline) times.push(deadline.deadlineAt);
   if (deadline?.reminderAt) times.push(deadline.reminderAt);
+  if (Number.isFinite(blitzAt)) times.push(blitzAt);
   return Math.min(...times.filter(Number.isFinite));
 }
 
@@ -780,4 +794,51 @@ export function dueTimerEvent(deadline, now) {
   if (now >= deadline.deadlineAt) return 'timeout';
   if (deadline.reminderAt !== null && now >= deadline.reminderAt) return 'remind';
   return null;
+}
+
+// ==================== LIVE BLITZ CHESS CLOCKS (3 / 5 / 10 min per player) ====================
+
+export const BLITZ_MINUTES = [0, 3, 5, 10];
+
+export function blitzActive(state) {
+  return Boolean(
+    state &&
+      state.status === 'playing' &&
+      state.guestJoined !== false &&
+      BLITZ_MINUTES.includes(state.blitzMinutes) &&
+      state.blitzMinutes > 0 &&
+      Array.isArray(state.clocksMs) &&
+      state.clocksMs.length === 2
+  );
+}
+
+export function startBlitzClock(state, now) {
+  return blitzActive(state)
+    ? { gameId: state.gameId, seq: state.seq, turn: state.turn, startedAt: now }
+    : null;
+}
+
+export function blitzDeadlineAt(state, blitzClock) {
+  if (!blitzActive(state) || !blitzClock || blitzClock.gameId !== state.gameId || blitzClock.seq !== state.seq) {
+    return null;
+  }
+  const rem = Math.max(0, Number(state.clocksMs[state.turn]) || 0);
+  return blitzClock.startedAt + rem;
+}
+
+/**
+ * Deduct elapsed blitz time from the active player's clock as of `now`.
+ * Returns `{ active, clocksMs, expired, timedOutIndex }`.
+ */
+export function advanceBlitzClock(state, blitzClock, now) {
+  if (!blitzActive(state)) return { active: false, clocksMs: null, expired: false, timedOutIndex: null };
+  const clocksMs = [Math.max(0, Math.round(state.clocksMs[0])), Math.max(0, Math.round(state.clocksMs[1]))];
+  if (blitzClock && blitzClock.gameId === state.gameId && blitzClock.seq === state.seq && blitzClock.turn === state.turn) {
+    const elapsed = Math.max(0, now - blitzClock.startedAt);
+    clocksMs[state.turn] = Math.max(0, clocksMs[state.turn] - elapsed);
+    if (clocksMs[state.turn] <= 0) {
+      return { active: true, clocksMs, expired: true, timedOutIndex: state.turn };
+    }
+  }
+  return { active: true, clocksMs, expired: false, timedOutIndex: null };
 }
