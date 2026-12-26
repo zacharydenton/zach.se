@@ -2,18 +2,20 @@ import { MUTE_KEY } from './util.js';
 
 export const HAPTICS_KEY = 'zach_scrabble_haptics';
 
-// Android/Chrome use navigator.vibrate patterns. iOS Safari has no vibration API, but toggling a
-// native <input type="checkbox" switch> (iOS 18+) plays the system haptic, so iOS gets ticks instead.
+// Android/Chrome use navigator.vibrate patterns (Android actuators need >=14–25ms to register;
+// sub-10ms pulses spin down before moving). iOS Safari has no Vibration API, so it toggles a
+// native <input type="checkbox" switch> (iOS 18+) for system haptic ticks.
 const HAPTICS = {
-  place: { vibrate: 10, ticks: 1 },
-  snap: { vibrate: 4, ticks: 0 },
-  remove: { vibrate: 6, ticks: 1 },
-  submit: { vibrate: [12, 22, 14], ticks: 2, gap: 110 },
-  bingo: { vibrate: [14, 22, 14, 22, 24], ticks: 4, gap: 85 },
-  error: { vibrate: [18, 28, 18], ticks: 3, gap: 45 },
-  turn: { vibrate: [10, 40, 10], ticks: 2, gap: 140 },
-  react: { vibrate: 8, ticks: 1 },
-  shuffle: { vibrate: [6, 16, 6], ticks: 1 },
+  select: { vibrate: 14, ticks: 0 },
+  place: { vibrate: 24, ticks: 1 },
+  snap: { vibrate: 14, ticks: 0 },
+  remove: { vibrate: 16, ticks: 1 },
+  submit: { vibrate: [26, 36, 32], ticks: 2, gap: 110 },
+  bingo: { vibrate: [28, 34, 28, 34, 48], ticks: 4, gap: 85 },
+  error: { vibrate: [36, 40, 36], ticks: 3, gap: 45 },
+  turn: { vibrate: [24, 50, 28], ticks: 2, gap: 140 },
+  react: { vibrate: 18, ticks: 1 },
+  shuffle: { vibrate: [16, 26, 18], ticks: 1 },
 };
 
 const isIos = typeof navigator !== 'undefined' &&
@@ -61,6 +63,11 @@ export class SoundFX {
     if (!this.hapticsOn) return;
     const h = HAPTICS[kind];
     if (!h) return;
+    if (kind === 'snap') {
+      const now = Date.now();
+      if (now - (this._lastSnapHapticAt || 0) < 55) return;
+      this._lastSnapHapticAt = now;
+    }
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try { navigator.vibrate(h.vibrate); } catch { /* ignore */ }
       return;
