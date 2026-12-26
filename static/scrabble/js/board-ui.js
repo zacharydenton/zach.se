@@ -667,13 +667,14 @@ export class BoardUI {
     const draggingRackId =
       this.drag?.active && this.drag.source === 'rack' ? this.drag.tile.id : null;
 
-    // FLIP First: snapshot existing tile horizontal positions before DOM rebuild
-    const prevLefts = animateFlip ? new Map() : null;
-    if (prevLefts) {
+    // FLIP First: snapshot existing tile positions (X and Y for portrait or vertical landscape rack)
+    const prevPos = animateFlip ? new Map() : null;
+    if (prevPos) {
       for (const el of this.rackEl.querySelectorAll('.rack-tile')) {
         const id = Number(el.dataset.tileId);
         if (Number.isFinite(id) && typeof el.getBoundingClientRect === 'function') {
-          prevLefts.set(id, el.getBoundingClientRect().left);
+          const r = el.getBoundingClientRect();
+          prevPos.set(id, { left: r.left, top: r.top });
         }
       }
     }
@@ -710,16 +711,18 @@ export class BoardUI {
     this.rackEl.appendChild(frag);
 
     // FLIP Last -> Invert -> Play: smooth wooden glide across the rack
-    if (prevLefts && prevLefts.size > 0) {
+    if (prevPos && prevPos.size > 0) {
       const moving = [];
       for (const { id, el } of created) {
         if (id === draggingRackId) continue;
-        const oldLeft = prevLefts.get(id);
-        if (oldLeft === undefined || typeof el.getBoundingClientRect !== 'function') continue;
-        const dx = oldLeft - el.getBoundingClientRect().left;
-        if (Math.abs(dx) < 1) continue;
+        const old = prevPos.get(id);
+        if (!old || typeof el.getBoundingClientRect !== 'function') continue;
+        const nr = el.getBoundingClientRect();
+        const dx = old.left - nr.left;
+        const dy = old.top - nr.top;
+        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
         el.style.transition = 'none';
-        el.style.transform = `translate3d(${dx}px, 0, 0)`;
+        el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
         moving.push(el);
       }
       if (moving.length > 0 && typeof requestAnimationFrame === 'function') {
@@ -1103,7 +1106,7 @@ export class BoardUI {
       this.ghostEl.classList.toggle('over-valid', isValidCell);
       this.ghostEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) scale(${scale})`;
 
-      // Live rack reordering while dragging horizontally inside rack area (portrait or landscape)
+      // Live rack reordering while dragging inside rack area (horizontal portrait or vertical landscape)
       if (d.source === 'rack' && !cell) {
         const rackRect = this.rackEl.getBoundingClientRect();
         if (
@@ -1112,7 +1115,7 @@ export class BoardUI {
           d.curY >= rackRect.top - 24 &&
           d.curY <= rackRect.bottom + 32
         ) {
-          this._liveReorderRack(d.tile.id, d.curX);
+          this._liveReorderRack(d.tile.id, d.curX, d.curY);
         }
       }
 
@@ -1432,17 +1435,17 @@ export class BoardUI {
       return;
     }
 
-    // 2. Pending board tile dragged back down to rack
+    // 2. Pending board tile dragged back to rack
     if (drag.source === 'board' && droppedOnRack) {
       this._hideGhostImmediate();
-      this._removePendingTile(drag.fromRow, drag.fromCol, clientX);
+      this._removePendingTile(drag.fromRow, drag.fromCol, clientX, clientY);
       return;
     }
 
     // 2b. Rack tile reordered and released in the rack zone -> snap cleanly with no bounce-back flash
     if (drag.source === 'rack' && droppedOnRack) {
       this._hideGhostImmediate();
-      this._liveReorderRack(drag.tile.id, clientX);
+      this._liveReorderRack(drag.tile.id, clientX, clientY);
       this.onTileSound?.('select');
       this.renderRack();
       this.onRackReorder?.(this.myRack);
@@ -1468,7 +1471,15 @@ export class BoardUI {
     }
   }
 
-  _liveReorderRack(tileId, clientX) {
+  _isRackVertical() {
+    try {
+      return typeof getComputedStyle === 'function' && getComputedStyle(this.rackEl).flexDirection === 'column';
+    } catch {
+      return false;
+    }
+  }
+
+  _liveReorderRack(tileId, clientX, clientY = null) {
     const els = [...this.rackEl.querySelectorAll('.rack-tile')];
     if (els.length < 2) return;
 
@@ -1477,10 +1488,11 @@ export class BoardUI {
     const fromIdx = visibleTiles.findIndex((t) => t.id === tileId);
     if (fromIdx === -1) return;
 
+    const vertical = this._isRackVertical() && clientY !== null;
     let targetIdx = visibleTiles.length - 1;
     for (let i = 0; i < els.length; i++) {
       const r = els[i].getBoundingClientRect();
-      if (clientX < r.left + r.width / 2) {
+      if (vertical ? clientY < r.top + r.height / 2 : clientX < r.left + r.width / 2) {
         targetIdx = i;
         break;
       }
@@ -1663,7 +1675,7 @@ export class BoardUI {
     return true;
   }
 
-  _removePendingTile(row, col, dropClientX = null) {
+  _removePendingTile(row, col, dropClientX = null, dropClientY = null) {
     const idx = this.pending.findIndex((p) => p.row === row && p.col === col);
     if (idx === -1) return;
     const removed = this.pending.splice(idx, 1)[0];
@@ -1671,7 +1683,7 @@ export class BoardUI {
     this.renderBoard();
     this.renderRack();
     if (dropClientX !== null) {
-      this._liveReorderRack(removed.tile.id, dropClientX);
+      this._liveReorderRack(removed.tile.id, dropClientX, dropClientY);
     }
     this.onPendingChange?.(this.pending);
   }
