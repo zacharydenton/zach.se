@@ -192,11 +192,17 @@ try {
   await R.p.click('#ai-open-btn'); await R.p.click('.btn-ai[data-ai="easy"]');
   await R.p.waitForFunction(() => window.__scrabbleApp.canonicalState);
   await R.p.waitForFunction(() => window.__scrabbleApp.view?.turn === window.__scrabbleApp.view?.myIndex, null, { timeout: 15000 });
-  await R.p.click('#menu-btn');
-  ok('H1 hint in the menu on my turn vs AI; nothing extra beside the rack', await R.p.isVisible('#btn-hint') && (await R.p.$$('.dock-row button')).length === 1);
+  const bar = await app(R.p, () => ({
+    state: document.getElementById('action-bar').dataset.state,
+    visible: [...document.querySelectorAll('#action-bar button')].filter((b) => b.offsetParent).map((b) => b.id),
+    dock: document.querySelectorAll('.dock-row button').length,
+    hud: [...document.querySelectorAll('.hud-actions button')].filter((b) => b.offsetParent).map((b) => b.id),
+  }));
+  ok('H1 my turn vs AI: action bar shows Swap, Pass, Hint; dock is shuffle + rack; top bar is just the menu',
+    bar.state === 'idle' && ['btn-swap', 'btn-pass', 'btn-hint'].every((id) => bar.visible.includes(id)) && bar.dock === 1 &&
+      JSON.stringify(bar.hud) === '["menu-btn"]', JSON.stringify(bar));
   await R.p.click('#btn-hint');
   await R.p.waitForFunction(() => /Best play: \d+ pts/.test(document.getElementById('toast').textContent), null, { timeout: 10000 });
-  await R.p.click('#menu-btn');
   await R.p.click('#btn-hint');
   await R.p.waitForFunction(() => /(row|column) /.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
   ok('H2 hint gives score then location', true, await R.p.textContent('#toast'));
@@ -210,7 +216,7 @@ try {
   ok('H3 tile tracker unseen = bag + opponent rack', tracker.shown === tracker.expected, JSON.stringify(tracker));
   if (process.env.SHOTS) await R.p.screenshot({ path: `${process.env.SHOTS}/tracker.png` });
   await R.p.click('#tracker-close-btn');
-  await R.p.click('#menu-close-btn');
+  ok('H3b tracker replaces the menu (one sheet at a time)', !(await R.p.isVisible('#menu-modal')));
   // Play a few turns, then pass out the game
   // Play the game out (my moves via the medium AI picker)
   for (let i = 0; i < 80 && (await app(R.p, () => window.__scrabbleApp.canonicalState.status)) === 'playing'; i++) {

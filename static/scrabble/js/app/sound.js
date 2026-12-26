@@ -1,5 +1,39 @@
 import { MUTE_KEY } from './util.js';
 
+export const HAPTICS_KEY = 'zach_scrabble_haptics';
+
+// Android/Chrome use navigator.vibrate patterns. iOS Safari has no vibration API, but toggling a
+// native <input type="checkbox" switch> (iOS 18+) plays the system haptic, so iOS gets ticks instead.
+const HAPTICS = {
+  place: { vibrate: 10, ticks: 1 },
+  snap: { vibrate: 4, ticks: 0 },
+  remove: { vibrate: 6, ticks: 1 },
+  submit: { vibrate: [12, 22, 14], ticks: 2, gap: 110 },
+  bingo: { vibrate: [14, 22, 14, 22, 24], ticks: 4, gap: 85 },
+  error: { vibrate: [18, 28, 18], ticks: 3, gap: 45 },
+  turn: { vibrate: [10, 40, 10], ticks: 2, gap: 140 },
+  react: { vibrate: 8, ticks: 1 },
+};
+
+const isIos = typeof navigator !== 'undefined' &&
+  (/iP(hone|ad|od)/.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+function iosTick() {
+  try {
+    const label = document.createElement('label');
+    label.ariaHidden = 'true';
+    label.style.display = 'none';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.setAttribute('switch', '');
+    label.appendChild(input);
+    document.head.appendChild(label);
+    label.click();
+    label.remove();
+  } catch { /* unsupported */ }
+}
+
 export class SoundFX {
   constructor() {
     this.ctx = null;
@@ -8,6 +42,30 @@ export class SoundFX {
     } catch {
       this.muted = false;
     }
+    try {
+      this.hapticsOn = localStorage.getItem(HAPTICS_KEY) !== '0';
+    } catch {
+      this.hapticsOn = true;
+    }
+  }
+
+  setHaptics(on) {
+    this.hapticsOn = Boolean(on);
+    try { localStorage.setItem(HAPTICS_KEY, this.hapticsOn ? '1' : '0'); } catch { /* ignore */ }
+  }
+
+  /** Haptic feedback; independent of the sound mute so silent mode still feels the board. */
+  haptic(kind) {
+    if (!this.hapticsOn) return;
+    const h = HAPTICS[kind];
+    if (!h) return;
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try { navigator.vibrate(h.vibrate); } catch { /* ignore */ }
+      return;
+    }
+    if (!isIos || !h.ticks) return;
+    iosTick();
+    for (let i = 1; i < h.ticks; i++) setTimeout(iosTick, i * (h.gap || 100));
   }
 
   toggleMute() {
@@ -34,11 +92,7 @@ export class SoundFX {
   }
 
   play(kind, step = 1) {
-    if (kind === 'place') navigator.vibrate?.(10);
-    else if (kind === 'submit') navigator.vibrate?.([12, 22, 14]);
-    else if (kind === 'bingo') navigator.vibrate?.([14, 22, 14, 22, 24]);
-    else if (kind === 'error') navigator.vibrate?.([18, 28, 18]);
-    else if (kind === 'react') navigator.vibrate?.(8);
+    this.haptic(kind);
 
     const ctx = this._ensureCtx();
     if (!ctx) return;

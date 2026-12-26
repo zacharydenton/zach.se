@@ -215,10 +215,6 @@ export class Modals {
     this._renderSoundIcon();
     this._renderNotifyButton();
 
-    const myTurn = this._isMyTurn();
-    this.menuSwapBtn.disabled = !myTurn || this.view.bagCount < MIN_BAG_FOR_SWAP;
-    this.menuPassBtn.disabled = !myTurn;
-
     this._renderSeriesUi();
 
     this.historyList.innerHTML = '';
@@ -361,8 +357,19 @@ export class Modals {
   }
 
   async _shareGameOverImage() {
+    if (!this.view || this.view.status !== 'finished') return;
+    await this._shareBoardCard({ mode: 'gameover' });
+  }
+
+  async _shareBingoImage(move) {
+    if (!this.view || !move) return;
+    await this._shareBoardCard({ mode: 'bingo', move });
+  }
+
+  // One PNG card of the board: final scores (game over) or a just-played bingo with its tiles outlined
+  async _shareBoardCard({ mode, move = null }) {
     const view = this.view;
-    if (!view || view.status !== 'finished') return;
+    if (!view) return;
     const state = this.canonicalState?.gameId === view.gameId ? this.canonicalState : view;
     const cs = getComputedStyle(document.documentElement);
     const cv = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
@@ -399,30 +406,47 @@ export class Modals {
     const font = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif';
     ctx.textBaseline = 'middle';
 
+    const bingoWord = mode === 'bingo' ? (move?.words?.[0] || 'BINGO') : null;
+    if (mode === 'bingo') {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = cv('--muted', '#665f56');
+      ctx.font = `700 22px ${font}`;
+      ctx.fillText(`${move?.playerName || ''} · BINGO`, pad + 28, 74);
+      ctx.fillStyle = cv('--accent', '#2b6b56');
+      ctx.font = `800 ${bingoWord.length > 10 ? 34 : 42}px ${font}`;
+      ctx.fillText(bingoWord, pad + 28, 118);
+      ctx.textAlign = 'right';
+      ctx.font = `800 48px ${font}`;
+      ctx.fillText(`+${move?.score || 0}`, W - pad - 28, 100);
+    }
+
     // Left player
-    ctx.fillStyle = winner === 0 ? cv('--accent', '#2b6b56') : cv('--text', '#1f1c18');
-    ctx.font = `700 30px ${font}`;
-    ctx.textAlign = 'left';
-    ctx.fillText(p0.name, pad + 28, 78);
-    ctx.font = `800 44px ${font}`;
-    ctx.fillText(String(p0.score), pad + 28, 122);
+    if (mode !== 'bingo') {
+      ctx.fillStyle = winner === 0 ? cv('--accent', '#2b6b56') : cv('--text', '#1f1c18');
+      ctx.font = `700 30px ${font}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(p0.name, pad + 28, 78);
+      ctx.font = `800 44px ${font}`;
+      ctx.fillText(String(p0.score), pad + 28, 122);
 
-    // Center dash + lexicon
-    ctx.fillStyle = cv('--muted', '#665f56');
-    ctx.font = `600 20px ${font}`;
-    ctx.textAlign = 'center';
-    const badge = winner === null ? 'DRAW' : `${view.players[winner].name} WON`;
-    ctx.fillText(badge, W / 2, 78);
-    ctx.font = `600 18px ${font}`;
-    ctx.fillText(lexiconLabel(lexiconOf(state)), W / 2, 116);
+      // Center dash + lexicon
+      ctx.fillStyle = cv('--muted', '#665f56');
+      ctx.font = `600 20px ${font}`;
+      ctx.textAlign = 'center';
+      const badge = winner === null ? 'DRAW' : `${view.players[winner].name} WON`;
+      ctx.fillText(badge, W / 2, 78);
+      ctx.font = `600 18px ${font}`;
+      ctx.fillText(lexiconLabel(lexiconOf(state)), W / 2, 116);
 
-    // Right player
-    ctx.fillStyle = winner === 1 ? cv('--accent', '#2b6b56') : cv('--text', '#1f1c18');
-    ctx.font = `700 30px ${font}`;
-    ctx.textAlign = 'right';
-    ctx.fillText(p1.name, W - pad - 28, 78);
-    ctx.font = `800 44px ${font}`;
-    ctx.fillText(String(p1.score), W - pad - 28, 122);
+      // Right player
+      ctx.fillStyle = winner === 1 ? cv('--accent', '#2b6b56') : cv('--text', '#1f1c18');
+      ctx.font = `700 30px ${font}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(p1.name, W - pad - 28, 78);
+      ctx.font = `800 44px ${font}`;
+      ctx.fillText(String(p1.score), W - pad - 28, 122);
+    }
+    const highlight = new Set((mode === 'bingo' ? move?.placements || [] : []).map((q) => `${q.row},${q.col}`));
 
     // 15x15 Board
     const boardY = 176;
@@ -458,6 +482,11 @@ export class Modals {
           ctx.fillStyle = tileBg;
           roundRect(x, y, cellPx, cellPx, 5);
           ctx.fill();
+          if (highlight.has(`${r},${c}`)) {
+            ctx.strokeStyle = cv('--accent', '#2b6b56');
+            ctx.lineWidth = 4;
+            ctx.stroke();
+          }
           ctx.fillStyle = t.isBlank ? tileBlank : tileInk;
           ctx.font = `700 ${Math.round(cellPx * 0.56)}px ${font}`;
           ctx.textAlign = 'center';
@@ -490,7 +519,9 @@ export class Modals {
     ctx.fillStyle = cv('--muted', '#665f56');
     ctx.font = `600 22px ${font}`;
     ctx.textAlign = 'left';
-    if (bestWord) {
+    if (mode === 'bingo') {
+      ctx.fillText(`${p0.name} ${p0.score} – ${p1.score} ${p1.name} · ${lexiconLabel(lexiconOf(state))}`, pad, footY);
+    } else if (bestWord) {
       ctx.fillText(`Best play: ${bestWord.word} (+${bestWord.score})`, pad, footY);
     }
     ctx.textAlign = 'right';
@@ -502,8 +533,12 @@ export class Modals {
       this.showToast('Could not render image');
       return;
     }
-    const file = new File([blob], `scrabble-${p0.score}-${p1.score}.png`, { type: 'image/png' });
-    const text = `Scrabble: ${p0.name} ${p0.score} – ${p1.score} ${p1.name}`;
+    const file = mode === 'bingo'
+      ? new File([blob], `scrabble-bingo-${bingoWord.toLowerCase()}.png`, { type: 'image/png' })
+      : new File([blob], `scrabble-${p0.score}-${p1.score}.png`, { type: 'image/png' });
+    const text = mode === 'bingo'
+      ? `Bingo! ${bingoWord} for ${move?.score || 0} in Scrabble`
+      : `Scrabble: ${p0.name} ${p0.score} – ${p1.score} ${p1.name}`;
     try {
       if (navigator.canShare?.({ files: [file] }) && navigator.share) {
         await navigator.share({ files: [file], title: 'Scrabble', text });
@@ -521,7 +556,7 @@ export class Modals {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 3000);
-    this.showToast('Saved game card');
+    this.showToast(mode === 'bingo' ? 'Saved bingo card' : 'Saved game card');
   }
 
   _renderSeriesUi() {

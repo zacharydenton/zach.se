@@ -21,6 +21,30 @@ const ZOOM_2X = 2.0;
 const SNAP_TO_1X = 1.15;
 const EDGE_PAN_ZONE = 34;
 const EDGE_PAN_MAX_SPEED = 6.5;
+const BOARD_TOP_GAP = 2; // px between the HUD and the board at 1x
+const SNAP_PULL = 0.35; // how far the dragged tile is drawn toward the square it will land on
+const FLICK_VY = 0.9; // px/ms downward release speed that sends a placed tile back to the rack
+
+const COL_LETTERS = 'ABCDEFGHIJKLMNO';
+const PREMIUM_SPOKEN = {
+  [PREMIUM.TW]: 'triple word',
+  [PREMIUM.DW]: 'double word',
+  [PREMIUM.TL]: 'triple letter',
+  [PREMIUM.DL]: 'double letter',
+  [PREMIUM.CENTER]: 'centre star',
+};
+
+// Screen-reader name for a square, e.g. "H8, double letter, empty" or "D4, placed Q"
+function cellLabel(r, c, tile, isPending, cursorDir) {
+  const where = `${COL_LETTERS[c]}${r + 1}`;
+  if (tile) {
+    const letter = tile.isBlank ? `${tile.assignedLetter || '?'}, blank` : tile.letter;
+    return `${where}, ${isPending ? 'placed ' : ''}${letter}`;
+  }
+  const prem = PREMIUM_SPOKEN[getPremium(r, c)] || 'empty';
+  const typing = cursorDir ? `, typing ${cursorDir === 'H' ? 'across' : 'down'}` : '';
+  return `${where}, ${prem}${prem === 'empty' ? '' : ', empty'}${typing}`;
+}
 
 // Render a tile face as text nodes only (never HTML) so state from the network can't inject markup.
 function setTileFace(el, letter, pts, ptsClass) {
@@ -68,6 +92,7 @@ export class BoardUI {
     onRackReorder,
     onTileSound,
     onInspectCell,
+    onHaptic,
   }) {
     this.viewportEl = viewportEl;
     this.canvasEl = canvasEl;
@@ -82,6 +107,7 @@ export class BoardUI {
     this.onRackReorder = onRackReorder;
     this.onTileSound = onTileSound;
     this.onInspectCell = onInspectCell;
+    this.onHaptic = onHaptic || null;
 
     // View state
     this.board = null;
@@ -271,7 +297,8 @@ export class BoardUI {
     }
 
     if (scaled + marginTop + marginBottom <= vh) {
-      this.ty = (vh - scaled) / 2;
+      // Pin the board to the top of the stage at 1x so the free band sits below it, near the thumb
+      this.ty = Math.min((vh - scaled) / 2, BOARD_TOP_GAP);
     } else {
       const minTy = vh - scaled - marginBottom;
       const maxTy = marginTop;
@@ -549,6 +576,11 @@ export class BoardUI {
           cell.dataset.cursorArrow = this.cursor.dir === 'H' ? '→' : '↓';
         } else {
           delete cell.dataset.cursorArrow;
+        }
+        const a11y = cellLabel(r, c, tile, Boolean(pendingTile), isCursor ? this.cursor.dir : null);
+        if (cell.dataset.a11y !== a11y) {
+          cell.dataset.a11y = a11y;
+          cell.setAttribute('aria-label', a11y);
         }
 
         if (!tile) {
@@ -844,7 +876,7 @@ export class BoardUI {
     e.preventDefault();
     try { this.rackEl.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
     tileEl.classList.add('pressed');
-    navigator.vibrate?.(6);
+    this.onHaptic?.('snap');
 
     const rect = tileEl.getBoundingClientRect();
     this._beginPotentialDrag({
@@ -984,10 +1016,17 @@ export class BoardUI {
         this._hideLoupe();
       }
 
-      // Position ghost 1:1 on GPU compositor
+      // Position ghost on GPU compositor, pulled gently toward the target cell (magnetic snap)
+      let sx = gx;
+      let sy = gy;
+      if (isValidCell) {
+        const cr = this.cellEls[cell.row][cell.col].getBoundingClientRect();
+        sx += (cr.left + cr.width / 2 - gx) * SNAP_PULL;
+        sy += (cr.top + cr.height / 2 - gy) * SNAP_PULL;
+      }
       const scale = isValidCell ? 1.02 : 1.06;
       this.ghostEl.classList.toggle('over-valid', isValidCell);
-      this.ghostEl.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(${scale})`;
+      this.ghostEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) scale(${scale})`;
 
       // Live rack reordering while dragging horizontally inside rack area
       if (d.source === 'rack' && !cell) {
@@ -1017,7 +1056,7 @@ export class BoardUI {
 
     this.hoverPreview = { row, col, el: prevEl };
     if (this.drag) this.drag.hoverCell = { row, col };
-    navigator.vibrate?.(4);
+    this.onHaptic?.('snap');
   }
 
   _clearHoverPreview() {
@@ -1063,8 +1102,13 @@ export class BoardUI {
     // 2. Active/potential tile drag
     if (this.drag && this.drag.pointerId === e.pointerId) {
       e.preventDefault();
-      this.drag.curX = e.clientX;
-      this.drag.curY = e.clientY;
+      const d = this.drag;
+      const now = performance.now();
+      const dt = Math.max(1, now - (d.lastMoveAt || now - 16));
+      d.vy = 0.65 * ((e.clientY - d.curY) / dt) + 0.35 * (d.vy || 0);
+      d.lastMoveAt = now;
+      d.curX = e.clientX;
+      d.curY = e.clientY;
       if (!this.drag.active && Math.hypot(e.clientX - this.drag.startX, e.clientY - this.drag.startY) > 4) {
         this._activateDrag(this.drag);
       }
@@ -1256,6 +1300,17 @@ export class BoardUI {
     this._hideLoupe();
     const rackRect = this.rackEl.getBoundingClientRect();
     const droppedOnRack = clientY >= rackRect.top - 28;
+
+    // 0. A placed tile flicked downward goes back to the rack, wherever it is released
+    const flicked = drag.source === 'board' &&
+      (drag.vy || 0) > FLICK_VY &&
+      performance.now() - (drag.lastMoveAt || 0) < 90 &&
+      clientY - drag.startY > 24;
+    if (flicked) {
+      this._hideGhostImmediate();
+      this._removePendingTile(drag.fromRow, drag.fromCol);
+      return;
+    }
 
     // 1. Valid board cell drop (including drop-to-swap onto another pending tile)
     if (targetCell) {
@@ -1515,6 +1570,15 @@ export class BoardUI {
     }
   }
 
+  /** Take back the most recently placed tile; the typing cursor returns to its square. */
+  undoLastPending() {
+    const last = this.pending[this.pending.length - 1];
+    if (!last) return false;
+    if (this.cursor) this.cursor = { row: last.row, col: last.col, dir: this.cursor.dir };
+    this._removePendingTile(last.row, last.col);
+    return true;
+  }
+
   _removePendingTile(row, col, dropClientX = null) {
     const idx = this.pending.findIndex((p) => p.row === row && p.col === col);
     if (idx === -1) return;
@@ -1537,9 +1601,7 @@ export class BoardUI {
 
     if (e.key === 'Backspace' && this.pending.length > 0) {
       e.preventDefault();
-      const last = this.pending[this.pending.length - 1];
-      this.cursor = { row: last.row, col: last.col, dir: this.cursor?.dir || 'H' };
-      this._removePendingTile(last.row, last.col);
+      this.undoLastPending();
       return;
     }
 

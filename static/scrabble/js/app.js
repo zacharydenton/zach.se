@@ -12,6 +12,7 @@ import { validateGameState } from './state-schema.js';
 import { mixin } from './app/util.js';
 import { gameKey, loadGames, saveGame, removeGame, LOCAL_ROLES } from './games-store.js';
 import { SoundFX } from './app/sound.js';
+import { MIN_BAG_FOR_SWAP } from './constants.js';
 import { archiveGame } from './archive.js';
 import { lexiconOf, getPreferredLexicon } from './lexicons.js';
 import { PushUi } from './app/push-ui.js';
@@ -91,6 +92,7 @@ class ScrabbleApp {
         this.lastHiddenAt = Date.now();
         return;
       }
+      this._applyDynamicType();
       this._refreshRemoteGames();
       // If returning to an open online room after >5s away, pull fresh state in case a frame was missed
       if (this.roomId && !this.isLocalGame && this.lastHiddenAt && Date.now() - this.lastHiddenAt > 5000) {
@@ -133,6 +135,8 @@ class ScrabbleApp {
     this._renderDailyCard();
     this._renderStudyCard();
     this._renderHistoryLink();
+    this._bindDeviceSettings();
+    this._applyDynamicType();
     this._updateBadge();
     this._updateLobbyStatus();
     this._refreshRemoteGames({ force: true });
@@ -160,6 +164,59 @@ class ScrabbleApp {
     }
   }
 
+  // Per-device settings: haptics on/off and which hand holds the phone (mirrors the dock)
+  _bindDeviceSettings() {
+    const hapticBtns = [...document.querySelectorAll('.seg-btn[data-haptics]')];
+    const handBtns = [...document.querySelectorAll('.seg-btn[data-hand]')];
+    const paint = () => {
+      const hand = document.documentElement.dataset.hand === 'left' ? 'left' : 'right';
+      for (const b of hapticBtns) {
+        const on = (b.dataset.haptics === 'on') === this.sound.hapticsOn;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', String(on));
+      }
+      for (const b of handBtns) {
+        const on = b.dataset.hand === hand;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', String(on));
+      }
+    };
+    for (const b of hapticBtns) {
+      b.addEventListener('click', () => {
+        this.sound.setHaptics(b.dataset.haptics === 'on');
+        this.sound.haptic('place');
+        paint();
+      });
+    }
+    for (const b of handBtns) {
+      b.addEventListener('click', () => {
+        const left = b.dataset.hand === 'left';
+        if (left) document.documentElement.dataset.hand = 'left';
+        else delete document.documentElement.dataset.hand;
+        try { localStorage.setItem('zach_scrabble_hand', left ? 'left' : 'right'); } catch { /* ignore */ }
+        paint();
+      });
+    }
+    paint();
+  }
+
+  // iOS Dynamic Type: the system body font grows with the user's text-size setting (17px by default).
+  // Text-heavy UI (sheets, toasts, chips, the action bar) is scaled to match; the board grid is not.
+  _applyDynamicType() {
+    try {
+      if (!window.CSS?.supports?.('font', '-apple-system-body')) return;
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;font:-apple-system-body';
+      probe.textContent = 'A';
+      document.body.appendChild(probe);
+      const px = parseFloat(getComputedStyle(probe).fontSize);
+      probe.remove();
+      if (!Number.isFinite(px) || px <= 0) return;
+      const scale = Math.min(1.35, Math.max(1, px / 17));
+      document.documentElement.style.setProperty('--type-scale', scale.toFixed(3));
+    } catch { /* ignore */ }
+  }
+
   // Alias for backwards compatibility with inspection tools
   get rtc() {
     return this.room;
@@ -179,17 +236,26 @@ class ScrabbleApp {
     this.hudP1Name = document.getElementById('hud-p1-name');
     this.hudP0Score = document.getElementById('hud-p0-score');
     this.hudP1Score = document.getElementById('hud-p1-score');
-    this.hudBagBtn = document.getElementById('hud-bag-btn');
-    this.hudBagCount = document.getElementById('hud-bag-count');
     this.callBtn = document.getElementById('call-btn');
+    this.callBtnLabel = document.getElementById('call-btn-label');
     this.menuBtn = document.getElementById('menu-btn');
-    this.dockMenuBtn = document.getElementById('btn-dock-menu');
+
+    // Context action bar above the rack: idle (Swap/Pass/Hint), placing (Undo/Clear/Play), waiting, finished
+    this.actionBar = document.getElementById('action-bar');
+    this.btnSwap = document.getElementById('btn-swap');
+    this.btnPass = document.getElementById('btn-pass');
+    this.btnUndo = document.getElementById('btn-undo');
+    this.btnNudge = document.getElementById('btn-nudge');
+    this.btnResults = document.getElementById('btn-results');
+    this.actionStatus = document.getElementById('action-status');
+    this.actionIdleNote = document.getElementById('action-idle-note');
 
     // Last-move async replay chip & 1-tap play reactions
     this.lastMoveChip = document.getElementById('last-move-chip');
     this.lastMoveBtn = document.getElementById('last-move-btn');
     this.lastMoveReactions = document.getElementById('last-move-reactions');
     this.lastMoveReactBtns = [...document.querySelectorAll('#last-move-reactions .react-btn')];
+    this.lastMoveShare = document.getElementById('last-move-share');
 
     // Call UI
     this.incomingCallPill = document.getElementById('incoming-call-pill');
@@ -213,7 +279,6 @@ class ScrabbleApp {
     this.challengeWordEl = document.getElementById('challenge-word');
     this.acceptEndBtn = document.getElementById('accept-end-btn');
 
-    this.movePill = document.getElementById('move-pill');
     this.btnRecall = document.getElementById('btn-recall');
     this.btnPlay = document.getElementById('btn-play');
     this.btnShuffle = document.getElementById('btn-shuffle');
@@ -297,8 +362,6 @@ class ScrabbleApp {
     this.dailySub = document.getElementById('daily-sub');
     this.puzzleModal = document.getElementById('puzzle-modal');
     this.puzzleBody = document.getElementById('puzzle-body');
-    this.menuSwapBtn = document.getElementById('menu-swap-btn');
-    this.menuPassBtn = document.getElementById('menu-pass-btn');
     this.shareInGameBtn = document.getElementById('share-in-game-btn');
     this.menuHiscoresBtn = document.getElementById('menu-hiscores-btn');
     this.menuPingBtn = document.getElementById('menu-ping-btn');
@@ -404,8 +467,12 @@ class ScrabbleApp {
       this.menuModal.classList.add('hidden');
       this._openTracker();
     });
-    this.hudBagBtn?.addEventListener('click', () => this._openTracker());
-    this.dockMenuBtn?.addEventListener('click', () => this._openMenuModal());
+    this.lastMoveShare?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const move = this._bingoShareMove;
+      this._hideLastMoveChip();
+      if (move) this._shareBingoImage(move);
+    });
     this.lastMoveBtn?.addEventListener('click', () => {
       const lm = this.view?.lastMove;
       this._hideLastMoveChip();
@@ -448,14 +515,31 @@ class ScrabbleApp {
 
     this.btnPlay.addEventListener('click', () => this._submitPlay());
 
-    this.menuSwapBtn.addEventListener('click', () => {
-      this.menuModal.classList.add('hidden');
-      this._openSwapModal();
+    this.btnSwap.addEventListener('click', () => {
+      if (this._isMyTurn()) this._openSwapModal();
     });
 
-    this.menuPassBtn.addEventListener('click', () => {
-      this.menuModal.classList.add('hidden');
-      if (this._isMyTurn()) this._applyLocalAction('ACTION_PASS', {});
+    // Pass is one tap from the rack, so it asks once more before giving the turn away
+    this.btnPass.addEventListener('click', () => {
+      if (!this._isMyTurn()) return;
+      if (!this._passArmed) {
+        this._passArmed = true;
+        this.btnPass.classList.add('confirm');
+        this.btnPass.querySelector('span').textContent = 'Tap to pass';
+        clearTimeout(this._passArmTimer);
+        this._passArmTimer = setTimeout(() => this._resetPassConfirm(), 2600);
+        return;
+      }
+      this._resetPassConfirm();
+      this._applyLocalAction('ACTION_PASS', {});
+    });
+
+    this.btnUndo.addEventListener('click', () => this.boardUI.undoLastPending());
+    this.btnNudge.addEventListener('click', () => this._pingCurrentOpponent('nudge', this.btnNudge));
+    this.btnResults.addEventListener('click', () => {
+      if (!this.view || this.view.status !== 'finished') return;
+      this.gameoverDismissedForGameId = null;
+      this._showGameOverModal(this.view);
     });
 
     this.swapCancelBtn.addEventListener('click', () => this.swapModal.classList.add('hidden'));
@@ -468,6 +552,7 @@ class ScrabbleApp {
     this.acceptEndBtn.addEventListener('click', () => this._applyLocalAction('ACTION_ACCEPT_END', {}));
 
     this.callBtn.addEventListener('click', () => {
+      this.menuModal.classList.add('hidden');
       if (!this.call) return;
       if (this.call.state === 'idle') {
         if (this.room?.state !== 'connected') {
@@ -635,6 +720,7 @@ class ScrabbleApp {
       onPendingChange: (pending) => this._updateMovePill(pending),
       onRequestBlankLetter: (_tile, callbacks) => this._openBlankModal(callbacks),
       onTileSound: (kind, step) => this.sound.play(kind, step),
+      onHaptic: (kind) => this.sound.haptic(kind),
       onInspectCell: (r, c) => this._inspectBoardCell(r, c),
     });
 
@@ -720,6 +806,7 @@ class ScrabbleApp {
   _renderCallState(st) {
     const oppName = this.view ? this.view.players[1 - this.view.myIndex]?.name : 'Opponent';
     this.callBtn.classList.toggle('in-call', st !== 'idle');
+    if (this.callBtnLabel) this.callBtnLabel.textContent = st === 'idle' ? 'Video call' : 'End call';
     this._renderPresenceUi();
 
     this.incomingCallPill.classList.toggle('hidden', st !== 'incoming');
@@ -825,9 +912,6 @@ class ScrabbleApp {
     this.menuPingBtn?.classList.toggle('hidden', hideOnline);
     this.notifyToggleBtn?.classList.toggle('hidden', hideOnline);
     this.gameoverPingBtn?.classList.toggle('hidden', hideOnline);
-    const isPuzzle = this.localKind === 'puzzle';
-    this.menuSwapBtn?.classList.toggle('hidden', isPuzzle);
-    this.menuPassBtn?.classList.toggle('hidden', isPuzzle);
   }
 
   _openNotificationTarget(rawUrl, { kind = null } = {}) {
@@ -1256,7 +1340,6 @@ class ScrabbleApp {
     this.hudP1.classList.toggle('active-turn', playing && view.turn === 1);
     this.hudP0.classList.toggle('waiting-turn', playing && view.turn !== 0);
     this.hudP1.classList.toggle('waiting-turn', playing && view.turn !== 1);
-    this._renderHudBagChip(view);
     this._renderPresenceUi();
 
     this.boardUI.setGameState(view);
@@ -1274,13 +1357,17 @@ class ScrabbleApp {
     }
 
     this._updateChallengePill();
-    this._updateMovePill(this.boardUI.getPendingPlacements());
     this._updateHintButton();
+    this._updateMovePill(this.boardUI.getPendingPlacements());
 
     if (shouldAnimateMove && view.status === 'playing' && view.lastMove && view.lastMove.playerIndex !== view.myIndex && this.localKind !== 'passplay') {
       this._showLastMoveChip(view);
     } else if (isFreshUpdate && view.lastMove?.playerIndex === view.myIndex) {
-      this._hideLastMoveChip();
+      if (view.lastMove.type === 'play' && view.lastMove.isBingo && this.localKind !== 'passplay' && this.localKind !== 'puzzle') {
+        this._showBingoChip(view.lastMove);
+      } else {
+        this._hideLastMoveChip();
+      }
     }
 
     if (isNewTurnForMe) {
@@ -1344,26 +1431,59 @@ class ScrabbleApp {
   _updateMovePill(pending) {
     this._syncPlacingActivity?.(pending.length);
     if (pending.length > 0) this._hideLastMoveChip();
-    if (!this.view || pending.length === 0) {
-      this.movePill.classList.add('hidden');
+    this._renderActionBar(pending);
+  }
+
+  _resetPassConfirm() {
+    clearTimeout(this._passArmTimer);
+    this._passArmTimer = null;
+    this._passArmed = false;
+    this.btnPass?.classList.remove('confirm');
+    const label = this.btnPass?.querySelector('span');
+    if (label) label.textContent = 'Pass';
+  }
+
+  // The bar under the board always shows what you can do right now, so nothing is hidden in a menu
+  _renderActionBar(pending = this.boardUI?.getPendingPlacements?.() || []) {
+    const bar = this.actionBar;
+    if (!bar) return;
+    const view = this.view;
+    const myTurn = Boolean(view) && this._isMyTurn();
+    let state = 'waiting';
+    if (view?.status === 'finished') state = 'finished';
+    else if (view && pending.length > 0) state = 'placing';
+    else if (view && myTurn && !view.pendingEndGame) state = 'idle';
+    if (bar.dataset.state !== state) {
+      bar.dataset.state = state;
+      this._resetPassConfirm();
+    }
+    if (!view) {
+      this.actionStatus.textContent = '';
+      this.btnNudge.classList.add('hidden');
       this.btnPlay.disabled = true;
       return;
     }
 
-    this.movePill.classList.remove('hidden');
-    this.btnPlay.disabled = !this._isMyTurn();
-  }
+    this.btnPlay.disabled = state !== 'placing' || !myTurn || view.pendingEndGame;
 
-  _renderHudBagChip(view) {
-    if (!this.hudBagBtn || !this.hudBagCount) return;
-    const show = Boolean(view && this.localKind !== 'puzzle');
-    this.hudBagBtn.classList.toggle('hidden', !show);
-    if (!show) return;
-    const n = view.bagCount ?? 0;
-    this.hudBagCount.textContent = String(n);
-    this.hudBagBtn.classList.toggle('low', n > 0 && n < 7);
-    this.hudBagBtn.classList.toggle('empty', n === 0);
-    this.hudBagBtn.setAttribute('aria-label', `${n} tiles left in bag — open tile tracker`);
+    const isPuzzle = this.localKind === 'puzzle';
+    this.btnSwap.classList.toggle('hidden', isPuzzle);
+    this.btnPass.classList.toggle('hidden', isPuzzle);
+    this.actionIdleNote.classList.toggle('hidden', !isPuzzle);
+    if (isPuzzle) this.actionIdleNote.textContent = 'Find the best play';
+    const swapBlocked = (view.bagCount ?? 0) < MIN_BAG_FOR_SWAP;
+    this.btnSwap.disabled = swapBlocked;
+    this.btnSwap.title = swapBlocked ? `Swapping needs ${MIN_BAG_FOR_SWAP} or more tiles in the bag` : 'Swap tiles';
+
+    if (state === 'waiting') {
+      const opp = view.players[1 - view.myIndex]?.name || 'your opponent';
+      let text;
+      if (view.pendingEndGame) text = myTurn ? 'Accept or challenge the last play' : `Waiting for ${opp} to accept`;
+      else if (this.isAiGame) text = `${opp} is thinking…`;
+      else text = `Waiting for ${opp}`;
+      this.actionStatus.textContent = text;
+      this.btnNudge.classList.toggle('hidden', this.isLocalGame || myTurn);
+    }
   }
 
   _checkAndMarkUnseenOpponentMove(view) {
@@ -1404,11 +1524,28 @@ class ScrabbleApp {
       return;
     }
     this.lastMoveBtn.textContent = label;
+    this.lastMoveShare?.classList.add('hidden');
+    this.lastMoveChip.classList.remove('is-bingo');
+    this._bingoShareMove = null;
     const canReact = Boolean(!this.isLocalGame && this.roomId && lm.type === 'play');
     this.lastMoveReactions?.classList.toggle('hidden', !canReact);
     this.lastMoveChip.classList.remove('hidden');
     clearTimeout(this._lastMoveChipTimer);
     this._lastMoveChipTimer = setTimeout(() => this._hideLastMoveChip(), canReact ? 7000 : 5000);
+  }
+
+  _showBingoChip(lm) {
+    if (!this.lastMoveChip || !this.lastMoveBtn) return;
+    if (!this.challengePill.classList.contains('hidden') || !this.incomingCallPill.classList.contains('hidden')) return;
+    const word = Array.isArray(lm.words) && lm.words[0] ? lm.words[0] : 'Bingo';
+    this.lastMoveBtn.textContent = `Bingo! ${word} +${lm.score || 0}`;
+    this.lastMoveReactions?.classList.add('hidden');
+    this.lastMoveShare?.classList.remove('hidden');
+    this._bingoShareMove = lm;
+    this.lastMoveChip.classList.add('is-bingo');
+    this.lastMoveChip.classList.remove('hidden');
+    clearTimeout(this._lastMoveChipTimer);
+    this._lastMoveChipTimer = setTimeout(() => this._hideLastMoveChip(), 9000);
   }
 
   _hideLastMoveChip() {
