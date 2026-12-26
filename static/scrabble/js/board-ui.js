@@ -16,8 +16,8 @@ const PREMIUM_LABELS = {
 };
 
 const MIN_SCALE = 1;
-const MAX_SCALE = 2.6;
-const ZOOM_2X = 2.0;
+const MAX_SCALE = 1.85;
+const ZOOM_2X = 1.65;
 const SNAP_TO_1X = 1.15;
 const EDGE_PAN_ZONE = 34;
 const EDGE_PAN_MAX_SPEED = 6.5;

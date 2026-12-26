@@ -588,7 +588,7 @@ test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out',
   ui.resetZoom(false);
   down(201, 130, 180, true); down(202, 230, 180, false);
   move(201, 80, 180); move(202, 280, 180);
-  assert.equal(ui.scale, 2);
+  assert.equal(ui.scale, 1.85);
   up(201, 80, 180);
   assert.ok(ui.pan && ui.pan.pointerId === 202, 'remaining finger pans after a pinch');
   const txBefore = ui.tx;
