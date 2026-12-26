@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='clay'||t==='slate')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;if(localStorage.getItem('zach_scrabble_hand')==='left')document.documentElement.dataset.hand='left';var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='clay'?'#181513':t==='slate'?'#151618':'#171614'):(t==='clay'?'#faf7f2':t==='slate'?'#f7f7f4':'#faf8f4');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=58">
+  <link rel="stylesheet" href="css/style.css?v=59">
 </head>
 <body>
   <!-- Solid fixed strip at the top edge: iOS 26 hides its scroll-edge top gradient only when a
@@ -569,6 +569,11 @@
           <button type="button" class="seg-btn active" role="radio" data-haptics="on" aria-checked="true">On</button>
           <button type="button" class="seg-btn" role="radio" data-haptics="off" aria-checked="false">Off</button>
         </div>
+        <div class="settings-label">Drag magnifier</div>
+        <div class="segmented" role="radiogroup" aria-label="Drag magnifier loupe">
+          <button type="button" class="seg-btn active" role="radio" data-loupe="off" aria-checked="true">Off</button>
+          <button type="button" class="seg-btn" role="radio" data-loupe="on" aria-checked="false">On</button>
+        </div>
         <div class="settings-label">Controls</div>
         <div class="segmented" role="radiogroup" aria-label="Which hand holds the phone">
           <button type="button" class="seg-btn active" role="radio" data-hand="right" aria-checked="true" title="Play button on the right">Right-handed</button>
@@ -724,6 +729,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=58"></script>
+  <script type="module" src="js/app.js?v=59"></script>
 </body>
 </html>

@@ -165,14 +165,23 @@ class ScrabbleApp {
     }
   }
 
-  // Per-device settings: haptics on/off and which hand holds the phone (mirrors the dock)
+  // Per-device settings: haptics, drag magnifier loupe (off by default), and hand preference
   _bindDeviceSettings() {
     const hapticBtns = [...document.querySelectorAll('.seg-btn[data-haptics]')];
+    const loupeBtns = [...document.querySelectorAll('.seg-btn[data-loupe]')];
     const handBtns = [...document.querySelectorAll('.seg-btn[data-hand]')];
+    let loupeOn = false;
+    try { loupeOn = localStorage.getItem('zach_scrabble_loupe') === '1'; } catch { /* ignore */ }
+    this.boardUI?.setLoupeEnabled(loupeOn);
     const paint = () => {
       const hand = document.documentElement.dataset.hand === 'left' ? 'left' : 'right';
       for (const b of hapticBtns) {
         const on = (b.dataset.haptics === 'on') === this.sound.hapticsOn;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', String(on));
+      }
+      for (const b of loupeBtns) {
+        const on = (b.dataset.loupe === 'on') === loupeOn;
         b.classList.toggle('active', on);
         b.setAttribute('aria-checked', String(on));
       }
@@ -186,6 +195,14 @@ class ScrabbleApp {
       b.addEventListener('click', () => {
         this.sound.setHaptics(b.dataset.haptics === 'on');
         this.sound.haptic('place');
+        paint();
+      });
+    }
+    for (const b of loupeBtns) {
+      b.addEventListener('click', () => {
+        loupeOn = b.dataset.loupe === 'on';
+        this.boardUI?.setLoupeEnabled(loupeOn);
+        try { localStorage.setItem('zach_scrabble_loupe', loupeOn ? '1' : '0'); } catch { /* ignore */ }
         paint();
       });
     }

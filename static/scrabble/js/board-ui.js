@@ -100,6 +100,7 @@ export class BoardUI {
     this.rackEl = rackEl;
     this.ghostEl = ghostEl;
     this.loupeEl = loupeEl || null;
+    this.loupeEnabled = false;
     this.zoomToggleBtn = zoomToggleBtn;
 
     this.onPendingChange = onPendingChange;
@@ -144,6 +145,11 @@ export class BoardUI {
     this._buildLoupe();
     this._bindEvents();
     this._setupResizeObserver();
+  }
+
+  setLoupeEnabled(on) {
+    this.loupeEnabled = Boolean(on);
+    if (!this.loupeEnabled) this._hideLoupe();
   }
 
   _buildLoupe() {
@@ -1080,8 +1086,8 @@ export class BoardUI {
         this._clearHoverPreview();
       }
 
-      // Floating 3x3 precision magnifier loupe when touch-dragging on a 1x board
-      if (this.loupeEl && d.isTouch && this.scale < 1.35 && cell) {
+      // Floating 3x3 precision magnifier loupe when touch-dragging on a 1x board (off by default)
+      if (this.loupeEnabled && this.loupeEl && d.isTouch && this.scale < 1.35 && cell) {
         this._updateLoupe(cell.row, cell.col, gx, gy, d.tile, isValidCell);
       } else {
         this._hideLoupe();
