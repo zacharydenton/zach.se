@@ -207,17 +207,13 @@ try {
   await R.p.click('#ai-open-btn'); await R.p.click('.btn-ai[data-ai="easy"]');
   await R.p.waitForFunction(() => window.__st());
   await R.p.waitForFunction(() => window.__scrabbleApp.view?.turn === window.__scrabbleApp.view?.myIndex, null, { timeout: 15000 });
-  const bar = await app(R.p, () => ({
-    state: document.getElementById('action-bar').dataset.state,
-    visible: [...document.querySelectorAll('#action-bar button')].filter((b) => b.offsetParent).map((b) => b.id),
-    dock: document.querySelectorAll('.dock-row button').length,
-    hud: [...document.querySelectorAll('.hud-actions button')].filter((b) => b.offsetParent).map((b) => b.id),
-  }));
-  ok('H1 my turn vs AI: action bar shows Swap, Pass, Hint; dock is shuffle + rack; top bar is just the menu',
-    bar.state === 'idle' && ['btn-swap', 'btn-pass', 'btn-hint'].every((id) => bar.visible.includes(id)) && bar.dock === 1 &&
-      JSON.stringify(bar.hud) === '["menu-btn"]', JSON.stringify(bar));
+  await R.p.click('#menu-btn');
+  const hud = await app(R.p, () => [...document.querySelectorAll('.hud-actions button')].filter((b) => b.offsetParent).map((b) => b.id));
+  ok('H1 hint in the menu on my turn vs AI; clean single-row dock; top bar is just the menu',
+    await R.p.isVisible('#btn-hint') && (await R.p.$$('.dock-row button')).length === 1 && JSON.stringify(hud) === '["menu-btn"]', JSON.stringify(hud));
   await R.p.click('#btn-hint');
   await R.p.waitForFunction(() => /Best play: \d+ pts/.test(document.getElementById('toast').textContent), null, { timeout: 10000 });
+  await R.p.click('#menu-btn');
   await R.p.click('#btn-hint');
   await R.p.waitForFunction(() => /(row|column) /.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
   ok('H2 hint gives score then location', true, await R.p.textContent('#toast'));
@@ -474,11 +470,10 @@ try {
     await mover.c.setOffline(false);
     await mover.p.waitForFunction((id) => !JSON.parse(localStorage.getItem('zach_scrabble_games_v1')).games[`room:${id}`].outbox, r1, { timeout: 15000 });
     // Seat-bound rooms (v57+) only answer a seat holder: ask as the mover, with their stored seat token
-    const seat = await app(mover.p, (id) => {
-      const idx = window.__scrabbleApp.myIndex;
-      return { idx, token: JSON.parse(localStorage.getItem('zach_scrabble_seat_tokens_v1') || '{}')[`${id}:${idx}`] || '' };
-    }, r1);
-    const serverSeq = await (await fetch(`${WORKER === 'prod' ? 'https://zach-scrabble-push.rapid-paper-2f00.workers.dev' : WORKER}/room/${r1}/state?player=${seat.idx}`, { headers: { 'X-Seat-Token': seat.token } })).json().then((d) => (d.playerView || d.gameState).seq);
+    const token = await app(mover.p, ([id, idx]) => (
+      JSON.parse(localStorage.getItem('zach_scrabble_seat_tokens_v1') || '{}')[`${id}:${idx}`] || ''
+    ), [r1, r1Turn]);
+    const serverSeq = await (await fetch(`${WORKER === 'prod' ? 'https://zach-scrabble-push.rapid-paper-2f00.workers.dev' : WORKER}/room/${r1}/state?player=${r1Turn}`, { headers: { 'X-Seat-Token': token } })).json().then((d) => (d.playerView || d.gameState).seq);
     ok('N2 offline move queued, then sent from the lobby', queued === 1 && serverSeq === played.seq, `queued=${queued} server=${serverSeq} local=${played.seq}`);
 
     await refresh(waiter);

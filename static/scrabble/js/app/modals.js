@@ -212,6 +212,18 @@ export class Modals {
       : (localLabels[this.localKind] || this.roomId || '----');
     this.infoBagCount.querySelector('.row-note').textContent = `${this.view.bagCount} in the bag`;
     this.infoLexicon.textContent = lexiconLabel(lexiconOf(this.view));
+    const myTurn = this._isMyTurn();
+    const isPuzzle = this.localKind === 'puzzle';
+    if (this.menuSwapBtn) {
+      const swapBlocked = !myTurn || (this.view.bagCount ?? 0) < MIN_BAG_FOR_SWAP;
+      this.menuSwapBtn.classList.toggle('hidden', isPuzzle);
+      this.menuSwapBtn.disabled = swapBlocked;
+    }
+    if (this.menuPassBtn) {
+      this.menuPassBtn.classList.toggle('hidden', isPuzzle);
+      this.menuPassBtn.disabled = !myTurn;
+    }
+    this.menuResultsBtn?.classList.toggle('hidden', this.view.status !== 'finished');
     this._renderSoundIcon();
     this._renderNotifyButton();
 

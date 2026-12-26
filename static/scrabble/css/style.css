@@ -2013,6 +2013,24 @@ button:focus-visible {
 }
 
 /* ==================== FLOATING CONTROLS ==================== */
+.move-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--float-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 4px 16px var(--shadow-md);
+  z-index: 16;
+}
+
 .pill-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -3342,109 +3360,6 @@ button.bag-chip::after { content: ' ›'; }
   }
 }
 
-/* ==================== CONTEXT ACTION BAR (above the rack) ==================== */
-.action-bar {
-  max-width: 460px;
-  margin: 0 auto 8px;
-  height: 44px;
-  display: flex;
-  align-items: center;
-  zoom: var(--type-scale, 1);
-}
-
-.action-group {
-  display: none;
-  width: 100%;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.action-bar[data-state="idle"] .action-group[data-group="idle"],
-.action-bar[data-state="placing"] .action-group[data-group="placing"],
-.action-bar[data-state="waiting"] .action-group[data-group="waiting"],
-.action-bar[data-state="finished"] .action-group[data-group="finished"] {
-  display: flex;
-  animation: actionIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes actionIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
-
-.action-btn {
-  flex: 1 1 0;
-  max-width: 150px;
-  min-width: 0;
-  height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border-strong);
-  background: var(--card);
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-size: 15px;
-  font-weight: 650;
-  white-space: nowrap;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: transform 0.1s ease, background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.action-btn:active:not(:disabled) {
-  transform: scale(0.96);
-  background: var(--surface);
-}
-
-.action-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.action-btn.primary {
-  flex-grow: 1.6;
-  max-width: 200px;
-  background: var(--accent-bg);
-  border-color: var(--accent-bg);
-  color: var(--accent-ink);
-  font-weight: 750;
-}
-
-.action-btn.primary:disabled {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  color: var(--muted);
-  opacity: 1;
-}
-
-.action-btn.confirm {
-  background: var(--danger-soft);
-  border-color: var(--danger-border);
-  color: var(--danger);
-}
-
-.action-status {
-  flex: 1 1 auto;
-  min-width: 0;
-  text-align: center;
-  color: var(--muted);
-  font-family: var(--font-sans);
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.action-group[data-group="waiting"] .action-btn {
-  flex: 0 0 auto;
-}
-
 /* My own bingo: the chip offers a share card */
 .last-move-chip.is-bingo {
   border-color: var(--accent);
@@ -3475,7 +3390,7 @@ button.bag-chip::after { content: ' ›'; }
 
 /* Left-handed: shuffle and Play move to the left thumb, zoom to the left edge */
 :root[data-hand="left"] .dock-row,
-:root[data-hand="left"] .action-group {
+:root[data-hand="left"] .move-pill {
   flex-direction: row-reverse;
 }
 
@@ -3488,12 +3403,12 @@ button.bag-chip::after { content: ' ›'; }
 .modal-sheet > *,
 .toast,
 .last-move-chip,
+.move-pill,
 .challenge-pill {
   zoom: var(--type-scale, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .action-bar .action-group,
   .next-turn-pill,
   .player-clock.critical {
     animation: none !important;

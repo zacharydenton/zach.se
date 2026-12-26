@@ -13,7 +13,6 @@ import { validateGameState, validatePlayerView } from './state-schema.js';
 import { mixin } from './app/util.js';
 import { gameKey, loadGames, saveGame, removeGame, sortGames, myIndexOf, LOCAL_ROLES } from './games-store.js';
 import { SoundFX } from './app/sound.js';
-import { MIN_BAG_FOR_SWAP } from './constants.js';
 import { archiveGame } from './archive.js';
 import { lexiconOf, getPreferredLexicon } from './lexicons.js';
 import { PushUi } from './app/push-ui.js';
@@ -262,16 +261,6 @@ class ScrabbleApp {
     this.callBtnLabel = document.getElementById('call-btn-label');
     this.menuBtn = document.getElementById('menu-btn');
 
-    // Context action bar above the rack: idle (Swap/Pass/Hint), placing (Undo/Clear/Play), waiting, finished
-    this.actionBar = document.getElementById('action-bar');
-    this.btnSwap = document.getElementById('btn-swap');
-    this.btnPass = document.getElementById('btn-pass');
-    this.btnUndo = document.getElementById('btn-undo');
-    this.btnNudge = document.getElementById('btn-nudge');
-    this.btnResults = document.getElementById('btn-results');
-    this.actionStatus = document.getElementById('action-status');
-    this.actionIdleNote = document.getElementById('action-idle-note');
-
     // Last-move async replay chip & 1-tap play reactions
     this.lastMoveChip = document.getElementById('last-move-chip');
     this.lastMoveBtn = document.getElementById('last-move-btn');
@@ -304,10 +293,15 @@ class ScrabbleApp {
     this.challengeWordEl = document.getElementById('challenge-word');
     this.acceptEndBtn = document.getElementById('accept-end-btn');
 
+    this.movePill = document.getElementById('move-pill');
+    this.btnUndo = document.getElementById('btn-undo');
     this.btnRecall = document.getElementById('btn-recall');
     this.btnPlay = document.getElementById('btn-play');
     this.btnShuffle = document.getElementById('btn-shuffle');
     this.hintBtn = document.getElementById('btn-hint');
+    this.menuSwapBtn = document.getElementById('menu-swap-btn');
+    this.menuPassBtn = document.getElementById('menu-pass-btn');
+    this.menuResultsBtn = document.getElementById('menu-results-btn');
     this.trackerModal = document.getElementById('tracker-modal');
     this.trackerBody = document.getElementById('tracker-body');
     this.reviewModal = document.getElementById('review-modal');
@@ -573,29 +567,20 @@ class ScrabbleApp {
     });
 
     this.btnPlay.addEventListener('click', () => this._submitPlay());
+    this.btnUndo?.addEventListener('click', () => this.boardUI.undoLastPending());
 
-    this.btnSwap.addEventListener('click', () => {
+    this.menuSwapBtn?.addEventListener('click', () => {
+      this.menuModal.classList.add('hidden');
       if (this._isMyTurn()) this._openSwapModal();
     });
 
-    // Pass is one tap from the rack, so it asks once more before giving the turn away
-    this.btnPass.addEventListener('click', () => {
-      if (!this._isMyTurn()) return;
-      if (!this._passArmed) {
-        this._passArmed = true;
-        this.btnPass.classList.add('confirm');
-        this.btnPass.querySelector('span').textContent = 'Tap to pass';
-        clearTimeout(this._passArmTimer);
-        this._passArmTimer = setTimeout(() => this._resetPassConfirm(), 2600);
-        return;
-      }
-      this._resetPassConfirm();
-      this._applyLocalAction('ACTION_PASS', {});
+    this.menuPassBtn?.addEventListener('click', () => {
+      this.menuModal.classList.add('hidden');
+      if (this._isMyTurn()) this._applyLocalAction('ACTION_PASS', {});
     });
 
-    this.btnUndo.addEventListener('click', () => this.boardUI.undoLastPending());
-    this.btnNudge.addEventListener('click', () => this._pingCurrentOpponent('nudge', this.btnNudge));
-    this.btnResults.addEventListener('click', () => {
+    this.menuResultsBtn?.addEventListener('click', () => {
+      this.menuModal.classList.add('hidden');
       if (!this.view || this.view.status !== 'finished') return;
       this.gameoverDismissedForGameId = null;
       this._showGameOverModal(this.view);
@@ -971,6 +956,9 @@ class ScrabbleApp {
     this.menuPingBtn?.classList.toggle('hidden', hideOnline);
     this.notifyToggleBtn?.classList.toggle('hidden', hideOnline);
     this.gameoverPingBtn?.classList.toggle('hidden', hideOnline);
+    const isPuzzle = this.localKind === 'puzzle';
+    this.menuSwapBtn?.classList.toggle('hidden', isPuzzle);
+    this.menuPassBtn?.classList.toggle('hidden', isPuzzle);
   }
 
   _openNotificationTarget(rawUrl, { kind = null } = {}) {
@@ -1557,59 +1545,13 @@ class ScrabbleApp {
       this._hideLastMoveChip();
       this._hideNextTurnPill();
     }
-    this._renderActionBar(pending);
-  }
-
-  _resetPassConfirm() {
-    clearTimeout(this._passArmTimer);
-    this._passArmTimer = null;
-    this._passArmed = false;
-    this.btnPass?.classList.remove('confirm');
-    const label = this.btnPass?.querySelector('span');
-    if (label) label.textContent = 'Pass';
-  }
-
-  // The bar under the board always shows what you can do right now, so nothing is hidden in a menu
-  _renderActionBar(pending = this.boardUI?.getPendingPlacements?.() || []) {
-    const bar = this.actionBar;
-    if (!bar) return;
-    const view = this.view;
-    const myTurn = Boolean(view) && this._isMyTurn();
-    let state = 'waiting';
-    if (view?.status === 'finished') state = 'finished';
-    else if (view && pending.length > 0) state = 'placing';
-    else if (view && myTurn && !view.pendingEndGame) state = 'idle';
-    if (bar.dataset.state !== state) {
-      bar.dataset.state = state;
-      this._resetPassConfirm();
-    }
-    if (!view) {
-      this.actionStatus.textContent = '';
-      this.btnNudge.classList.add('hidden');
+    if (!this.view || pending.length === 0) {
+      this.movePill?.classList.add('hidden');
       this.btnPlay.disabled = true;
       return;
     }
-
-    this.btnPlay.disabled = state !== 'placing' || !myTurn || view.pendingEndGame;
-
-    const isPuzzle = this.localKind === 'puzzle';
-    this.btnSwap.classList.toggle('hidden', isPuzzle);
-    this.btnPass.classList.toggle('hidden', isPuzzle);
-    this.actionIdleNote.classList.toggle('hidden', !isPuzzle);
-    if (isPuzzle) this.actionIdleNote.textContent = 'Find the best play';
-    const swapBlocked = (view.bagCount ?? 0) < MIN_BAG_FOR_SWAP;
-    this.btnSwap.disabled = swapBlocked;
-    this.btnSwap.title = swapBlocked ? `Swapping needs ${MIN_BAG_FOR_SWAP} or more tiles in the bag` : 'Swap tiles';
-
-    if (state === 'waiting') {
-      const opp = view.players[1 - view.myIndex]?.name || 'your opponent';
-      let text;
-      if (view.pendingEndGame) text = myTurn ? 'Accept or challenge the last play' : `Waiting for ${opp} to accept`;
-      else if (this.isAiGame) text = `${opp} is thinking…`;
-      else text = `Waiting for ${opp}`;
-      this.actionStatus.textContent = text;
-      this.btnNudge.classList.toggle('hidden', this.isLocalGame || myTurn);
-    }
+    this.movePill?.classList.remove('hidden');
+    this.btnPlay.disabled = !this._isMyTurn();
   }
 
   _checkAndMarkUnseenOpponentMove(view) {
