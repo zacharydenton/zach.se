@@ -261,11 +261,9 @@ class ScrabbleApp {
     this.callBtnLabel = document.getElementById('call-btn-label');
     this.menuBtn = document.getElementById('menu-btn');
 
-    // Last-move async replay chip & 1-tap play reactions
+    // Last-move async replay chip
     this.lastMoveChip = document.getElementById('last-move-chip');
     this.lastMoveBtn = document.getElementById('last-move-btn');
-    this.lastMoveReactions = document.getElementById('last-move-reactions');
-    this.lastMoveReactBtns = [...document.querySelectorAll('#last-move-reactions .react-btn')];
     this.lastMoveShare = document.getElementById('last-move-share');
     this.nextTurnPill = document.getElementById('next-turn-pill');
     this._nextTurnKey = null;
@@ -499,12 +497,6 @@ class ScrabbleApp {
         this._inspectBoardCell(lm.placements[0].row, lm.placements[0].col);
       }
     });
-    for (const btn of this.lastMoveReactBtns) {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._sendReaction(btn.dataset.emoji);
-      });
-    }
     this.gameoverInsight?.addEventListener('click', () => {
       const jumpRaw = this.gameoverInsight.dataset.jumpTurn;
       const jump = jumpRaw !== '' && Number.isInteger(Number(jumpRaw)) ? Number(jumpRaw) : null;
@@ -1595,11 +1587,9 @@ class ScrabbleApp {
     this.lastMoveShare?.classList.add('hidden');
     this.lastMoveChip.classList.remove('is-bingo');
     this._bingoShareMove = null;
-    const canReact = Boolean(!this.isLocalGame && this.roomId && lm.type === 'play');
-    this.lastMoveReactions?.classList.toggle('hidden', !canReact);
     this.lastMoveChip.classList.remove('hidden');
     clearTimeout(this._lastMoveChipTimer);
-    this._lastMoveChipTimer = setTimeout(() => this._hideLastMoveChip(), canReact ? 7000 : 5000);
+    this._lastMoveChipTimer = setTimeout(() => this._hideLastMoveChip(), 5000);
   }
 
   _showBingoChip(lm) {
@@ -1607,7 +1597,6 @@ class ScrabbleApp {
     if (!this.challengePill.classList.contains('hidden') || !this.incomingCallPill.classList.contains('hidden')) return;
     const word = Array.isArray(lm.words) && lm.words[0] ? lm.words[0] : 'Bingo';
     this.lastMoveBtn.textContent = `Bingo! ${word} +${lm.score || 0}`;
-    this.lastMoveReactions?.classList.add('hidden');
     this.lastMoveShare?.classList.remove('hidden');
     this._bingoShareMove = lm;
     this.lastMoveChip.classList.add('is-bingo');
@@ -1773,31 +1762,6 @@ class ScrabbleApp {
       el.classList.toggle('critical', rem[i] <= 15000);
     }
     return rem;
-  }
-
-  _sendReaction(emoji) {
-    if (!emoji || this.isLocalGame || !this.room) return;
-    this.room.send('REACTION', { emoji });
-    this._spawnReactionFloat(emoji, true);
-    this._hideLastMoveChip();
-  }
-
-  _handleIncomingReaction(emoji) {
-    if (!emoji || this.isLocalGame) return;
-    this._spawnReactionFloat(emoji, false);
-  }
-
-  _spawnReactionFloat(emoji, isMine = false) {
-    const vp = this.boardUI?.viewportEl;
-    if (!vp) return;
-    const ALLOWED = new Set(['🔥', '🤯', '👏', '😤']);
-    if (!ALLOWED.has(emoji)) return;
-    this.sound?.play('react');
-    const el = document.createElement('div');
-    el.className = 'reaction-float' + (isMine ? ' mine' : '');
-    el.textContent = emoji;
-    vp.appendChild(el);
-    setTimeout(() => el.remove(), 1250);
   }
 
   // ==================== MODALS ====================

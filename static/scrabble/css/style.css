@@ -3256,57 +3256,11 @@ button.bag-chip::after { content: ' ›'; }
   font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 600;
-  padding: 2px 4px 2px 0;
+  padding: 2px 6px 2px 0;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.last-move-reactions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding-left: 6px;
-  border-left: 1px solid var(--border);
-}
-
-.react-btn {
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  font-size: 15px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: transform 0.1s ease, background 0.12s ease;
-}
-
-.react-btn:active {
-  transform: scale(1.22);
-  background: var(--surface);
-}
-
-.reaction-float {
-  position: absolute;
-  left: 50%;
-  top: 44%;
-  font-size: 40px;
-  line-height: 1;
-  pointer-events: none;
-  z-index: 40;
-  animation: reactionFloat 1200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@keyframes reactionFloat {
-  0% { opacity: 0; transform: translate(-50%, 16px) scale(0.5); }
-  18% { opacity: 1; transform: translate(-50%, -8px) scale(1.18); }
-  75% { opacity: 1; transform: translate(-50%, -56px) scale(1); }
-  100% { opacity: 0; transform: translate(-50%, -84px) scale(0.92); }
 }
 
 .gameover-insight {
@@ -3336,7 +3290,6 @@ button.bag-chip::after { content: ' ›'; }
   .modal-sheet,
   .sync-chip,
   .last-move-chip,
-  .reaction-float,
   .skeleton-line,
   .btn-busy,
   .ping-chip.pinging,

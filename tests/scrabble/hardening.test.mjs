@@ -944,17 +944,13 @@ test('review fixes: board-ui pointercancel never commits drag, pinch snap-back &
   assert.equal(ui.scale, 1);
 });
 
-test('v55 mobile UX: REACTION allowlist, board drop-to-swap, tap-to-type auto-zoom, and ascending sound', async () => {
+test('v55 mobile UX: board drop-to-swap, tap-to-type auto-zoom, and ascending sound', async () => {
   const { sanitizeRelayData } = await import('../../workers/scrabble-push/src/room-logic.js');
   const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
   const { SoundFX } = await import('../../static/scrabble/js/app/sound.js');
 
-  // 1. REACTION relay allowlist
-  assert.deepEqual(
-    sanitizeRelayData({ type: 'REACTION', payload: { emoji: '🔥', extra: 'nope' } }),
-    { type: 'REACTION', payload: { emoji: '🔥' } }
-  );
-  assert.equal(sanitizeRelayData({ type: 'REACTION', payload: { emoji: '💩' } }), null);
+  // 1. Unknown/removed REACTION relays are rejected
+  assert.equal(sanitizeRelayData({ type: 'REACTION', payload: { emoji: '🔥' } }), null);
   assert.equal(sanitizeRelayData({ type: 'REACTION', payload: { emoji: '<script>' } }), null);
 
   // 2. BoardUI: drop-to-swap two pending board tiles & tap-to-type auto-zoom + reset on clearPending
@@ -1039,7 +1035,6 @@ test('v55 mobile UX: REACTION allowlist, board drop-to-swap, tap-to-type auto-zo
   for (let i = 1; i < freqs.length; i++) {
     assert.ok(freqs[i] > freqs[i - 1], `step ${i + 1} pitch rises (${freqs[i - 1]} -> ${freqs[i]})`);
   }
-  sfx.play('react');
 });
 
 test('v57 pillars: inline AI parity + leave equity, wood SFX + sortRack, blitz clocks, seat auth & redaction', async () => {

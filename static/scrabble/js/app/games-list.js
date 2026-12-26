@@ -139,7 +139,7 @@ export class GamesList {
     const bits = [
       score,
       lastPlay,
-      s?.blitzMinutes > 0 ? `⚡ ${s.blitzMinutes}m` : null,
+      s?.blitzMinutes > 0 ? `${s.blitzMinutes}m blitz` : null,
       s ? lexiconLabel(lexiconOf(s)) : null,
       entry.savedAt ? timeAgo(entry.savedAt) : null,
     ];

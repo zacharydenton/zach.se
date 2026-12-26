@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>(function(){try{var t=localStorage.getItem('zach_scrabble_theme');var m=localStorage.getItem('zach_scrabble_mode_color');if(t==='clay'||t==='slate')document.documentElement.dataset.theme=t;if(m==='light'||m==='dark')document.documentElement.dataset.mode=m;if(localStorage.getItem('zach_scrabble_hand')==='left')document.documentElement.dataset.hand='left';var d=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var bg=d?(t==='clay'?'#181513':t==='slate'?'#151618':'#171614'):(t==='clay'?'#faf7f2':t==='slate'?'#f7f7f4':'#faf8f4');var el=document.querySelector('meta[name="theme-color"]');if(el)el.content=bg;}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=62">
+  <link rel="stylesheet" href="css/style.css?v=63">
 </head>
 <body>
   <!-- Solid fixed strip at the top edge: iOS 26 hides its scroll-edge top gradient only when a
@@ -282,16 +282,10 @@
             </button>
           </div>
 
-          <!-- Opponent Last-Move Chip + 1-tap Reactions -->
+          <!-- Opponent Last-Move Chip -->
           <div id="last-move-chip" class="last-move-chip hidden" role="status" aria-live="polite">
             <button id="last-move-btn" class="last-move-btn" type="button"></button>
             <button id="last-move-share" class="last-move-share hidden" type="button"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg><span>Share</span></button>
-            <div id="last-move-reactions" class="last-move-reactions hidden" role="group" aria-label="React to move">
-              <button type="button" class="react-btn" data-emoji="🔥" aria-label="Fire reaction">🔥</button>
-              <button type="button" class="react-btn" data-emoji="🤯" aria-label="Mind blown reaction">🤯</button>
-              <button type="button" class="react-btn" data-emoji="👏" aria-label="Clap reaction">👏</button>
-              <button type="button" class="react-btn" data-emoji="😤" aria-label="Huff reaction">😤</button>
-            </div>
           </div>
 
           <!-- Next-Turn Jump Pill (1-tap switch when another saved game is waiting on you) -->
@@ -739,6 +733,6 @@
 
   </div>
 
-  <script type="module" src="js/app.js?v=62"></script>
+  <script type="module" src="js/app.js?v=63"></script>
 </body>
 </html>

@@ -14,7 +14,6 @@ const HAPTICS = {
   bingo: { vibrate: [28, 34, 28, 34, 48], ticks: 4, gap: 85 },
   error: { vibrate: [36, 40, 36], ticks: 3, gap: 45 },
   turn: { vibrate: [24, 50, 28], ticks: 2, gap: 140 },
-  react: { vibrate: 18, ticks: 1 },
   shuffle: { vibrate: [16, 26, 18], ticks: 1 },
 };
 
@@ -189,18 +188,6 @@ export class SoundFX {
       // Soft wooden tile slide from the bag
       this._playWoodClick(ctx, now, 1280, 0.055, 0.022, 1.3);
       this._playWoodClick(ctx, now + 0.045, 1460, 0.045, 0.02, 1.5);
-    } else if (kind === 'react') {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.exponentialRampToValueAtTime(780, now + 0.065);
-      gain.gain.setValueAtTime(0.06, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.085);
     } else if (kind === 'remove') {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
