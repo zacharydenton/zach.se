@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Generate the Scrabble daily puzzles (static/scrabble/data/puzzles.json).
+// Generate the Scrabble daily puzzles (the games repo's games/scrabble/public/data/puzzles.json,
+// shipped to static/scrabble/ by its sync script). Uses the legacy engine in legacy/.
 //
 //   node bin/scrabble-puzzles.mjs [--start 2026-12-01] [--days 760] [--threads N]
 //
@@ -19,8 +20,8 @@ import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const JS = path.join(ROOT, 'static/scrabble/js');
-const DATA = path.join(ROOT, 'static/scrabble/data');
+const JS = path.join(ROOT, 'legacy/scrabble/js');
+const DATA = path.resolve(ROOT, '../games/games/scrabble/public/data'); // shipped by the games repo build
 
 function addDays(iso, n) {
   const d = new Date(`${iso}T00:00:00Z`);

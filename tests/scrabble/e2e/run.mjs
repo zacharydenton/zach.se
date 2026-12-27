@@ -1,7 +1,7 @@
 // End-to-end checks for Scrabble in real browsers (Playwright). Manual run, not part of `node --test`.
 //
 //   node tests/scrabble/e2e/run.mjs [BASE] [WORKER]
-//     BASE    site URL, default http://localhost:8099/scrabble/  (python3 -m http.server 8099 in static/)
+//     BASE    site URL, default http://localhost:8099/scrabble/  (python3 -m http.server 8099 in legacy/: the legacy app)
 //     WORKER  worker origin for localhost runs, default http://127.0.0.1:8787  (wrangler dev --port 8787)
 //             pass "prod" to use the production worker baked into the client.
 //   PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs if `playwright` isn't resolvable from here.

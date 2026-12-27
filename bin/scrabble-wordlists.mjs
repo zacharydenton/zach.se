@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Build the Scrabble word lists shipped in static/scrabble/data/ (front-coded + gzip).
+// Build the Scrabble word lists (front-coded + gzip) in the games repo's games/scrabble/public/data/,
+// which `npm run sync:site` there ships to static/scrabble/. Uses the legacy app's decoder in legacy/.
 //
 //   node bin/scrabble-wordlists.mjs                 # download NWL2023, write words-nwl.gz + lexicons.json
 //   node bin/scrabble-wordlists.mjs --nwl FILE      # build NWL from a local copy instead
@@ -16,10 +17,10 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { decodeFrontCoded } from '../static/scrabble/js/dictionary.js';
+import { decodeFrontCoded } from '../legacy/scrabble/js/dictionary.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DATA = path.join(ROOT, 'static/scrabble/data');
+const DATA = path.resolve(ROOT, '../games/games/scrabble/public/data'); // shipped by the games repo build
 const NWL_URL =
   'https://raw.githubusercontent.com/scrabblewords/scrabblewords/refs/heads/main/words/North-American/NWL2023.txt';
 const PREFIX_CHARS = '0123456789abcde';
