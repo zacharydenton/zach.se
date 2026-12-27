@@ -167,10 +167,3 @@ test('the export routes cannot be reached through the public worker', async () =
   assert.ok(reached.every(([, p]) => !p.startsWith('/__export')), JSON.stringify(reached));
 });
 
-test('the push signing key is handed to the binding as-is', async () => {
-  const room = new ScrabbleRoom(fakeCtx(), { VAPID_PRIVATE_JWK: '{"kty":"EC","d":"test"}' });
-  const res = await room.fetch(new Request('https://internal/__export/vapid'));
-  assert.deepEqual(await res.json(), { ok: true, privateJwk: '{"kty":"EC","d":"test"}' });
-  const none = await new ScrabbleRoom(fakeCtx(), {}).fetch(new Request('https://internal/__export/vapid'));
-  assert.equal((await none.json()).privateJwk, null);
-});

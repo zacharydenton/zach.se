@@ -1140,12 +1140,7 @@ export class ScrabbleRoom extends DurableObject {
       await this._markSingleton();
       return jsonResponse({ ok: true, board: (await this.ctx.storage.get('globalHiscores')) || null }, 200);
     }
-    // The push signing key, for the new worker (it signs for the same subscriptions). Cloudflare secrets
-    // cannot be read back, so it is handed over here, to the binding only, instead of being re-entered.
-    if (url.pathname === '/__export/vapid' && request.method === 'GET') {
-      return jsonResponse({ ok: true, privateJwk: this.env.VAPID_PRIVATE_JWK || null }, 200);
-    }
-        if (url.pathname === '/__export/push' && request.method === 'GET') {
+    if (url.pathname === '/__export/push' && request.method === 'GET') {
       await this._markSingleton();
       return jsonResponse({ ok: true, players: (await this._loadDirectory()).players }, 200);
     }
