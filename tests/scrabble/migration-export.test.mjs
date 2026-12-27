@@ -152,7 +152,7 @@ test('the export routes cannot be reached through the public worker', async () =
     get: (name) => ({ fetch: async (req) => (reached.push([name, new URL(req.url).pathname]), new Response('{}')) }),
   };
   const env = { SCRABBLE_ROOMS: ns, ALLOWED_ORIGINS: 'https://zach.se' };
-  for (const path of ['/__export', '/__export/hiscores', '/__export/push', '/room/ABCD1234/__export', '/room/ABCD1234/../__export']) {
+  for (const path of ['/__export', '/__export/hiscores', '/__export/push', '/__export/vapid', '/room/ABCD1234/__export', '/room/ABCD1234/../__export']) {
     for (const method of ['GET', 'POST']) {
       const res = await worker.fetch(
         new Request(`https://w${path}`, { method, headers: { 'Content-Type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) }),
@@ -165,4 +165,12 @@ test('the export routes cannot be reached through the public worker', async () =
   await worker.fetch(new Request('https://w/hiscores'), env);
   await worker.fetch(new Request('https://w/push/players'), env);
   assert.ok(reached.every(([, p]) => !p.startsWith('/__export')), JSON.stringify(reached));
+});
+
+test('the push signing key is handed to the binding as-is', async () => {
+  const room = new ScrabbleRoom(fakeCtx(), { VAPID_PRIVATE_JWK: '{"kty":"EC","d":"test"}' });
+  const res = await room.fetch(new Request('https://internal/__export/vapid'));
+  assert.deepEqual(await res.json(), { ok: true, privateJwk: '{"kty":"EC","d":"test"}' });
+  const none = await new ScrabbleRoom(fakeCtx(), {}).fetch(new Request('https://internal/__export/vapid'));
+  assert.equal((await none.json()).privateJwk, null);
 });
