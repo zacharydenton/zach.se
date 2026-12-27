@@ -60,6 +60,7 @@ const GLOBAL_PUSH_DIR_DO_NAME = '__PUSH_DIRECTORY__';
 const ROOM_ROUTE_RE = new RegExp(`^/room/(${ROOM_ID_PATTERN})/(ws|state|move|push-sub|ping|invite|(?:game|share)/[A-Za-z0-9_-]{1,64})$`);
 const REPLAY_ROUTE_RE = /^\/replay\/([A-Za-z0-9_-]{22})$/;
 const MAX_MOVE_BODY_BYTES = 64 * 1024;
+const MIGRATED_MESSAGE = 'This room moved to the new Scrabble. Reload the page to keep playing.';
 const MAX_PUSH_SUB_BODY_BYTES = 4 * 1024;
 const MAX_WS_MESSAGE_BYTES = 16 * 1024;
 const MAX_SOCKETS_PER_SEAT = 6;
@@ -196,6 +197,7 @@ export class ScrabbleRoom extends DurableObject {
     this.ctx = ctx;
     this.env = env;
     this.singletonMarked = false;
+    this.migrated = false;
     this._pendingShares = new Map();
     this._dirLock = Promise.resolve();
 
@@ -297,6 +299,13 @@ export class ScrabbleRoom extends DurableObject {
   async alarm() {
     if (await this.ctx.storage.get('singleton')) return;
     const now = Date.now();
+    const migratedAt = await this.ctx.storage.get('migratedAt');
+    if (migratedAt) {
+      // Moved to the new worker: no timers or notifications here, just delete the copy once it is old
+      if (now >= migratedAt + ROOM_TTL_MS) await this.ctx.storage.deleteAll();
+      else await this.ctx.storage.setAlarm(migratedAt + ROOM_TTL_MS);
+      return;
+    }
     const [state, blitzClock] = await Promise.all([
       this.ctx.storage.get('gameState'),
       this.ctx.storage.get('blitzClock'),
@@ -1017,6 +1026,71 @@ export class ScrabbleRoom extends DurableObject {
     return jsonResponse({ error: 'Not found' }, 404);
   }
 
+  async _isMigrated() {
+    if (this.migrated) return true;
+    if (await this.ctx.storage.get('migratedAt')) this.migrated = true;
+    return Boolean(this.migrated);
+  }
+
+  // Everything the new worker needs to carry this room over. With { freeze: true } the room becomes
+  // read-only here (moves, timers and sockets stop) and its data is deleted after ROOM_TTL_MS.
+  // Idempotent: a frozen room still exports, so the new worker can retry a failed import.
+  async _exportRoom(request) {
+    const parsed = await readJsonBounded(request, 1024);
+    const freeze = Boolean(parsed.ok && parsed.data?.freeze);
+    const stored = await this.ctx.storage.get([
+      'gameState', 'seatHashes', 'roomSeries', 'turnClock', 'blitzClock', 'expiresAt', 'archiveIds', 'sub:0', 'sub:1',
+    ]);
+    const gameState = stored.get('gameState') || null;
+    if (!gameState) return jsonResponse({ ok: true, exists: false }, 200);
+
+    const archiveIds = Array.isArray(stored.get('archiveIds')) ? stored.get('archiveIds') : [];
+    const archived = archiveIds.length
+      ? await this.ctx.storage.get(archiveIds.flatMap((id) => [`archive:${id}`, `replayId:${id}`]))
+      : new Map();
+    const archives = [];
+    const replayIds = {};
+    for (const id of archiveIds) {
+      const st = archived.get(`archive:${id}`);
+      if (st) archives.push(st);
+      const rid = archived.get(`replayId:${id}`);
+      if (typeof rid === 'string') replayIds[id] = rid;
+    }
+    const subs = {};
+    for (const i of [0, 1]) {
+      const sub = stored.get(`sub:${i}`);
+      if (sub) subs[i] = sub;
+    }
+
+    if (freeze && !(await this._isMigrated())) {
+      const now = Date.now();
+      await this.ctx.storage.put('migratedAt', now);
+      this.migrated = true;
+      await this.ctx.storage.setAlarm(now + ROOM_TTL_MS);
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4410, 'Room moved');
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      exists: true,
+      gameState,
+      seatHashes: stored.get('seatHashes') || null,
+      roomSeries: stored.get('roomSeries') || null,
+      turnClock: stored.get('turnClock') || null,
+      blitzClock: stored.get('blitzClock') || null,
+      expiresAt: stored.get('expiresAt') ?? null,
+      subs,
+      archives,
+      replayIds,
+    }, 200);
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
 
@@ -1057,9 +1131,28 @@ export class ScrabbleRoom extends DurableObject {
       return jsonResponse({ ok: true }, 200);
     }
 
+    // Migration to the zach-games worker. Internal routes: the public worker never forwards these paths,
+    // so they are reachable only through a Durable Object binding (the new worker binds this class).
+    if (url.pathname === '/__export' && request.method === 'POST') {
+      return this._exportRoom(request);
+    }
+    if (url.pathname === '/__export/hiscores' && request.method === 'GET') {
+      await this._markSingleton();
+      return jsonResponse({ ok: true, board: (await this.ctx.storage.get('globalHiscores')) || null }, 200);
+    }
+    if (url.pathname === '/__export/push' && request.method === 'GET') {
+      await this._markSingleton();
+      return jsonResponse({ ok: true, players: (await this._loadDirectory()).players }, 200);
+    }
+
     const match = url.pathname.match(ROOM_ROUTE_RE);
     if (!match) return jsonResponse({ error: 'Not found' }, 404);
     const [, roomId, action] = match;
+
+    // A room that moved to the new worker is read-only here: old clients are told to reload
+    if (await this._isMigrated()) {
+      return jsonResponse({ error: MIGRATED_MESSAGE, moved: true }, 410);
+    }
 
     // 1. Live Room WebSocket (Hibernatable)
     if (action === 'ws') {
@@ -1463,6 +1556,7 @@ export class ScrabbleRoom extends DurableObject {
   }
 
   async webSocketMessage(ws, message) {
+    if (await this._isMigrated()) return;
     if (typeof message === 'string' && message.length > MAX_MOVE_BODY_BYTES) return;
     const rawLen = typeof message === 'string' ? textEncoder.encode(message).byteLength : message?.byteLength || 0;
     if (rawLen > MAX_MOVE_BODY_BYTES) return;
