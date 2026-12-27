@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { ScrabbleRoom } from '../../workers/scrabble-push/src/index.js';
-import { createGame } from '../../static/scrabble/js/game.js';
+import { createGame } from '../../legacy/scrabble/js/game.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 

@@ -1,7 +1,7 @@
 // Pure validation, CORS, conflict resolution, notification sanitization, and scoreboard/hiscores logic
 // Kept free of Cloudflare runtime imports so everything can be unit-tested directly in Node.
 
-import { lexiconOf } from '../../../static/scrabble/js/lexicons.js';
+import { lexiconOf } from '../../../legacy/scrabble/js/lexicons.js';
 
 export const CANONICAL_APP_URL = 'https://zach.se/scrabble/';
 

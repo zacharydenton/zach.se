@@ -5,11 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Dictionary, gunzipToString, decodeFrontCoded } from '../../static/scrabble/js/dictionary.js';
-import { createGame, serializeForPlayer, applyPass, applySwap, seededRng } from '../../static/scrabble/js/game.js';
-import { validateGameState } from '../../static/scrabble/js/state-schema.js';
-import { applyAction } from '../../static/scrabble/js/replay.js';
-import { chooseAiAction } from '../../static/scrabble/js/ai.js';
+import { Dictionary, gunzipToString, decodeFrontCoded } from '../../legacy/scrabble/js/dictionary.js';
+import { createGame, serializeForPlayer, applyPass, applySwap, seededRng } from '../../legacy/scrabble/js/game.js';
+import { validateGameState } from '../../legacy/scrabble/js/state-schema.js';
+import { applyAction } from '../../legacy/scrabble/js/replay.js';
+import { chooseAiAction } from '../../legacy/scrabble/js/ai.js';
 import {
   boardsFromHistory,
   unseenTiles,
@@ -17,12 +17,12 @@ import {
   reviewGame,
   summarizeReview,
   rackFromLetters,
-} from '../../static/scrabble/js/analysis.js';
+} from '../../legacy/scrabble/js/analysis.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
 const loadDict = async (file) => new Dictionary(
-  decodeFrontCoded(await gunzipToString(new Uint8Array(fs.readFileSync(path.join(ROOT, 'static/scrabble/data', file)))))
+  decodeFrontCoded(await gunzipToString(new Uint8Array(fs.readFileSync(path.join(ROOT, 'legacy/scrabble/data', file)))))
 );
 const collins = await loadDict('words.gz');
 
@@ -175,8 +175,8 @@ test('review: best plays are at least as good as played moves; summary adds up',
 
 // ---------- Lexicons ----------
 import crypto from 'node:crypto';
-import { LEXICONS, lexiconOf, DEFAULT_LEXICON } from '../../static/scrabble/js/lexicons.js';
-import { applyActions } from '../../static/scrabble/js/replay.js';
+import { LEXICONS, lexiconOf, DEFAULT_LEXICON } from '../../legacy/scrabble/js/lexicons.js';
+import { applyActions } from '../../legacy/scrabble/js/replay.js';
 import { extractHiscoreEvent, recordGlobalHiscores, formatPublicHiscores } from '../../workers/scrabble-push/src/room-logic.js';
 
 const nwl = await loadDict('words-nwl.gz');
@@ -205,9 +205,9 @@ function gameWithRack(letters, opts) {
 }
 
 test('lexicons: NWL file matches its manifest; new games default to NWL; old states are Collins', () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'static/scrabble/data/lexicons.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'legacy/scrabble/data/lexicons.json'), 'utf8'));
   for (const id of Object.keys(LEXICONS)) {
-    const gz = fs.readFileSync(path.join(ROOT, 'static/scrabble/data', LEXICONS[id].file));
+    const gz = fs.readFileSync(path.join(ROOT, 'legacy/scrabble/data', LEXICONS[id].file));
     assert.equal(crypto.createHash('sha256').update(gz).digest('hex'), manifest[id].sha256, id);
   }
   assert.equal(nwl.size, manifest.nwl.count);
@@ -281,10 +281,10 @@ import {
   recordAttempt,
   loadProgress,
   puzzleNumber,
-} from '../../static/scrabble/js/puzzle.js';
-import { validateAndScoreMove } from '../../static/scrabble/js/rules.js';
+} from '../../legacy/scrabble/js/puzzle.js';
+import { validateAndScoreMove } from '../../legacy/scrabble/js/rules.js';
 
-const puzzleData = JSON.parse(fs.readFileSync(path.join(ROOT, 'static/scrabble/data/puzzles.json'), 'utf8'));
+const puzzleData = JSON.parse(fs.readFileSync(path.join(ROOT, 'legacy/scrabble/data/puzzles.json'), 'utf8'));
 const bothLists = { isLoaded: () => true, isValidWord: (w) => nwl.isValidWord(w) && collins.isValidWord(w) };
 
 test('puzzles: every stored best move scores as stored and is valid in both word lists', () => {
@@ -341,8 +341,8 @@ test('puzzles: stars, share text, attempts and streaks', () => {
 });
 
 // ---------- Matched AI ----------
-import { matchedTarget, DEFAULT_TARGET_PER_TURN } from '../../static/scrabble/js/ai.js';
-import { pointsPerTurn, playerLevel } from '../../static/scrabble/js/analysis.js';
+import { matchedTarget, DEFAULT_TARGET_PER_TURN } from '../../legacy/scrabble/js/ai.js';
+import { pointsPerTurn, playerLevel } from '../../legacy/scrabble/js/analysis.js';
 
 test('matched AI: scores close to the target level; target adapts to the score gap', () => {
   const st = (a, b) => ({ players: [{ score: a }, { score: b }] });
@@ -391,8 +391,8 @@ test('matched AI: player level is the average points per turn over recent finish
 
 // ---------- Replays ----------
 import { nextArchiveIndex, GAME_ID_RE, REPLAY_ID_RE, newReplayId, replayCopy } from '../../workers/scrabble-push/src/room-logic.js';
-import { getReplayFromLocation, buildReplayUrl } from '../../static/scrabble/js/room-code.js';
-import { runningScores } from '../../static/scrabble/js/app/replay-mode.js';
+import { getReplayFromLocation, buildReplayUrl } from '../../legacy/scrabble/js/room-code.js';
+import { runningScores } from '../../legacy/scrabble/js/app/replay-mode.js';
 
 test('replays: running scores end at the final scores; boards step through the game', () => {
   const scores = runningScores(final);
@@ -440,7 +440,7 @@ import {
   dueCount,
   checkAnagram,
   nearMiss,
-} from '../../static/scrabble/js/study.js';
+} from '../../legacy/scrabble/js/study.js';
 
 test('study: cards come from your games and the word list; answers are correct for the lexicon', () => {
   const archive = [{
@@ -496,7 +496,7 @@ test('study: sessions put your own cards first; Leitner boxes schedule reviews',
 });
 
 // ---------- Saved games (async play) ----------
-import { gameKey, loadGames, saveGame, removeGame, sortGames, isMyTurn, MAX_ONLINE_GAMES } from '../../static/scrabble/js/games-store.js';
+import { gameKey, loadGames, saveGame, removeGame, sortGames, isMyTurn, MAX_ONLINE_GAMES } from '../../legacy/scrabble/js/games-store.js';
 
 test('saved games: old single save moves in once; one slot per room; your turn first; capped', () => {
   const mem = new Map();
@@ -547,8 +547,8 @@ test('saved games: old single save moves in once; one slot per room; your turn f
 });
 
 // ---------- Move timer ----------
-import { applyTimeout, TURN_LIMITS } from '../../static/scrabble/js/game.js';
-import { applyAction as replayAction } from '../../static/scrabble/js/replay.js';
+import { applyTimeout, TURN_LIMITS } from '../../legacy/scrabble/js/game.js';
+import { applyAction as replayAction } from '../../legacy/scrabble/js/replay.js';
 import { startTurnClock, turnDeadline, nextAlarmAt, dueTimerEvent, HOUR_MS } from '../../workers/scrabble-push/src/room-logic.js';
 
 test('move timer: forfeit rule, server-only, schema', () => {

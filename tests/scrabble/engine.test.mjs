@@ -11,16 +11,16 @@ import {
   createTileBag,
   createEmptyBoard,
   getLetterPoints,
-} from '../../static/scrabble/js/constants.js';
+} from '../../legacy/scrabble/js/constants.js';
 import {
   Dictionary,
   gunzipToString,
   decodeFrontCoded,
-} from '../../static/scrabble/js/dictionary.js';
+} from '../../legacy/scrabble/js/dictionary.js';
 import {
   validateAndScoreMove,
   findInvalidWords,
-} from '../../static/scrabble/js/rules.js';
+} from '../../legacy/scrabble/js/rules.js';
 import {
   createGame,
   applyPlay,
@@ -29,18 +29,18 @@ import {
   applyChallenge,
   acceptPendingEndGame,
   serializeForPlayer,
-} from '../../static/scrabble/js/game.js';
+} from '../../legacy/scrabble/js/game.js';
 import {
   generateRoomCode,
   normalizeRoomCode,
   buildRoomUrl,
-} from '../../static/scrabble/js/room-code.js';
+} from '../../legacy/scrabble/js/room-code.js';
 import {
   generateAllLegalMoves,
   chooseAiAction,
-} from '../../static/scrabble/js/ai.js';
-import { generateQrMatrix, renderQrSvg } from '../../static/scrabble/js/qr.js';
-import { extractWordsAtCell } from '../../static/scrabble/js/definitions.js';
+} from '../../legacy/scrabble/js/ai.js';
+import { generateQrMatrix, renderQrSvg } from '../../legacy/scrabble/js/qr.js';
+import { extractWordsAtCell } from '../../legacy/scrabble/js/definitions.js';
 import {
   base64UrlEncode,
   base64UrlDecode,
@@ -66,7 +66,7 @@ import {
 } from '../../workers/scrabble-push/src/room-logic.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WORDS_GZ_PATH = path.resolve(__dirname, '../../static/scrabble/data/words.gz');
+const WORDS_GZ_PATH = path.resolve(__dirname, '../../legacy/scrabble/data/words.gz');
 
 function makeTile(id, letter, assignedLetter = undefined) {
   const isBlank = letter === '_';

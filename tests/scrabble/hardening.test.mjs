@@ -6,13 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createEmptyBoard } from '../../static/scrabble/js/constants.js';
-import { Dictionary, gunzipToString, decodeFrontCoded } from '../../static/scrabble/js/dictionary.js';
-import { createGame, serializeForPlayer, applyPlay, applySwap, applyTimeout } from '../../static/scrabble/js/game.js';
-import { validateGameState, isFreshGame, validatePlayerView } from '../../static/scrabble/js/state-schema.js';
-import { applyAction, applyActions } from '../../static/scrabble/js/replay.js';
-import { generateAllLegalMoves, chooseAiAction } from '../../static/scrabble/js/ai.js';
-import { encodeLanSignal, decodeLanSignal } from '../../static/scrabble/js/lan-rtc.js';
+import { createEmptyBoard } from '../../legacy/scrabble/js/constants.js';
+import { Dictionary, gunzipToString, decodeFrontCoded } from '../../legacy/scrabble/js/dictionary.js';
+import { createGame, serializeForPlayer, applyPlay, applySwap, applyTimeout } from '../../legacy/scrabble/js/game.js';
+import { validateGameState, isFreshGame, validatePlayerView } from '../../legacy/scrabble/js/state-schema.js';
+import { applyAction, applyActions } from '../../legacy/scrabble/js/replay.js';
+import { generateAllLegalMoves, chooseAiAction } from '../../legacy/scrabble/js/ai.js';
+import { encodeLanSignal, decodeLanSignal } from '../../legacy/scrabble/js/lan-rtc.js';
 import {
   ROOM_ID_RE,
   registerPushPlayer,
@@ -29,7 +29,7 @@ import { execFileSync } from 'node:child_process';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
 const dict = new Dictionary(
-  decodeFrontCoded(await gunzipToString(new Uint8Array(fs.readFileSync(path.join(ROOT, 'static/scrabble/data/words.gz')))))
+  decodeFrontCoded(await gunzipToString(new Uint8Array(fs.readFileSync(path.join(ROOT, 'legacy/scrabble/data/words.gz')))))
 );
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -177,7 +177,7 @@ test('cloud room: events from a replaced WebSocket never clobber the current one
   const origWS = globalThis.WebSocket;
   globalThis.WebSocket = FakeWS;
   try {
-    const { CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
+    const { CloudRoomSession } = await import('../../legacy/scrabble/js/cloud-room.js');
     const room = new CloudRoomSession({ roomId: 'ABCD-EFGH', playerIndex: 0, isPresent: () => true });
     room.start();
     const first = sockets[0];
@@ -216,7 +216,7 @@ test('call: ending a call during the permission prompt releases the camera', asy
     configurable: true,
   });
   try {
-    const { MediaCallManager } = await import('../../static/scrabble/js/call.js');
+    const { MediaCallManager } = await import('../../legacy/scrabble/js/call.js');
     const signals = [];
     const call = new MediaCallManager({ sendSignal: (t) => signals.push(t) });
 
@@ -278,7 +278,7 @@ test('LAN codec: round-trips a DataChannel SDP and rejects SDP injection', () =>
 });
 
 test('versions: modules import without query strings; index.html and the SW cache share one version', () => {
-  const jsDir = path.join(ROOT, 'static/scrabble/js');
+  const jsDir = path.join(ROOT, 'legacy/scrabble/js');
   const modules = fs.readdirSync(jsDir, { recursive: true })
     .filter((n) => n.endsWith('.js') && !n.startsWith('vendor'))
     .map((n) => n.split(path.sep).join('/'));
@@ -286,8 +286,8 @@ test('versions: modules import without query strings; index.html and the SW cach
     const src = fs.readFileSync(path.join(jsDir, f), 'utf8');
     assert.equal(/from\s+['"]\.\.?\/[^'"]+\?v=/.test(src) || /import\(\s*['"][^'"]+\?v=/.test(src), false, f);
   }
-  const html = fs.readFileSync(path.join(ROOT, 'static/scrabble/index.html'), 'utf8');
-  const sw = fs.readFileSync(path.join(ROOT, 'static/scrabble/sw.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'legacy/scrabble/index.html'), 'utf8');
+  const sw = fs.readFileSync(path.join(ROOT, 'legacy/scrabble/sw.js'), 'utf8');
   const versions = new Set([...html.matchAll(/\?v=(\d+)/g)].map((m) => m[1]));
   const cacheVersion = sw.match(/zach-scrabble-v(\d+)/)?.[1] || sw.match(/CACHE_VERSION\s*=\s*['"](\d+)['"]/)?.[1];
   assert.equal(versions.size, 1);
@@ -448,7 +448,7 @@ test('bin/katex.js: renders Pandoc 3.6 inline and display math without stripping
 });
 
 test('poor connections: fetchWithTimeout aborts stalled calls, sendRoomActions sets keepalive, WS probes on resume', async () => {
-  const { fetchWithTimeout, sendRoomActions, CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
+  const { fetchWithTimeout, sendRoomActions, CloudRoomSession } = await import('../../legacy/scrabble/js/cloud-room.js');
 
   const origFetch = globalThis.fetch;
   try {
@@ -517,7 +517,7 @@ test('poor connections: fetchWithTimeout aborts stalled calls, sendRoomActions s
 });
 
 test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out', async () => {
-  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
+  const { BoardUI } = await import('../../legacy/scrabble/js/board-ui.js');
   // Minimal mock of BoardUI prototype methods without full DOM
   const ui = Object.create(BoardUI.prototype);
   ui.boardSize = 360;
@@ -578,7 +578,7 @@ test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out',
   assert.equal(ui.pointers.size, 0);
 
   // No custom touch listeners that fight browser pointer events (gesture* only blocks iOS page zoom)
-  const src = fs.readFileSync(path.join(ROOT, 'static/scrabble/js/board-ui.js'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT, 'legacy/scrabble/js/board-ui.js'), 'utf8');
   assert.equal(/addEventListener\(\s*['"](touchstart|touchmove|touchend|touchcancel)['"]/.test(src), false);
 
   // Lifting one finger after a pinch hands the other finger over to panning
@@ -608,7 +608,7 @@ test('board-ui: ghost touch pointers on iOS cannot block pan or pinch zoom-out',
 });
 
 test('low-latency moves: WS MOVE fast-path, HTTP compact fallback, and CORS preflight caching', async () => {
-  const { CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
+  const { CloudRoomSession } = await import('../../legacy/scrabble/js/cloud-room.js');
   const { corsHeaders } = await import('../../workers/scrabble-push/src/room-logic.js');
 
   // 1. CORS caches preflights for 24h instead of default 5s
@@ -704,8 +704,8 @@ test('presence & move activity: sanitizeRelayData strips extra ACTIVITY fields a
 });
 
 test('review fixes: challenge 6-scoreless-turns, malformed placements, rematch guestJoined, JOIN on finished', async () => {
-  const { applyPlay, applyChallenge, acceptPendingEndGame, seededRng } = await import('../../static/scrabble/js/game.js');
-  const { validateAndScoreMove } = await import('../../static/scrabble/js/rules.js');
+  const { applyPlay, applyChallenge, acceptPendingEndGame, seededRng } = await import('../../legacy/scrabble/js/game.js');
+  const { validateAndScoreMove } = await import('../../legacy/scrabble/js/rules.js');
 
   // 1. Malformed placement elements must fail cleanly without throwing
   const g0 = fresh();
@@ -766,8 +766,8 @@ test('review fixes: challenge 6-scoreless-turns, malformed placements, rematch g
 });
 
 test('review fixes: lexicons prototype safety, study nearMiss LCG balance, worker helpers', async () => {
-  const { lexiconFile, lexiconLabel } = await import('../../static/scrabble/js/lexicons.js');
-  const { nearMiss } = await import('../../static/scrabble/js/study.js');
+  const { lexiconFile, lexiconLabel } = await import('../../legacy/scrabble/js/lexicons.js');
+  const { nearMiss } = await import('../../legacy/scrabble/js/study.js');
   const {
     sanitizeActionsForBroadcast,
     buildServerMoveNotify,
@@ -823,8 +823,8 @@ test('review fixes: lexicons prototype safety, study nearMiss LCG balance, worke
 });
 
 test('review fixes: CloudRoomSession reconnect state + destroy abort & OnlineMode sync edge cases', async () => {
-  const { CloudRoomSession } = await import('../../static/scrabble/js/cloud-room.js');
-  const { OnlineMode } = await import('../../static/scrabble/js/app/online-mode.js');
+  const { CloudRoomSession } = await import('../../legacy/scrabble/js/cloud-room.js');
+  const { OnlineMode } = await import('../../legacy/scrabble/js/app/online-mode.js');
   const origWS = globalThis.WebSocket;
   const origFetch = globalThis.fetch;
   let fetchCount = 0;
@@ -896,7 +896,7 @@ test('review fixes: CloudRoomSession reconnect state + destroy abort & OnlineMod
 });
 
 test('review fixes: board-ui pointercancel never commits drag, pinch snap-back & immediate isPrimary eviction', async () => {
-  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
+  const { BoardUI } = await import('../../legacy/scrabble/js/board-ui.js');
   const ui = Object.create(BoardUI.prototype);
   ui.boardSize = 360;
   ui.scale = 1.01;
@@ -947,8 +947,8 @@ test('review fixes: board-ui pointercancel never commits drag, pinch snap-back &
 
 test('v55 mobile UX: board drop-to-swap, tap-to-type auto-zoom, and ascending sound', async () => {
   const { sanitizeRelayData } = await import('../../workers/scrabble-push/src/room-logic.js');
-  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
-  const { SoundFX } = await import('../../static/scrabble/js/app/sound.js');
+  const { BoardUI } = await import('../../legacy/scrabble/js/board-ui.js');
+  const { SoundFX } = await import('../../legacy/scrabble/js/app/sound.js');
 
   // 1. Unknown/removed REACTION relays are rejected
   assert.equal(sanitizeRelayData({ type: 'REACTION', payload: { emoji: '🔥' } }), null);
@@ -1037,13 +1037,13 @@ test('v55 mobile UX: board drop-to-swap, tap-to-type auto-zoom, and ascending so
 });
 
 test('v57 pillars: inline AI parity + leave equity, wood SFX + sortRack, blitz clocks, seat auth & redaction', async () => {
-  const { generateAllLegalMoves, evaluateLeave } = await import('../../static/scrabble/js/ai.js');
-  const { validateAndScoreMove } = await import('../../static/scrabble/js/rules.js');
-  const { applyPlay, serializeForPlayer, seededRng } = await import('../../static/scrabble/js/game.js');
-  const { validatePlayerView } = await import('../../static/scrabble/js/state-schema.js');
-  const { applyOptimisticOnlineAction } = await import('../../static/scrabble/js/replay.js');
-  const { BoardUI } = await import('../../static/scrabble/js/board-ui.js');
-  const { SoundFX } = await import('../../static/scrabble/js/app/sound.js');
+  const { generateAllLegalMoves, evaluateLeave } = await import('../../legacy/scrabble/js/ai.js');
+  const { validateAndScoreMove } = await import('../../legacy/scrabble/js/rules.js');
+  const { applyPlay, serializeForPlayer, seededRng } = await import('../../legacy/scrabble/js/game.js');
+  const { validatePlayerView } = await import('../../legacy/scrabble/js/state-schema.js');
+  const { applyOptimisticOnlineAction } = await import('../../legacy/scrabble/js/replay.js');
+  const { BoardUI } = await import('../../legacy/scrabble/js/board-ui.js');
+  const { SoundFX } = await import('../../legacy/scrabble/js/app/sound.js');
   const {
     corsHeaders,
     generateSeatToken,

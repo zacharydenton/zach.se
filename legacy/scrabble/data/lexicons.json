@@ -1,0 +1,16 @@
+{
+  "collins": {
+    "file": "words.gz",
+    "count": 267751,
+    "bytes": 349763,
+    "sha256": "c9accf401719d4ac459bc2ec01c5b295133fdf6e06db929532f78ae3c3b77b9f",
+    "source": "Collins Scrabble Words (SOWPODS)"
+  },
+  "nwl": {
+    "file": "words-nwl.gz",
+    "count": 196601,
+    "bytes": 257266,
+    "sha256": "8ffd8fd0c83092f653eedd38a2122ade3b1f1640728f4f98c00a5cf22efe7f81",
+    "source": "NASPA Word List 2023 (scrabblewords/scrabblewords)"
+  }
+}

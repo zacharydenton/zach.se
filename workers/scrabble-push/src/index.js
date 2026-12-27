@@ -9,9 +9,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import { sendWebPush, isValidPushSubscription, isCryptographicallyValidPushSubscription } from './webpush.js';
 import { loadDictionaries, loadedDictionary } from './dictionary.js';
-import { lexiconOf } from '../../../static/scrabble/js/lexicons.js';
-import { applyActions, cleanName, MAX_ACTIONS_PER_SYNC } from '../../../static/scrabble/js/replay.js';
-import { createGame, applyTimeout, serializeForPlayer } from '../../../static/scrabble/js/game.js';
+import { lexiconOf } from '../../../legacy/scrabble/js/lexicons.js';
+import { applyActions, cleanName, MAX_ACTIONS_PER_SYNC } from '../../../legacy/scrabble/js/replay.js';
+import { createGame, applyTimeout, serializeForPlayer } from '../../../legacy/scrabble/js/game.js';
 import {
   corsHeaders,
   isAllowedOrigin,
