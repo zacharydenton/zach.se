@@ -3,7 +3,7 @@ const GAME_ID = "scrabble";
 const APP_TITLE = "Scrabble";
 const CACHE_PREFIX = "zach-games-scrabble-";
 const LEGACY_CACHE_PREFIXES = ["zach-scrabble-"];
-const CACHE_NAME = "zach-games-scrabble-vd86974e55b99";
+const CACHE_NAME = "zach-games-scrabble-v40bef36fff14";
 const DATA_CACHE_NAME = "zach-games-scrabble-data-1";
 const DB_NAME = "zach-games-scrabble";
 
@@ -14,8 +14,8 @@ const REUSABLE_URLS = new Set([
 const CORE_URLS = [
   "./",
   "./assets/analysis-worker-0Md3mHeM.js",
-  "./assets/index-BHk9gq79.css",
-  "./assets/index-ps0GCoW3.js",
+  "./assets/index-Cxao-0xG.css",
+  "./assets/index-rnWt3kZV.js",
   "./assets/jsQR-BnGm8Ll0.js",
   "./data/lexicons.json",
   "./data/puzzles.json",
