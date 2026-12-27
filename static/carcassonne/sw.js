@@ -3,7 +3,7 @@ const GAME_ID = "carcassonne";
 const APP_TITLE = "Carcassonne";
 const CACHE_PREFIX = "zach-games-carcassonne-";
 const LEGACY_CACHE_PREFIXES = [];
-const CACHE_NAME = "zach-games-carcassonne-v2fc079551fcf";
+const CACHE_NAME = "zach-games-carcassonne-vd2c6b6f0bcd9";
 const DATA_CACHE_NAME = "zach-games-carcassonne-data-4";
 const DB_NAME = "zach-games-carcassonne";
 
@@ -15,7 +15,7 @@ const REUSABLE_URLS = new Set([
 const CORE_URLS = [
   "./",
   "./assets/index-B3eosgeM.css",
-  "./assets/index-DZcmJeRE.js",
+  "./assets/index-CgjkXCZm.js",
   "./assets/jsQR-BnGm8Ll0.js",
   "./index.html",
   "./manifest.json",
