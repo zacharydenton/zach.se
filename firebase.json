@@ -26,6 +26,30 @@
         "value": "public, max-age=86400, stale-while-revalidate=604800"
       }]
     }, {
+      "source": "/games/assets/**",
+      "headers": [{
+        "key": "Cache-Control",
+        "value": "public, max-age=31536000, immutable"
+      }]
+    }, {
+      "source": "/games/scrabble/data/*.gz",
+      "headers": [{
+        "key": "Cache-Control",
+        "value": "public, max-age=604800, stale-while-revalidate=2592000"
+      }]
+    }, {
+      "source": "/games/scrabble/data/puzzles.json",
+      "headers": [{
+        "key": "Cache-Control",
+        "value": "public, max-age=86400, stale-while-revalidate=604800"
+      }]
+    }, {
+      "source": "/games/carcassonne/data/*.json",
+      "headers": [{
+        "key": "Cache-Control",
+        "value": "public, max-age=86400, stale-while-revalidate=604800"
+      }]
+    }, {
       "source": "/scrabble/data/*.gz",
       "headers": [{
         "key": "Cache-Control",
@@ -45,6 +69,36 @@
       }]
     }],
     "redirects": [{
+      "source": "/scrabble",
+      "destination": "/games/?game=scrabble",
+      "type": 301
+    },
+    {
+      "source": "/scrabble/",
+      "destination": "/games/?game=scrabble",
+      "type": 301
+    },
+    {
+      "source": "/scrabble/index.html",
+      "destination": "/games/?game=scrabble",
+      "type": 301
+    },
+    {
+      "source": "/carcassonne",
+      "destination": "/games/?game=carcassonne",
+      "type": 301
+    },
+    {
+      "source": "/carcassonne/",
+      "destination": "/games/?game=carcassonne",
+      "type": 301
+    },
+    {
+      "source": "/carcassonne/index.html",
+      "destination": "/games/?game=carcassonne",
+      "type": 301
+    },
+    {
       "source": "/wavebender",
       "destination": "https://github.com/zacharydenton/wavebender",
       "type": 301

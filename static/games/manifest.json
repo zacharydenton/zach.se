@@ -1,11 +1,12 @@
 {
-  "id": "/scrabble/",
-  "name": "Scrabble",
-  "short_name": "Scrabble",
-  "description": "1v1 Multiplayer Scrabble",
+  "id": "/games/",
+  "name": "Zach's Games",
+  "short_name": "Games",
+  "description": "Offline-capable tabletop board games — Scrabble, Carcassonne, and more.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#faf8f4",
   "theme_color": "#faf8f4",
   "icons": [
@@ -16,19 +17,13 @@
       "purpose": "any"
     },
     {
-      "src": "icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
       "src": "icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "icons/icon-512.png",
+      "src": "icons/icon-maskable.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
