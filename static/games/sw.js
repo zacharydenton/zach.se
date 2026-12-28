@@ -5,7 +5,7 @@ const APP_TITLE = "Zach's Games";
 const CACHE_PREFIX = "zach-games-hub-";
 const LEGACY_CACHE_PREFIXES = ["zach-scrabble-v","zach-games-scrabble-","zach-games-carcassonne-"];
 const CACHE_NAME = "zach-games-hub-vfe7b10e92630";
-const DATA_CACHE_NAME = "zach-games-hub-data-2";
+const DATA_CACHE_NAME = "zach-games-hub-data-3";
 const DB_NAME = "zach-games-hub";
 
 const REUSABLE_URLS = new Set([]);
