@@ -4,8 +4,8 @@ const MULTI_GAME = true;
 const APP_TITLE = "Zach's Games";
 const CACHE_PREFIX = "zach-games-hub-";
 const LEGACY_CACHE_PREFIXES = ["zach-scrabble-v","zach-games-scrabble-","zach-games-carcassonne-"];
-const CACHE_NAME = "zach-games-hub-v7aa6097ff066";
-const DATA_CACHE_NAME = "zach-games-hub-data-4";
+const CACHE_NAME = "zach-games-hub-v06b4ecccfdce";
+const DATA_CACHE_NAME = "zach-games-hub-data-5";
 const DB_NAME = "zach-games-hub";
 
 const REUSABLE_URLS = new Set([]);
@@ -21,14 +21,14 @@ const LAZY_URLS = new Set([
 const CORE_URLS = [
   "./",
   "./assets/analysis-worker-CpM7OPZt.js",
-  "./assets/hub-entry-B9p5N0vz.js",
+  "./assets/hub-entry-B9PrJg-1.js",
   "./assets/hub-entry-BMPSevzt.css",
-  "./assets/hub-entry-DTPXCCux.js",
+  "./assets/hub-entry-aHN0u0gl.js",
   "./assets/hub-entry-hOQUI61r.css",
-  "./assets/index-BRIHeTe5.js",
+  "./assets/index-BCkD0b9r.js",
   "./assets/index-BmIs-Bfl.css",
   "./assets/jsQR-BnGm8Ll0.js",
-  "./assets/room-controller-D7v7jMjS.js",
+  "./assets/room-controller-B9b3UO6J.js",
   "./index.html",
   "./manifest.json",
   "./scrabble/data/lexicons.json"
