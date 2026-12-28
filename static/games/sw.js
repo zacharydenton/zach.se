@@ -4,7 +4,7 @@ const MULTI_GAME = true;
 const APP_TITLE = "Zach's Games";
 const CACHE_PREFIX = "zach-games-hub-";
 const LEGACY_CACHE_PREFIXES = ["zach-scrabble-v","zach-games-scrabble-","zach-games-carcassonne-"];
-const CACHE_NAME = "zach-games-hub-va4eb2cd24d82";
+const CACHE_NAME = "zach-games-hub-vff25e6c146c3";
 const DATA_CACHE_NAME = "zach-games-hub-data-6";
 const DB_NAME = "zach-games-hub";
 
@@ -22,14 +22,14 @@ const CORE_URLS = [
   "./",
   "./art/carcassonne-card.webp",
   "./assets/analysis-worker-Cxafpvc9.js",
-  "./assets/hub-entry-BKgfTftL.js",
-  "./assets/hub-entry-Bo2keqib.js",
+  "./assets/hub-entry-DfM1Kw6R.js",
   "./assets/hub-entry-Dk-KyCBw.css",
+  "./assets/hub-entry-UOFHb_nc.js",
   "./assets/hub-entry-uB84e-Hc.css",
+  "./assets/index-DWu0TPtj.js",
   "./assets/index-DyO9Gxk0.css",
-  "./assets/index-c7qT8TVc.js",
   "./assets/jsQR-BnGm8Ll0.js",
-  "./assets/room-controller-DuJynbM6.js",
+  "./assets/room-controller-CLEbw5Kx.js",
   "./index.html",
   "./manifest.json",
   "./scrabble/data/lexicons.json"
