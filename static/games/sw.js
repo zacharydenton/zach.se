@@ -4,8 +4,8 @@ const MULTI_GAME = true;
 const APP_TITLE = "Zach's Games";
 const CACHE_PREFIX = "zach-games-hub-";
 const LEGACY_CACHE_PREFIXES = ["zach-scrabble-v","zach-games-scrabble-","zach-games-carcassonne-"];
-const CACHE_NAME = "zach-games-hub-vfe7b10e92630";
-const DATA_CACHE_NAME = "zach-games-hub-data-3";
+const CACHE_NAME = "zach-games-hub-v7aa6097ff066";
+const DATA_CACHE_NAME = "zach-games-hub-data-4";
 const DB_NAME = "zach-games-hub";
 
 const REUSABLE_URLS = new Set([]);
@@ -21,14 +21,14 @@ const LAZY_URLS = new Set([
 const CORE_URLS = [
   "./",
   "./assets/analysis-worker-CpM7OPZt.js",
+  "./assets/hub-entry-B9p5N0vz.js",
   "./assets/hub-entry-BMPSevzt.css",
-  "./assets/hub-entry-CfmEK5s7.js",
-  "./assets/hub-entry-D0nuIMX2.js",
+  "./assets/hub-entry-DTPXCCux.js",
   "./assets/hub-entry-hOQUI61r.css",
+  "./assets/index-BRIHeTe5.js",
   "./assets/index-BmIs-Bfl.css",
-  "./assets/index-gbnl-qeu.js",
   "./assets/jsQR-BnGm8Ll0.js",
-  "./assets/room-controller-BhV6f0cx.js",
+  "./assets/room-controller-D7v7jMjS.js",
   "./index.html",
   "./manifest.json",
   "./scrabble/data/lexicons.json"
@@ -127,7 +127,7 @@ self.addEventListener('fetch', (event) => {
         (await dataCache.match(req, { ignoreSearch: true }));
       if (hit) return hit;
       try {
-        const res = await fetch(req);
+        const res = await fetch(new Request(req, { cache: 'reload' }));
         if (res && res.ok && !res.redirected) {
           await dataCache.put(relPath, res.clone()).catch(() => {});
         }
