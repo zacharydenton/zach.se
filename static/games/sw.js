@@ -4,8 +4,8 @@ const MULTI_GAME = true;
 const APP_TITLE = "Zach's Games";
 const CACHE_PREFIX = "zach-games-hub-";
 const LEGACY_CACHE_PREFIXES = ["zach-scrabble-v","zach-games-scrabble-","zach-games-carcassonne-"];
-const CACHE_NAME = "zach-games-hub-vcdbf8049d8c1";
-const DATA_CACHE_NAME = "zach-games-hub-data-9-62aff4cc1074";
+const CACHE_NAME = "zach-games-hub-v1f289444fc91";
+const DATA_CACHE_NAME = "zach-games-hub-data-9-10d2363f555d";
 const DB_NAME = "zach-games-hub";
 
 const REUSABLE_URLS = new Set([]);
@@ -21,19 +21,66 @@ const LAZY_URLS = new Set([
 const CORE_URLS = [
   "./",
   "./art/carcassonne-card.webp",
-  "./assets/analysis-worker-Cxafpvc9.js",
-  "./assets/hub-entry-0DVr86Am.css",
-  "./assets/hub-entry-CAA1quXp.js",
-  "./assets/hub-entry-D5CbsmrX.css",
-  "./assets/hub-entry-yiiOzYd_.js",
-  "./assets/index-B_UhRKch.js",
-  "./assets/index-Bnb_JVs0.css",
-  "./assets/jsQR-BnGm8Ll0.js",
-  "./assets/room-controller-BdSNsfvZ.js",
+  "./assets/CloseIcon-Dgk-Ot6b.css",
+  "./assets/CloseIcon-iU8JL6Y3.js",
+  "./assets/DailyHistorySheet-JhhIiOMm.css",
+  "./assets/DailyHistorySheet-NsWphoAa.js",
+  "./assets/DefinitionSheet-B6Sqve0P.css",
+  "./assets/DefinitionSheet-mxvfdZwx.js",
+  "./assets/GroupCreateJoinSheet-Ce_fxyWO.css",
+  "./assets/GroupCreateJoinSheet-THYMd387.js",
+  "./assets/GroupScreen-NtY5ztLF.js",
+  "./assets/GroupScreen-wChVTtbC.css",
+  "./assets/HubSettingsSheet-D5_UUfBi.js",
+  "./assets/HubSettingsSheet-a_G4VozO.css",
+  "./assets/MatchmakeSheet-DNEzGgPC.js",
+  "./assets/MatchmakeSheet-DW0VyJZK.css",
+  "./assets/OnlineRoomCard-Di4ITTrg.js",
+  "./assets/OnlineRoomCard-vweXBj-H.css",
+  "./assets/PastGamesSheet-Bl8oVvE8.js",
+  "./assets/PastGamesSheet-CHm_DQ6q.js",
+  "./assets/PastGamesSheet-DH_6t6Jq.css",
+  "./assets/PastGamesSheet-DQNDppS8.css",
+  "./assets/ReplaySheet-CqN4JUOr.css",
+  "./assets/ReplaySheet-DYXZ2v4j.css",
+  "./assets/ReplaySheet-VmoP2Odo.js",
+  "./assets/ReplaySheet-Vpw4BVKb.js",
+  "./assets/ReviewSheet-CJ7qF9qv.css",
+  "./assets/ReviewSheet-CUHa_DEp.js",
+  "./assets/ReviewSheet-SiviX29u.css",
+  "./assets/ReviewSheet-kovfTvp9.js",
+  "./assets/RulesSheet-BLc4wt5d.js",
+  "./assets/RulesSheet-CEElczCY.css",
+  "./assets/SegmentedControl-BUe5yRCv.js",
+  "./assets/SegmentedControl-nTezR0pB.css",
+  "./assets/StudySheet-BJXvqsxm.css",
+  "./assets/StudySheet-vKlcrjzr.js",
+  "./assets/TileTrackerSheet-BG7EGC4d.js",
+  "./assets/TileTrackerSheet-BwYTpNMy.css",
+  "./assets/TileTrackerSheet-DvNQUAxC.css",
+  "./assets/TileTrackerSheet-ciXGdfBU.js",
+  "./assets/ai-DaTo9Ihz.js",
+  "./assets/ai-r7PUyfLy.js",
+  "./assets/ai-worker-BkqdGnSF.js",
+  "./assets/analysis-Boriq9e2.js",
+  "./assets/analysis-ktJyI67y.js",
+  "./assets/analysis-worker-Ir67Vmt9.js",
+  "./assets/definitions-B2IdEpYZ.js",
+  "./assets/hub-entry-B0uA3OoW.css",
+  "./assets/hub-entry-BZYE2ZAc.js",
+  "./assets/hub-entry-CoWNWf4w.js",
+  "./assets/hub-entry-CzHVhh8Q.css",
+  "./assets/index-Ba3i3JdP.js",
+  "./assets/index-BkxI-Y20.css",
+  "./assets/jsQR-f3eW5ziZ.js",
+  "./assets/migrate-storage-BIo-b3jJ.js",
+  "./assets/qr-BXGI4a49.js",
+  "./assets/rolldown-runtime-BLXQ4ufn.js",
+  "./assets/share-card-Du8tQ0Ar.js",
+  "./assets/study-CsYcpgOI.js",
   "./assets/tabletop-foley-Vn_YpPUt.mp3",
   "./index.html",
-  "./manifest.json",
-  "./scrabble/data/lexicons.json"
+  "./manifest.json"
 ];
 const OPTIONAL_URLS = [
   "./icons/icon-192.png",
@@ -203,19 +250,22 @@ self.addEventListener('push', (event) => {
   const body = data.body || 'Your turn';
   const roomId = data.roomId ? String(data.roomId).toUpperCase() : null;
   const gameType = data.gameType ? String(data.gameType).toLowerCase() : null;
+  const groupId = data.groupId ? String(data.groupId).toUpperCase() : null;
   const kind = data.kind || 'update';
   let targetUrl = sanitizeSameOriginUrl(data.url);
   if (MULTI_GAME && gameType && roomId) {
     targetUrl = new URL('#/' + encodeURIComponent(gameType) + '/room/' + encodeURIComponent(roomId), self.registration.scope).href;
+  } else if (MULTI_GAME && groupId) {
+    targetUrl = new URL('#/group/' + encodeURIComponent(groupId), self.registration.scope).href;
   }
   const tagScope = MULTI_GAME && gameType ? gameType : GAME_ID;
   const options = {
     body,
     icon: './icons/icon-192.png',
     badge: './icons/icon-192.png',
-    tag: roomId ? tagScope + '-' + roomId : tagScope + '-turn',
+    tag: roomId ? tagScope + '-' + roomId : groupId ? 'group-' + groupId : tagScope + '-turn',
     renotify: true,
-    data: { url: targetUrl, roomId, gameType, kind },
+    data: { url: targetUrl, roomId, gameType, groupId, kind },
   };
 
   event.waitUntil(Promise.allSettled([
@@ -224,7 +274,7 @@ self.addEventListener('push', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if (client.url.startsWith(self.registration.scope)) {
-          client.postMessage({ type: 'push', kind, gameType, roomId, title, body, url: targetUrl });
+          client.postMessage({ type: 'push', kind, gameType, roomId, groupId, title, body, url: targetUrl });
         }
       }
     }),
@@ -275,10 +325,13 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const roomId = event.notification.data?.roomId || null;
   const gameType = event.notification.data?.gameType || null;
+  const groupId = event.notification.data?.groupId || null;
   const kind = event.notification.data?.kind || null;
   let targetUrl = sanitizeSameOriginUrl(event.notification.data?.url);
   if (MULTI_GAME && gameType && roomId) {
     targetUrl = new URL('#/' + encodeURIComponent(gameType) + '/room/' + encodeURIComponent(roomId), self.registration.scope).href;
+  } else if (MULTI_GAME && groupId) {
+    targetUrl = new URL('#/group/' + encodeURIComponent(groupId), self.registration.scope).href;
   }
 
   event.waitUntil(
@@ -298,7 +351,7 @@ self.addEventListener('notificationclick', (event) => {
         if (!controlled.includes(client) && 'navigate' in target) {
           await target.navigate(targetUrl).catch(() => {});
         }
-        target.postMessage({ type: 'open', url: targetUrl, gameType, roomId, kind });
+        target.postMessage({ type: 'open', url: targetUrl, gameType, roomId, groupId, kind });
         return target;
       }
       if (self.clients.openWindow) {
