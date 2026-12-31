@@ -50,6 +50,12 @@
         "value": "public, max-age=86400, stale-while-revalidate=604800"
       }]
     }, {
+      "source": "/games/trivia/data/*.gz",
+      "headers": [{
+        "key": "Cache-Control",
+        "value": "public, max-age=604800, stale-while-revalidate=2592000"
+      }]
+    }, {
       "source": "/scrabble/data/*.gz",
       "headers": [{
         "key": "Cache-Control",
@@ -96,6 +102,16 @@
     {
       "source": "/carcassonne/index.html",
       "destination": "/games/?game=carcassonne",
+      "type": 301
+    },
+    {
+      "source": "/trivia",
+      "destination": "/games/?game=trivia",
+      "type": 301
+    },
+    {
+      "source": "/trivia/",
+      "destination": "/games/?game=trivia",
       "type": 301
     },
     {
