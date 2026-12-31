@@ -4,11 +4,13 @@ const MULTI_GAME = true;
 const APP_TITLE = "Zach's Games";
 const CACHE_PREFIX = "zach-games-hub-";
 const LEGACY_CACHE_PREFIXES = ["zach-scrabble-v","zach-games-scrabble-","zach-games-carcassonne-"];
-const CACHE_NAME = "zach-games-hub-vb2edce1be0be";
-const DATA_CACHE_NAME = "zach-games-hub-data-10-06d3e59a2f0a";
+const CACHE_NAME = "zach-games-hub-va0b059725da2";
+const DATA_CACHE_NAME = "zach-games-hub-data-11-06d3e59a2f0a";
 const DB_NAME = "zach-games-hub";
 
-const REUSABLE_URLS = new Set([]);
+const REUSABLE_URLS = new Set([
+  "./wordle/data/words.json"
+]);
 const LAZY_URLS = new Set([
   "./carcassonne/data/puzzles-v1.json",
   "./carcassonne/tiles/atlas-v1.json",
@@ -16,75 +18,75 @@ const LAZY_URLS = new Set([
   "./carcassonne/tiles/tiles-v1.webp",
   "./scrabble/data/puzzles.json",
   "./scrabble/data/words-nwl.gz",
-  "./scrabble/data/words.gz",
-  "./wordle/data/words.json"
+  "./scrabble/data/words.gz"
 ]);
 const CORE_URLS = [
   "./",
   "./art/carcassonne-card.webp",
+  "./assets/CloseIcon-CT0Y0sHZ.js",
   "./assets/CloseIcon-Dgk-Ot6b.css",
-  "./assets/CloseIcon-O-irrNk-.js",
-  "./assets/DailyHistorySheet-BabHOp_c.js",
   "./assets/DailyHistorySheet-C01BqQz3.css",
+  "./assets/DailyHistorySheet-CGego1Yz.js",
   "./assets/DefinitionSheet-B6Sqve0P.css",
-  "./assets/DefinitionSheet-mj_vkcmM.js",
-  "./assets/GroupCreateJoinSheet-B_COjvsa.js",
+  "./assets/DefinitionSheet-BuRgwnEx.js",
+  "./assets/GroupCreateJoinSheet-BDyGs_EX.js",
   "./assets/GroupCreateJoinSheet-Ce_fxyWO.css",
-  "./assets/GroupScreen-BGJixdW9.js",
+  "./assets/GroupScreen-BpjN8n7C.js",
   "./assets/GroupScreen-wChVTtbC.css",
-  "./assets/HubSettingsSheet-COWao8TD.js",
-  "./assets/HubSettingsSheet-a_G4VozO.css",
+  "./assets/HubSettingsSheet-DizJKyQJ.js",
+  "./assets/HubSettingsSheet-DmHP9K-7.css",
+  "./assets/MatchmakeSheet-0aDnDami.js",
   "./assets/MatchmakeSheet-DW0VyJZK.css",
-  "./assets/MatchmakeSheet-wTr4vWLf.js",
-  "./assets/OnlineRoomCard-BoS9p6tO.js",
+  "./assets/OnlineRoomCard-Beb2NO0X.js",
   "./assets/OnlineRoomCard-vweXBj-H.css",
-  "./assets/PastGamesSheet-Bo2lrM50.js",
-  "./assets/PastGamesSheet-DH7t-xMF.js",
+  "./assets/PastGamesSheet-CUY0mr0e.js",
+  "./assets/PastGamesSheet-CX_Qv8i6.js",
   "./assets/PastGamesSheet-DH_6t6Jq.css",
   "./assets/PastGamesSheet-DQNDppS8.css",
-  "./assets/ReplaySheet-CMQNEUIR.js",
-  "./assets/ReplaySheet-Ce1Ml7Bt.js",
+  "./assets/ReplaySheet-CNq54S82.js",
   "./assets/ReplaySheet-CqN4JUOr.css",
   "./assets/ReplaySheet-DYXZ2v4j.css",
-  "./assets/ReviewSheet-2DeN7FgX.js",
+  "./assets/ReplaySheet-DqZtSfIk.js",
+  "./assets/ReviewSheet-B5p6gclQ.js",
+  "./assets/ReviewSheet-CFopdcby.js",
   "./assets/ReviewSheet-CJ7qF9qv.css",
-  "./assets/ReviewSheet-DR2NIKP6.js",
   "./assets/ReviewSheet-SiviX29u.css",
+  "./assets/RulesSheet-B9wEd7Hu.js",
   "./assets/RulesSheet-CEElczCY.css",
-  "./assets/RulesSheet-DDG3p8gP.js",
-  "./assets/SegmentedControl-Dj6t0_S5.js",
+  "./assets/SegmentedControl-BhXIju3u.js",
   "./assets/SegmentedControl-nTezR0pB.css",
   "./assets/StudySheet-BJXvqsxm.css",
-  "./assets/StudySheet-BceyC_fb.js",
+  "./assets/StudySheet-CI-e3K9O.js",
   "./assets/TileTrackerSheet-BwYTpNMy.css",
-  "./assets/TileTrackerSheet-CuaoFed6.js",
-  "./assets/TileTrackerSheet-DA5deAY2.js",
+  "./assets/TileTrackerSheet-CrlcerUV.js",
+  "./assets/TileTrackerSheet-DWKWvZM1.js",
   "./assets/TileTrackerSheet-DvNQUAxC.css",
-  "./assets/ai-B_15oKlZ.js",
-  "./assets/ai-D31qRUEN.js",
+  "./assets/ai-BqOcYlTE.js",
+  "./assets/ai-CFGn8Lq9.js",
   "./assets/ai-worker-BkqdGnSF.js",
-  "./assets/analysis-CI7pRgCO.js",
-  "./assets/analysis-CRQwujYi.js",
+  "./assets/analysis-RGZ4hsMO.js",
+  "./assets/analysis-hWDyUf-f.js",
   "./assets/analysis-worker-Ir67Vmt9.js",
   "./assets/definitions-B2IdEpYZ.js",
   "./assets/hub-entry-0d-2Ttpp.css",
   "./assets/hub-entry-B0uA3OoW.css",
-  "./assets/hub-entry-BzSonzNH.js",
   "./assets/hub-entry-CUdldiTf.css",
-  "./assets/hub-entry-CwIRvR84.js",
-  "./assets/hub-entry-DQccsoG6.js",
+  "./assets/hub-entry-Cv1nUKYa.js",
+  "./assets/hub-entry-DEOkVQPN.js",
+  "./assets/hub-entry-DJTpFWvV.js",
   "./assets/index-B1zhOSlG.css",
-  "./assets/index-CmvE6f2_.js",
+  "./assets/index-f20FHEVc.js",
   "./assets/jsQR-f3eW5ziZ.js",
-  "./assets/migrate-storage-CKNdS1E8.js",
-  "./assets/qr-v0cEfipK.js",
+  "./assets/migrate-storage-D0eAFN2Q.js",
+  "./assets/qr-BG4lK8q2.js",
   "./assets/rolldown-runtime-BLXQ4ufn.js",
-  "./assets/share-card-BHJD9SX_.js",
-  "./assets/sound-LYoKm0w7.js",
+  "./assets/share-card-CK7v-oFQ.js",
+  "./assets/sound-BVjWu6ng.js",
   "./assets/study-CsYcpgOI.js",
   "./assets/tabletop-foley-Vn_YpPUt.mp3",
   "./index.html",
-  "./manifest.json"
+  "./manifest.json",
+  "./wordle/data/words.json"
 ];
 const OPTIONAL_URLS = [
   "./icons/icon-192.png",
@@ -256,18 +258,21 @@ self.addEventListener('push', (event) => {
   const gameType = data.gameType ? String(data.gameType).toLowerCase() : null;
   const groupId = data.groupId ? String(data.groupId).toUpperCase() : null;
   const kind = data.kind || 'update';
+  const customTag = typeof data.tag === 'string' && data.tag ? data.tag : null;
   let targetUrl = sanitizeSameOriginUrl(data.url);
   if (MULTI_GAME && gameType && roomId) {
     targetUrl = new URL('#/' + encodeURIComponent(gameType) + '/room/' + encodeURIComponent(roomId), self.registration.scope).href;
   } else if (MULTI_GAME && groupId) {
     targetUrl = new URL('#/group/' + encodeURIComponent(groupId), self.registration.scope).href;
+  } else if (MULTI_GAME && gameType && kind === 'daily') {
+    targetUrl = new URL('#/' + encodeURIComponent(gameType) + '/daily', self.registration.scope).href;
   }
   const tagScope = MULTI_GAME && gameType ? gameType : GAME_ID;
   const options = {
     body,
     icon: './icons/icon-192.png',
     badge: './icons/icon-192.png',
-    tag: roomId ? tagScope + '-' + roomId : groupId ? 'group-' + groupId : tagScope + '-turn',
+    tag: customTag || (roomId ? tagScope + '-' + roomId : groupId ? 'group-' + groupId : tagScope + '-turn'),
     renotify: true,
     data: { url: targetUrl, roomId, gameType, groupId, kind },
   };
@@ -336,6 +341,8 @@ self.addEventListener('notificationclick', (event) => {
     targetUrl = new URL('#/' + encodeURIComponent(gameType) + '/room/' + encodeURIComponent(roomId), self.registration.scope).href;
   } else if (MULTI_GAME && groupId) {
     targetUrl = new URL('#/group/' + encodeURIComponent(groupId), self.registration.scope).href;
+  } else if (MULTI_GAME && gameType && kind === 'daily') {
+    targetUrl = new URL('#/' + encodeURIComponent(gameType) + '/daily', self.registration.scope).href;
   }
 
   event.waitUntil(
