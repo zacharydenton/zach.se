@@ -1,0 +1,1 @@
+.sheet-dialog.svelte-2vhkfr:not([open]){display:none}.sheet-dialog.svelte-2vhkfr::backdrop{background:var(--backdrop);opacity:var(--sheet-backdrop-alpha,1);-webkit-backdrop-filter:blur(6px)}@media (orientation:landscape) and (min-aspect-ratio:4/3){.modal-sheet.svelte-2vhkfr{max-height:90dvh}}
